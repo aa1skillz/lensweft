@@ -9429,7 +9429,17 @@ impl Studio {
             } else {
                 name
             };
+            let setting = lists
+                && !batch
+                && !grouped
+                && row.fixed_choices() > 1
+                && row.input.is_none()
+                && row.choices.is_empty()
+                && row.field.role == FieldRole::Input;
             let mut line = field_anatomy::row()
+                .when(setting, |line| {
+                    line.flex_row().items_center().justify_between().gap_2()
+                })
                 .debug_selector(move || format!("r4-config-field-row-{i}"))
                 .on_key_down(cx.listener(move |studio, event, window, cx| {
                     studio.data_by_key(i, event, window, cx);
@@ -9510,8 +9520,8 @@ impl Studio {
                 body = body.child(div().hidden());
                 continue;
             }
-            if let Some(words) = row.only_answer(form.entry.id, locale) {
-                body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+            if row.only_answer(form.entry.id, locale).is_some() {
+                body = body.child(div().hidden());
                 continue;
             }
             if let Some(files) = self.file_rows(form, i, theme, cx) {
@@ -10142,8 +10152,9 @@ impl Studio {
                                 let button = Self::data_button(button, theme, locale);
                                 self.field_list(form, i, button, offered, cx).into_any_element()
                             } else if lists {
-                                self.field_list(form, i, button.w_full(), offered, cx)
-                                    .into_any_element()
+                                let button=button.w_full().when(setting,|el|el.border_0().bg(rgb(theme.panel)));
+                                let list=self.field_list(form,i,button,offered,cx);
+                                if setting {div().w(px(146.)).min_w_0().child(list).into_any_element()} else {list.into_any_element()}
                             } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()

@@ -12,7 +12,12 @@ pub(super) fn render(
     cx: &Context<Studio>,
 ) -> Option<(usize, AnyElement)> {
     match stage_for(form.entry.id, form.entry.version) {
-        Stage::Date => Some((3, form.date_stage.as_ref()?.view(locale, theme, window, cx))),
+        Stage::Date => Some((
+            3,
+            form.date_stage
+                .as_ref()?
+                .view(studio, form, locale, theme, window, cx),
+        )),
         Stage::Amount if form.entry.wait_v2_insert() && form.rows.first()?.choices.is_empty() => {
             Some((
                 1,
@@ -64,12 +69,11 @@ impl DateStage {
         if date.field.key != "value"
             || count.field.key != "amount"
             || !unit.goes_without_saying(cx)
-            || !date.choices.is_empty()
             || !count.choices.is_empty()
         {
             return None;
         }
-        let day = date.literal()?.clone();
+        let day = date.input.as_ref()?.entity().clone();
         let amount = count.literal()?.clone();
         let initial = day.read(cx).value().parse().ok();
         let calendar = cx.new(|cx| {
@@ -149,12 +153,26 @@ impl DateStage {
 
     fn view(
         &self,
+        studio: &Studio,
+        form: &BindingForm,
         locale: Locale,
         theme: Theme,
         window: &Window,
         cx: &Context<Studio>,
     ) -> AnyElement {
-        let day = Day::from_wire(self.day.read(cx).value());
+        let row = &form.rows[0];
+        let typed = row.is_typed();
+        let offered = studio.offered(form, 0, locale);
+        let mut source=(!offered.is_empty()).then(||{
+            let name=offered.iter().find(|(pick,_)|matches!(pick,one_field::Picked::Data(at) if row.selected()==row.choices.get(*at))).unwrap_or(&offered[0]).1.clone();
+            let title=locale.label(Msg::Source("Start from","Bắt đầu từ"));
+            let trigger=button(theme,&row.focus).track_focus(&row.focus).h(px(27.)).px_2().max_w(px(136.)).border_0()
+                .bg(rgb(theme.selection)).text_color(rgb(theme.accent)).aria_label(format!("{title} {name}")).child(div().truncate().child(name));
+            studio.field_list(form,0,trigger,offered,cx)
+        });
+        let day = typed
+            .then(|| Day::from_wire(self.day.read(cx).value()))
+            .flatten();
         let amount = self.amount.read(cx).value().parse::<i64>().ok();
         let result = day.and_then(|date| date.checked_add_days(amount?));
         let editing = self.day.focus_handle(cx).is_focused(window) || day.is_none();
@@ -193,32 +211,53 @@ impl DateStage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(
+                    .when_else(
+                        typed,
+                        |el| {
+                            el.child(
                                 div()
-                                    .relative()
-                                    .w(px(114.))
-                                    .h(px(50.))
-                                    .when(!editing, |el| {
-                                        el.child(date_pair(day, false, locale, theme))
-                                    })
+                                    .flex()
+                                    .items_center()
                                     .child(
                                         div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .when(!editing, |el| el.opacity(0.))
-                                            .child(self.day.clone()),
-                                    ),
+                                            .relative()
+                                            .w(px(114.))
+                                            .h(px(50.))
+                                            .when(!editing, |el| {
+                                                el.child(date_pair(day, false, locale, theme))
+                                            })
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .when(!editing, |el| el.opacity(0.))
+                                                    .child(self.day.clone()),
+                                            ),
+                                    )
+                                    .child(div().key_context(ui::KIT_SURFACE).child(picker)),
                             )
-                            .child(div().key_context(ui::KIT_SURFACE).child(picker)),
+                        },
+                        |el| el.child(div().w(px(136.)).children(source.take())),
                     )
                     .child(div().text_color(rgb(theme.muted)).child("→"))
-                    .child(date_pair(result, true, locale, theme)),
+                    .when_else(
+                        typed,
+                        |el| el.child(date_pair(result, true, locale, theme)),
+                        |el| {
+                            el.child(div().text_color(rgb(theme.success)).children(amount.map(
+                                |n| {
+                                    let label = if n < 0 {
+                                        Msg::Source("days earlier", "ngày trước")
+                                    } else {
+                                        Msg::Source("days later", "ngày sau")
+                                    };
+                                    format!("{} {}", n.unsigned_abs(), locale.label(label))
+                                },
+                            )))
+                        },
+                    ),
             )
             .when_some(day, |root, start| {
                 root.child(self.weeks(start, result.unwrap_or(start), locale, theme))
@@ -264,6 +303,18 @@ impl DateStage {
                             })
                     })),
             )
+            .when_some(source, |el, source| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.label(Msg::Source("Start from", "Bắt đầu từ")))
+                        .child(source),
+                )
+            })
             .into_any_element()
     }
 
@@ -580,6 +631,57 @@ fn compare(
 #[cfg(all(test, target_os = "linux"))]
 #[gpui::test]
 fn mounted_date_stage(app: &mut gpui::TestAppContext) {
+    mount(
+        app,
+        "date.add",
+        1,
+        "date",
+        "2027-01-15",
+        Some("30"),
+        "date-add-stage",
+    );
+}
+#[cfg(all(test, target_os = "linux"))]
+#[gpui::test]
+fn mounted_date_stage_companions(app: &mut gpui::TestAppContext) {
+    mount(app, "system.wait", 2, "amount", "5", None, "wait-stage");
+}
+#[cfg(all(test, target_os = "linux"))]
+#[gpui::test]
+fn mounted_date_stage_compare(app: &mut gpui::TestAppContext) {
+    mount(
+        app,
+        "number.compare",
+        1,
+        "compare",
+        "1150",
+        Some("500"),
+        "compare-stage",
+    );
+}
+#[cfg(all(test, target_os = "linux"))]
+#[gpui::test]
+fn mounted_date_stage_compact(app: &mut gpui::TestAppContext) {
+    mount(
+        app,
+        "text.trim",
+        1,
+        "compact",
+        "  Invoice  ",
+        None,
+        "r4-config-fields-aperture",
+    );
+}
+#[cfg(all(test, target_os = "linux"))]
+fn mount(
+    app: &mut gpui::TestAppContext,
+    id: &'static str,
+    version: u32,
+    stem: &str,
+    first: &str,
+    second: Option<&str>,
+    selector: &'static str,
+) {
     use crate::ui::form_controls::field::gallery::{draw, renderer};
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
     let _renderer = renderer(app);
@@ -610,7 +712,7 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
         draft.selected = Some(Id::new("b").unwrap());
         let target = draft.target_after_selection();
         s.stage_entry(
-            crate::catalog::registered_entry("date.add", 1).unwrap(),
+            crate::catalog::registered_entry(id, version).unwrap(),
             target,
             w,
             c,
@@ -618,9 +720,11 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
     });
     draw(cx);
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
-    cx.simulate_input("2027-01-15");
-    cx.simulate_keystrokes("tab");
-    cx.simulate_input("30");
+    cx.simulate_input(first);
+    if let Some(second) = second {
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input(second);
+    }
     draw(cx);
     for dark in [false, true] {
         studio.update(cx, |s, c| {
@@ -629,23 +733,23 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
         });
         draw(cx);
         if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
-            let name = if dark {
-                "date-dark.png"
-            } else {
-                "date-light.png"
-            };
+            let name = format!("{stem}-{}.png", if dark { "dark" } else { "light" });
             cx.update(|w, _| w.render_to_image())
                 .unwrap()
                 .save(std::path::PathBuf::from(dir).join(name))
                 .unwrap();
         }
     }
-    assert!(cx.debug_bounds("date-add-stage").is_some());
+    assert!(cx.debug_bounds(selector).is_some(), "{id}");
     studio.read_with(cx, |s, c| {
         assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!()
         };
+        assert_eq!(form.entry.id, id);
+        if stem != "date" {
+            return;
+        }
         let stage = form.date_stage.as_ref().unwrap();
         assert_eq!(stage.day.read(c).value(), "2027-01-15");
         assert_eq!(stage.amount.read(c).value(), "30");
