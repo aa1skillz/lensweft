@@ -19,6 +19,10 @@ use std::{
 #[path = "windows_test_root.rs"]
 pub mod windows;
 
+#[expect(
+    deprecated,
+    reason = "ring is sufficient for these loopback TLS 1.2 and 1.3 tests"
+)]
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -86,6 +86,7 @@ impl BrowserTls {
                                     io::ErrorKind::InvalidData
                                         | io::ErrorKind::UnexpectedEof
                                         | io::ErrorKind::ConnectionReset
+                                        | io::ErrorKind::ConnectionAborted
                                         | io::ErrorKind::BrokenPipe
                                 ),
                             };

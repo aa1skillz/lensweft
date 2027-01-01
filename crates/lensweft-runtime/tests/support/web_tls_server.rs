@@ -7,7 +7,7 @@ use std::{
     net::SocketAddr,
     sync::{mpsc, Arc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const CASES: [&str; 13] = [
@@ -32,7 +32,7 @@ const LARGE: usize = (16 << 20) + 1;
 
 pub struct WebTls {
     server: Server,
-    pub waiting: mpsc::Receiver<()>,
+    pub waiting: mpsc::Receiver<Instant>,
     pub done: mpsc::Receiver<io::Result<()>>,
 }
 
@@ -87,50 +87,49 @@ fn serve(
     case: &str,
     mut socket: Socket,
     config: Arc<ServerConfig>,
-    waiting: mpsc::Sender<()>,
+    waiting: mpsc::Sender<Instant>,
 ) -> io::Result<()> {
     let mut conn = ServerConnection::new(config).unwrap();
     let rejecting = matches!(case, "wrong" | "expired" | "untrusted" | "client");
     if let Err(error) = conn.complete_io(&mut socket) {
-        return if rejecting
-            && matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData
-                    | io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-            ) {
+        return if rejecting && (error.kind() == io::ErrorKind::InvalidData || peer_closed(&error)) {
             Ok(())
         } else {
             Err(error)
         };
     }
-    if rejecting {
-        return Err(io::Error::other("unexpected successful TLS handshake"));
-    }
     let mut tls = StreamOwned::new(conn, socket);
+    if rejecting {
+        // A client can validate the peer after finishing the handshake.
+        return match tls.read(&mut [0]) {
+            Ok(0) => Ok(()),
+            Err(error) if peer_closed(&error) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::other("request after negative TLS control")),
+        };
+    }
     read_get(case, &mut tls)?;
     if case == "slow" {
-        waiting.send(()).map_err(io::Error::other)?;
+        waiting.send(Instant::now()).map_err(io::Error::other)?;
         thread::sleep(Duration::from_secs(2));
     }
 
     let result = answer(case, &mut tls);
-    if matches!(case, "slow" | "large")
-        && result.as_ref().is_err_and(|error| {
-            matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-            )
-        })
-    {
+    if matches!(case, "slow" | "large") && result.as_ref().is_err_and(peer_closed) {
         // WinHTTP can close as soon as Stop or the size limit takes effect.
         return Ok(());
     }
     result
+}
+
+fn peer_closed(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+    )
 }
 
 fn read_get(case: &str, stream: &mut impl Read) -> io::Result<()> {
@@ -192,7 +191,7 @@ fn answer(case: &str, tls: &mut StreamOwned<ServerConnection, Socket>) -> io::Re
 #[test]
 fn rustls_client_observes_all_web_tls_cases() {
     use rustls::{AlertDescription, CertificateError, ClientConfig, ClientConnection, Error};
-    use std::{net::TcpStream, time::Instant};
+    use std::net::TcpStream;
 
     let started = Instant::now();
     let ca = Authority::new();
@@ -251,8 +250,7 @@ fn rustls_client_observes_all_web_tls_cases() {
                 write!(tls, "GET /{case} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
                 tls.flush().unwrap();
                 let wait_started = if case == "slow" {
-                    fixture.waiting.recv_timeout(IO_BUDGET).unwrap();
-                    Some(Instant::now())
+                    Some(fixture.waiting.recv_timeout(IO_BUDGET).unwrap())
                 } else {
                     None
                 };
