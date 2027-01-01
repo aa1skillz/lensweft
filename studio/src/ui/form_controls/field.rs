@@ -10,7 +10,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, rgb, transparent_black,
 };
 use gpui_component::{
-    Disableable, IndexPath, Sizable,
+    Disableable, FocusableExt as _, IndexPath, Sizable,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
     calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher},
     input::{InputState, NumberInput, NumberInputEvent, StepAction},
@@ -482,6 +482,7 @@ impl FieldEditor {
             }
             Editor::Number { input, .. } | Editor::Duration { input, .. } => {
                 let mut number = NumberInput::new(input)
+                    .focus_ring(false)
                     .appearance(false)
                     .small()
                     .accessibility_label(f.label.clone())

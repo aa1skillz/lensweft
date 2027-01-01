@@ -9270,6 +9270,10 @@ impl Studio {
         }
         for (i, row) in form.rows.iter().enumerate() {
             if i < staged {
+                // Keep one scroll item per binding for reveal_row.
+                if i > 0 {
+                    body = body.child(div().hidden());
+                }
                 continue;
             }
             let offered = match lists {

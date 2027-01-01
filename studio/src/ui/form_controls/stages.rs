@@ -553,10 +553,7 @@ fn compare(
                 .flex_1()
                 .px_1()
                 .checked(selected)
-                .when(selected || op.index == 0 && i == 0, |el| {
-                    el.track_focus(&op.focus)
-                })
-                .accessibility_label(op.fixed_title(form.entry.id, i + 1, locale))
+                .tooltip(op.fixed_title(form.entry.id, i + 1, locale))
                 .child(symbol(key))
                 .when(selected, |el| {
                     el.bg(rgb(t.accent)).text_color(rgb(t.accent_on))
@@ -599,7 +596,41 @@ fn compare(
                     )
                     .child(operand(1, right)),
             )
-            .child(div().key_context(ui::KIT_SURFACE).child(group))
+            .child(
+                div()
+                    .id("compare-operator")
+                    .track_focus(&op.focus)
+                    .key_context(ui::KIT_SURFACE)
+                    .on_key_down(cx.listener({
+                        let focus = op.focus.clone();
+                        let current = op.index.saturating_sub(1);
+                        let count = op.options.len();
+                        move |s, event: &gpui::KeyDownEvent, w, c| {
+                            if !focus.is_focused(w)
+                                || event.keystroke.modifiers != gpui::Modifiers::default()
+                            {
+                                return;
+                            }
+                            let index = match event.keystroke.key.as_str() {
+                                "left" | "up" => (current + count - 1) % count,
+                                "right" | "down" => (current + 1) % count,
+                                "home" => 0,
+                                "end" => count - 1,
+                                _ => return,
+                            };
+                            c.stop_propagation();
+                            w.prevent_default();
+                            s.stage_binding_choice(
+                                2,
+                                &focus,
+                                BindingChoiceIntent::Pick(one_field::Picked::Fixed(index + 1)),
+                                w,
+                                c,
+                            );
+                        }
+                    }))
+                    .child(group),
+            )
             .when_some(result, |el, yes| {
                 el.child(
                     div().flex().gap_2().children(
