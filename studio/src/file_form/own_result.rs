@@ -405,6 +405,20 @@ impl Studio {
             let trigger = button(theme, &painted)
                 .debug_selector(|| "r4-switch-result-destination".into())
                 .track_focus(&painted)
+                // Space switches directly to the existing destination. Opening the
+                // one-command pointer menu here would leave the new name active.
+                .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                    if event.keystroke.modifiers == gpui::Modifiers::default()
+                        && event.keystroke.key == "space"
+                        && key.is_focused(w)
+                    {
+                        c.stop_propagation();
+                        w.prevent_default();
+                        if !event.is_held {
+                            stage(s, &key, w, c);
+                        }
+                    }
+                }))
                 .aria_label(label)
                 .size(px(24.))
                 .p_0()
