@@ -6,7 +6,10 @@ fn slow_history_starts_within_supervisor_deadline() {
         return;
     }
     let vendor = Vendor::Edge;
-    let exe = vendor.installed().expect("Edge required");
+    let Some(exe) = vendor.installed() else {
+        eprintln!("slow history test requires Edge");
+        return;
+    };
     let site = crate::fixture::Site::new();
     let origin = site.origin().clone();
     let (stop, _, _) = supervise(START_LIMIT, move |job, path, mut startup| {
@@ -16,6 +19,7 @@ fn slow_history_starts_within_supervisor_deadline() {
     .unwrap();
     stop.stop().unwrap();
     assert!(!stop.profile.exists());
+    eprintln!("slow history test reached verified Edge startup");
 }
 
 fn waiting_for_history(
@@ -34,8 +38,10 @@ fn waiting_for_history(
         drop(job);
         tx.send((path, startup.stop.job.clone())).unwrap();
         phase(Phase::Profile);
-        await_history(&process, &startup, || {
-            probe(&process, &startup.stop);
+        let child = process.try_clone().unwrap();
+        let stop = startup.stop.clone();
+        await_history(&process, &startup, move || {
+            probe(&child, &stop);
             false
         })?;
         unreachable!("history probe never succeeds")
@@ -66,12 +72,15 @@ fn stop_interrupts_history_wait() {
         let stop = rx.recv_timeout(START_LIMIT).unwrap();
         stop.stop().unwrap();
     });
+    let (release, pending) = mpsc::channel::<()>();
     let mut send = Some(tx);
     let (error, elapsed) = waiting_for_history(move |_, stop| {
         if let Some(tx) = send.take() {
             tx.send(stop.clone()).unwrap();
+            let _ = pending.recv_timeout(START_LIMIT);
         }
     });
+    drop(release);
     stopper.join().unwrap();
     assert_eq!(error, Error::Stopped);
     assert!(elapsed < Duration::from_secs(10));
@@ -82,14 +91,14 @@ fn process_exit_interrupts_history_wait() {
     if watchdog::parent("windows::startup_tests::process_exit_interrupts_history_wait") {
         return;
     }
-    let mut killed = false;
+    let (release, pending) = mpsc::channel::<()>();
     let (error, elapsed) = waiting_for_history(move |process, _| {
-        if !killed {
-            // SAFETY: the test owns the handle to its suspended child.
-            assert_ne!(unsafe { TerminateProcess(process.as_raw_handle(), 1) }, 0);
-            killed = true;
-        }
+        // SAFETY: the test owns the handle to its suspended child.
+        assert_ne!(unsafe { TerminateProcess(process.as_raw_handle(), 1) }, 0);
+        // Keep the probe outstanding while the caller observes process exit.
+        let _ = pending.recv_timeout(START_LIMIT);
     });
+    drop(release);
     assert_eq!(error, Error::Launch);
     assert!(
         elapsed < Duration::from_secs(10),
