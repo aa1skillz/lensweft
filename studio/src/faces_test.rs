@@ -438,11 +438,13 @@ fn a_run_repaints_progress_then_failure_and_replacing_the_draft_clears_it(
     assert!(cx.debug_bounds("run-results-show-step").is_some());
     assert!(cx.debug_bounds(progress).is_none());
     assert!(cx.debug_bounds(ended).is_some());
+    assert!(cx.debug_bounds("canvas-run-strip").is_some());
     studio.update_in(cx, |s, w, c| {
         s.replace_document(Document::Editable(Box::new(draft("x"))), "", w, c);
         c.notify();
     });
     rest(cx);
+    assert!(cx.debug_bounds("canvas-run-strip").is_none());
     assert!(cx.debug_bounds("flowchart-title-last").is_some());
     assert!(cx.debug_bounds(ended).is_none());
 }

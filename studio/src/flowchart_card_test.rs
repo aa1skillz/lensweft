@@ -137,6 +137,8 @@ fn every_state_of_a_card_is_readable_beside_the_selection(cx: &mut TestAppContex
                     let step = format!("{name}-{selected}");
                     let at = format!("{step} at {zoom}");
                     let card = find(cx, format!("card-{step}")).unwrap();
+                    let active = find(cx, format!("flowchart-running-{step}"));
+                    assert_eq!(active.is_some(), name == "running", "{at}");
                     let ring = find(cx, format!("flowchart-selection-{step}"));
                     assert_eq!(ring.is_some(), selected, "{at}");
                     if let Some(ring) = ring {

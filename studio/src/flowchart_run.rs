@@ -1,0 +1,202 @@
+//! Run evidence on the graph. Use the same visit and result fences as Steps.
+use super::*;
+use in_memory_run::RunningMark;
+use run_summary::TerminalMark;
+
+impl Studio {
+    /// Only counts from a published table. Never read a cell, a log, or the
+    /// current value of a variable that a later step may have overwritten.
+    pub(super) fn filter_counts(&self, node: &Node) -> Option<(usize, usize)> {
+        use lensweft_editor::workflow::typed_table::{TypedTableConfig, saved_typed_table};
+        let Node::Action {
+            action: Action::Catalog(step),
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if self.run_goes_on()
+            || !matches!(saved_typed_table(step), Some(TypedTableConfig::Filter(_)))
+            || !self.run_has_rows_of(node.id())
+        {
+            return None;
+        }
+        let (report, _) = self.last_run()?;
+        let table = report
+            .tables
+            .iter()
+            .find(|t| &t.node == node.id() && !t.overwritten_in_loop)?;
+        let [input] = table.source_rows.as_slice() else {
+            return None;
+        };
+        Some((table.rows, input.checked_sub(table.rows)?))
+    }
+
+    pub(super) fn run_strip(
+        &self,
+        draft: &Draft,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if draft.view != View::Flowchart
+            || (!self.run_goes_on() && self.results_summary().is_none())
+        {
+            return None;
+        }
+        let width = (self.graph_viewport_with_overview(shell).0 - 420.).min(260.);
+        if width < 64. {
+            return None;
+        }
+        let steps = subflow_steps::all(draft.root().nodes);
+        let mut marks = Vec::with_capacity(steps.len());
+        let mut ids = Vec::with_capacity(steps.len());
+        let mut seen = false;
+        let live = self.run_goes_on();
+        for node in steps {
+            let id = node.id();
+            let mark = if live {
+                match self.running_mark(id) {
+                    Some(RunningMark::Now | RunningMark::Next) => Some((theme.accent, 18.)),
+                    Some(RunningMark::Failed) => Some((theme.danger, 16.)),
+                    Some(RunningMark::Done) => Some((theme.muted, 10.)),
+                    None => None,
+                }
+            } else {
+                match self.run_terminal_mark(id) {
+                    Some(TerminalMark::Completed) => Some((theme.muted, 10.)),
+                    Some(TerminalMark::Caught) => Some((theme.warning, 14.)),
+                    Some(TerminalMark::NotTaken) | None => None,
+                    Some(_) => Some((theme.danger, 16.)),
+                }
+            };
+            seen |= mark.is_some();
+            marks.push(mark.unwrap_or((theme.control_outline, 6.)));
+            ids.push(id.clone());
+        }
+        if !seen {
+            return None;
+        }
+        let width = width.min(28. * ids.len() as f32);
+        let measured = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let place = measured.clone();
+        let pin = DraftPin::for_draft(&self.document_session, draft);
+        Some(
+            div()
+                .id("canvas-run-strip")
+                .debug_selector(|| "canvas-run-strip".into())
+                .absolute()
+                .left(px(12.))
+                .bottom_0()
+                .h(px(shell.canvas_bar()))
+                .w(px(width))
+                .occlude()
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
+                    let bounds = measured.get();
+                    if !bounds.contains(&event.position()) {
+                        return;
+                    }
+                    let x = f32::from(event.position().x - bounds.left());
+                    let Some(id) = ids.get((x / width * ids.len() as f32) as usize) else {
+                        return;
+                    };
+                    let focus = s
+                        .canvas_controls
+                        .borrow()
+                        .get(&format!("node-{}", id.as_str()))
+                        .filter(|control| control.drawn)
+                        .map(|control| control.focus.clone());
+                    if let Some(focus) = focus {
+                        s.select_painted_card(
+                            Default::default(),
+                            (id, View::Flowchart, &pin, &focus),
+                            w,
+                            c,
+                        );
+                        s.keep_chosen_step_in_sight(w, c);
+                    }
+                }))
+                .child(
+                    canvas(
+                        move |bounds, _, _| place.set(bounds),
+                        move |bounds, (), w, _| {
+                            let pitch = width / marks.len() as f32;
+                            for (index, (ink, height)) in marks.into_iter().enumerate() {
+                                let at = point(
+                                    bounds.left() + px((index as f32 + 0.5) * pitch),
+                                    bounds.center().y,
+                                );
+                                let rect = Bounds::centered_at(
+                                    at,
+                                    size(px((pitch - 3.).max(pitch * 0.65)), px(height)),
+                                );
+                                w.paint_quad(gpui::fill(rect, rgb(ink)).corner_radii(px(2.)));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// Trace only a real incoming segment. A single pass when a step starts keeps
+/// an unchanged, long-running step idle after the transition.
+pub(super) fn incoming(
+    graph: &Graph,
+    direction: Orientation,
+    id: &Id,
+    zoom: f32,
+    theme: Theme,
+    reduced: bool,
+) -> Option<AnyElement> {
+    use gpui::{Animation, AnimationExt as _};
+    let card = graph
+        .items
+        .iter()
+        .find(|item| matches!(item.kind,Kind::Node(node,_) if node.id()==id))?;
+    let (x, y) = card.origin;
+    let vertical = direction == Orientation::Vertical;
+    let tip = if vertical {
+        (x + card.size.0 / 2., y)
+    } else {
+        (x, y + card.size.1 / 2.)
+    };
+    let line = graph
+        .segments
+        .iter()
+        .find(|s| (s.to.0 - tip.0).abs() < 0.1 && (s.to.1 - tip.1).abs() < 0.1 && !s.quiet)?;
+    let span = if vertical {
+        y - line.from.1
+    } else {
+        x - line.from.0
+    };
+    if span <= 0. {
+        return None;
+    }
+    let stroke = div()
+        .absolute()
+        .left(px(line.from.0 * zoom - 1.))
+        .top(px(line.from.1 * zoom - 1.))
+        .size(px(2.))
+        .bg(rgb(theme.accent));
+    let grow = move |el: Div, part: f32| {
+        let length = px(span * zoom * part);
+        if vertical { el.h(length) } else { el.w(length) }
+    };
+    if reduced {
+        return Some(grow(stroke, 1.).into_any_element());
+    }
+    Some(
+        stroke
+            .with_animation(
+                format!("incoming-{}", id.as_str()),
+                Animation::new(std::time::Duration::from_millis(380)),
+                grow,
+            )
+            .into_any_element(),
+    )
+}

@@ -217,7 +217,18 @@ impl Face {
         }
     }
 
-    pub(super) fn view(self, step: &str, zoom: f32, theme: Theme) -> Div {
+    pub(super) fn view(
+        mut self,
+        step: &str,
+        zoom: f32,
+        theme: Theme,
+        counts: Option<(usize, usize)>,
+        locale: Locale,
+    ) -> Div {
+        let counts = counts.filter(|_| self.output);
+        if counts.is_some() {
+            self.lines.pop();
+        }
         let prefix = if self.call {
             "flowchart-inside"
         } else if self.output {
@@ -275,6 +286,40 @@ impl Face {
                         value
                     })
             }))
+            .when_some(counts, |face, (kept, removed)| {
+                let share = kept as f32 / (kept + removed).max(1) as f32;
+                let selector = format!("filter-counts-{step}");
+                face.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .flex()
+                        .items_center()
+                        .gap(px(5. * zoom))
+                        .child(format!(
+                            "{} {kept}",
+                            locale.label(Msg::Source("Kept", "Giữ"))
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(4.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgb(theme.control_outline))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(share))
+                                        .bg(rgb(theme.success)),
+                                ),
+                        )
+                        .child(format!(
+                            "{} {removed}",
+                            locale.label(Msg::Source("Removed", "Bỏ"))
+                        )),
+                )
+            })
     }
 }
 

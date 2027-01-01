@@ -148,6 +148,8 @@ mod flowchart_paint;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "flowchart_paint_test.rs"]
 mod flowchart_paint_test;
+#[path = "flowchart_run.rs"]
+mod flowchart_run;
 #[path = "flowchart_tables.rs"]
 mod flowchart_tables;
 #[path = "flowchart_threads.rs"]
@@ -4244,6 +4246,7 @@ impl Studio {
                 })
                 .or_else(|| self.check_mark(node, folded))
         });
+        let counts = row.is_none().then(|| self.filter_counts(node)).flatten();
         let said = aloud.as_deref().unwrap_or(detail);
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
@@ -4257,6 +4260,13 @@ impl Studio {
         if let Some(mark) = mark {
             accessible_label.push_str(". ");
             accessible_label.push_str(mark.label);
+        }
+        if let Some((kept, removed)) = counts {
+            accessible_label.push_str(&format!(
+                ". {} {kept} · {} {removed}",
+                self.locale.label(Msg::Source("Kept", "Giữ")),
+                self.locale.label(Msg::Source("Removed", "Bỏ"))
+            ));
         }
         if draft.stops_before(&id) {
             accessible_label.push_str(". ");
@@ -4558,7 +4568,7 @@ impl Studio {
                         self.locale,
                     );
                     return card.child(
-                        face.view(id.as_str(), zoom, theme)
+                        face.view(id.as_str(), zoom, theme, counts, self.locale)
                             .when(pale, |v| v.opacity(0.7)),
                     );
                 }
@@ -4791,7 +4801,14 @@ impl Studio {
             skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
         }
         // While a run waits, what it has not come to yet stands back.
-        let stands_back = |node: &Node| self.is_ahead(node.id());
+        let stands_back = |node: &Node| {
+            self.is_ahead(node.id())
+                || (!self.run_goes_on()
+                    && matches!(
+                        self.run_terminal_mark(node.id()),
+                        Some(run_summary::TerminalMark::NotTaken)
+                    ))
+        };
         let flows = flowchart_node_output::Flows::new(
             draft,
             graph.items.iter().filter_map(|item| match item.kind {
@@ -4882,6 +4899,29 @@ impl Studio {
             beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
         };
         let dots = dots(&far);
+        let incoming = self
+            .run_goes_on()
+            .then(|| {
+                graph.items.iter().find_map(|item| {
+                    let Kind::Node(node, _) = item.kind else {
+                        return None;
+                    };
+                    if far(item.origin, item.size)
+                        || self.running_mark(node.id()) != Some(in_memory_run::RunningMark::Now)
+                    {
+                        return None;
+                    }
+                    flowchart_run::incoming(
+                        &graph,
+                        orientation,
+                        node.id(),
+                        z,
+                        theme,
+                        cx.reduce_motion(),
+                    )
+                })
+            })
+            .flatten();
         let data = subflow_card::CardData::for_draft(&self.card_data, draft);
         let tables: Vec<_> = graph
             .items
@@ -5182,7 +5222,9 @@ impl Studio {
             graph.size,
             z,
             (frames, connectors),
-            { threads.into_iter() }
+            incoming
+                .into_iter()
+                .chain(threads)
                 .chain(tables)
                 .chain(beside)
                 .chain(items)
@@ -5881,6 +5923,7 @@ impl Studio {
             })
             .child(TabPlace::Steps.wrap(scroll))
             .children(self.drop_message(false))
+            .children(self.run_strip(draft, shell, theme, cx))
             .when_some(zoom, |designer, zoom| {
                 let measured = self.navigation.buttons.clone();
                 designer.child(
