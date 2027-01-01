@@ -1,7 +1,7 @@
 //! Run evidence on the graph. Use the same visit and result fences as Steps.
 use super::*;
 use in_memory_run::RunningMark;
-use run_summary::TerminalMark;
+use in_memory_run::run_summary::TerminalMark;
 
 impl Studio {
     /// Only counts from a published table. Never read a cell, a log, or the

@@ -4806,7 +4806,7 @@ impl Studio {
                 || (!self.run_goes_on()
                     && matches!(
                         self.run_terminal_mark(node.id()),
-                        Some(run_summary::TerminalMark::NotTaken)
+                        Some(in_memory_run::run_summary::TerminalMark::NotTaken)
                     ))
         };
         let flows = flowchart_node_output::Flows::new(
