@@ -2,7 +2,7 @@
 //! and one line says so; a value that is there already is the exception.
 use super::*;
 
-const TITLE: Msg = Msg::Source("Save the result as", "Lưu kết quả với tên");
+const TITLE: Msg = Msg::Source("Save as", "Lưu với tên");
 
 /// What the result of an action is called when nobody says otherwise.
 pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
@@ -126,7 +126,15 @@ impl NewLocal {
         let input = cx.new(|cx| {
             let hint = locale.label(Msg::Source("Name of the new value", "Tên giá trị mới"));
             TextInput::single_line(theme, "", hint, cx)
-                .result_name()
+                .result_name(match field.ty {
+                    FieldType::Boolean => crate::style::Family::Logic,
+                    FieldType::Integer | FieldType::Decimal => crate::style::Family::Number,
+                    FieldType::DataTable | FieldType::Date | FieldType::DateTime => {
+                        crate::style::Family::Table
+                    }
+                    FieldType::FilePath | FieldType::FolderPath => crate::style::Family::File,
+                    _ => crate::style::Family::Text,
+                })
                 .with_offered_value(&name)
                 .with_accessible_name(locale.label(TITLE).into())
         });
@@ -242,7 +250,7 @@ impl Studio {
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
             },
         };
-        let width = (own.name.read(cx).value().chars().count() as f32 * 8. + 26.).clamp(84., 172.);
+        let width = (own.name.read(cx).value().chars().count() as f32 * 7.8 + 20.).clamp(48., 178.);
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))

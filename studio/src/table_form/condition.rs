@@ -1,7 +1,7 @@
 //! If / Else: the rules that choose the way, each about a value of the workflow.
 //! A yes or no value, or a fixed answer, is the whole condition.
 use super::*;
-use crate::ui::parts::{Density, Parts};
+use crate::ui::parts::Parts;
 use filter::{RuleCard, config_problem};
 use lensweft_editor::{
     Command, EditError, IfV2Condition, IfV2Target,
@@ -622,8 +622,7 @@ impl Studio {
             ],
         };
         let spoken = SharedString::from(lines.join("\n"));
-        let small = Parts::new(theme, Density::Compact);
-        let way = |id: &'static str, name: &'static str, words: &'static str| {
+        let way = |id: &'static str, name: &'static str, words: String| {
             div()
                 .debug_selector(move || id.into())
                 .flex()
@@ -635,7 +634,7 @@ impl Studio {
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.workspace))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(small.note(words))
+                .child(div().min_w_0().truncate().child(words))
         };
         let words = div()
             .id("condition-words")
@@ -646,29 +645,38 @@ impl Studio {
             .flex_col()
             .gap_1()
             .when(!finished, |words| words.text_color(rgb(theme.muted)))
+            .when(finished, |d| {
+                d.text_size(px(21.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
             .children(
                 lines
                     .into_iter()
                     .map(|line| div().whitespace_normal().child(line)),
             );
-        let yes = say(
-            "The steps you put in this branch run.",
-            "Các bước bạn đặt ở nhánh này sẽ chạy.",
-        );
-        let no = say(
-            "The steps of the other branch run. It can stay empty.",
-            "Các bước ở nhánh còn lại sẽ chạy. Nhánh này có thể để trống.",
-        );
-        let never = say(
-            "The steps of this branch never run.",
-            "Các bước ở nhánh này không bao giờ chạy.",
-        );
-        let yes = if fixed == Some(false) { never } else { yes };
-        let no = if fixed == Some(true) { never } else { no };
-        let after = say(
-            "Then the workflow goes on after the If.",
-            "Sau đó quy trình đi tiếp sau khối Nếu.",
-        );
+        let first = |yes: bool| {
+            let step = self.picker.as_ref()?.saved_table.as_ref()?;
+            let draft = draft?;
+            let Node::IfV2 {
+                then_body,
+                else_body,
+                ..
+            } = draft.node(&step.node_id)?
+            else {
+                return None;
+            };
+            let branch = if yes { then_body } else { else_body };
+            Some(draft.localized_title(branch.first()?, locale))
+        };
+        let branch = |yes| {
+            let title = first(yes).unwrap_or_else(|| say("Nothing yet", "Chưa có bước nào"));
+            if fixed.is_some_and(|value| value != yes) {
+                format!("{} · {title}", say("Never runs", "Không chạy"))
+            } else {
+                title.to_owned()
+            }
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -676,8 +684,7 @@ impl Studio {
             .flex_col()
             .gap_3()
             .child(words)
-            .child(way("condition-yes", say("Yes", "Có"), yes))
-            .child(way("condition-no", say("No", "Không"), no))
-            .child(small.note(after))
+            .child(way("condition-yes", say("Yes", "Có"), branch(true)))
+            .child(way("condition-no", say("No", "Không"), branch(false)))
     }
 }

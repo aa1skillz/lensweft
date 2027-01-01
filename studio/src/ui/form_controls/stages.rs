@@ -1,6 +1,14 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "instrument.rs"]
+mod instrument;
+#[path = "messages.rs"]
+mod messages;
+#[path = "questions.rs"]
+mod questions;
+pub(super) use instrument::prepare;
+pub(super) use questions::Questions;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
 #[path = "text_change.rs"]
@@ -54,9 +62,21 @@ pub(super) fn render(
         refusal,
         theme,
     };
+    let ui = instrument::Instrument {
+        studio,
+        form,
+        locale,
+        t: theme,
+        errors,
+        cx,
+    };
+    if let Some(view) = form.questions.as_ref().and_then(|q| q.view(&ui)) {
+        return (Some(view), Mounted(&["schema"]));
+    }
     let view = match stage_for(form.entry.id, form.entry.version) {
-        Stage::TextChange => text_change::render(form, locale, theme, cx),
-        Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
+        Stage::Message => messages::render(&ui),
+        Stage::TextChange => text_change::render(&ui),
+        Stage::Scalar => scalar_stage::render(&ui),
         Stage::Date => {
             let Some(date) = &form.date_stage else {
                 return (None, Mounted::default());
@@ -105,7 +125,12 @@ pub(super) fn render(
         }
         _ => None,
     };
-    (view, Mounted::default())
+    let mounted = if view.is_some() {
+        instrument::profile(form.entry.id, form.entry.version)
+    } else {
+        Mounted::default()
+    };
+    (view, mounted)
 }
 
 #[test]
@@ -120,12 +145,7 @@ fn every_catalog_input_has_one_owner() {
             let Kind::Action(action) = &profile.kind else {
                 continue;
             };
-            let mounted = match (entry.id, v) {
-                ("date.add", 1) => DATE,
-                ("system.wait", 2) => AMOUNT,
-                ("number.compare", 1) => COMPARE,
-                _ => Mounted::default(),
-            };
+            let mounted = instrument::profile(entry.id, v);
             for key in mounted.0 {
                 assert_eq!(
                     action
