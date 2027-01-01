@@ -98,7 +98,7 @@ impl Instrument<'_, '_> {
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
         if let Some(view) = segments(form, i, locale, t, cx) {
-            let mut controls = line().w_full().gap(px(3.)).child(
+            let mut controls = line().group("logic-operand").w_full().gap(px(3.)).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -122,7 +122,13 @@ impl Instrument<'_, '_> {
                     offered,
                     cx,
                 );
-                controls = controls.child(data.flex_none().w(px(26.)));
+                controls = controls.child(data.flex_none().w(px(26.)).when(
+                    !form.list_is_open(i),
+                    |d| {
+                        d.opacity(0.)
+                            .group_hover("logic-operand", |d| d.opacity(1.))
+                    },
+                ));
             }
             return Some(
                 div()

@@ -186,6 +186,7 @@ impl Studio {
                     ),
             )
             .children(again)
+            .children(self.new_form_menu(theme, cx))
             .child(
                 Parts::new(theme, Density::Compact)
                     .button("form-close", Button::Icon, close, Some(Icon::Close))
@@ -197,6 +198,86 @@ impl Studio {
                         cx.listener(|studio, _, window, cx| studio.cancel_picker(window, cx)),
                     ),
             )
+    }
+
+    // A draft has no step ID. Offer only the actions of its own footer.
+    fn new_form_menu(&self, t: Theme, cx: &Context<Self>) -> Option<Div> {
+        use crate::ui::menu::{self, Choice};
+        let picker = self.picker.as_ref()?;
+        if self.shows_step_form()
+            || picker.searching()
+            || !ui::studio_kit_ready(cx)
+            || picker.saved_table.is_some()
+            || matches!(&picker.phase,Phase::Bindings(f) if f.of_step())
+        {
+            return None;
+        }
+        let focus = picker.form_menu.clone();
+        let opened = focus.clone();
+        let studio = cx.entity().downgrade();
+        let owner = studio.clone();
+        let name = self
+            .locale
+            .label(Msg::Source("More for this step", "Thêm cho bước này"));
+        let close = self
+            .locale
+            .label(Msg::Source("Close without changes", "Đóng, không thay đổi"));
+        let trigger = button(t, "draft-menu")
+            .debug_selector(|| "draft-menu".into())
+            .aria_label(name)
+            .track_focus(&focus)
+            .size(px(28.))
+            .p_0()
+            .justify_center()
+            .border_0()
+            .tooltip(commands::tip(t, name))
+            .child(Icon::More.glyph(t.ink))
+            .on_click(|_, _, _| {});
+        let items = [("add", self.locale.label(ADD)), ("cancel", close)]
+            .map(|(key, label)| {
+                Some(Choice {
+                    key: key.into(),
+                    label: label.into(),
+                    checked: false,
+                })
+            })
+            .to_vec();
+        Some(div().key_context(ui::KIT_SURFACE).child(menu::choices(
+            "draft-actions",
+            (trigger, &picker.form_menu),
+            gpui::Anchor::TopRight,
+            picker.form_menu_open,
+            items,
+            move |open, _, c| {
+                let _ = owner.update(c, |s, c| {
+                    if let Some(p) = s.picker.as_mut().filter(|p| p.form_menu == opened) {
+                        p.form_menu_open = *open;
+                        c.notify();
+                    }
+                });
+            },
+            move |key, w, c| {
+                let apply = key == "add";
+                let focus = focus.clone();
+                let studio = studio.clone();
+                w.defer(c, move |w, c| {
+                    let _ = studio.update(c, |s, c| {
+                        if let Some(p) = s
+                            .picker
+                            .as_mut()
+                            .filter(|p| p.form_menu == focus && !p.is_composing(c))
+                        {
+                            p.form_menu_open = false;
+                            if apply {
+                                s.submit(w, c);
+                            } else {
+                                s.cancel_picker(w, c);
+                            }
+                        }
+                    });
+                });
+            },
+        )))
     }
 
     /// The chosen step keeps the head that the panel has for every step.

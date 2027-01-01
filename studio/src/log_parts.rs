@@ -929,6 +929,18 @@ impl Studio {
                 .child(
                     div()
                         .debug_selector(|| "log-text-slot".into())
+                        .relative()
+                        .when(!log.choices.is_empty(), |d| {
+                            d.pr(px(34.)).rounded_md().bg(rgb(theme.panel)).child(
+                                div().absolute().right(px(4.)).top(px(5.)).child(
+                                    Studio::data_button(
+                                        control("insert", 0, Change::Toggle),
+                                        theme,
+                                        self.locale,
+                                    ),
+                                ),
+                            )
+                        })
                         .child(input.clone()),
                 )
                 .children(picker)
@@ -1042,13 +1054,7 @@ impl Studio {
             panel = panel.child(field_view);
         }
         if log.port.is_none() {
-            return panel.when(!log.choices.is_empty(), |panel| {
-                panel.child(div().flex().child(Studio::data_button(
-                    control("insert", 0, Change::Toggle),
-                    theme,
-                    self.locale,
-                )))
-            });
+            return panel;
         }
         // Preserve the literal editor’s Tab → Cancel → Apply order without data.
         if log.choices.is_empty() && log.chips.is_empty() && filter.is_none() {

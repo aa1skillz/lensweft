@@ -19,8 +19,6 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                     div()
                         .flex_1()
                         .rounded(px(7.))
-                        .border_1()
-                        .border_color(rgb(t.border))
                         .bg(rgb(t.workspace))
                         .py(px(7.))
                         .text_center()

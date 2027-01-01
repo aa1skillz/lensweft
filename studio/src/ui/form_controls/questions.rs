@@ -163,7 +163,7 @@ impl Questions {
                     .border_0()
                     .px_1()
                     .text_size(px(12.))
-                    .child(label)
+                    .when(id != "question-required", |d| d.child(label))
                     .on_click(ui.cx.listener(move |s, _, w, c| {
                         let Some(Phase::Bindings(f)) = s.picker.as_mut().map(|p| &mut p.phase)
                         else {
@@ -232,8 +232,9 @@ impl Questions {
                 .aria_label(say("Answer type", "Kiểu trả lời"))
                 .debug_selector(move || format!("question-kind-{i}"))
                 .border_0()
-                .px_2()
-                .gap_2()
+                .px_1()
+                .gap_1()
+                .text_size(px(12.))
                 .child(labels[usize::from(q.boolean)])
                 .child("⌄")
                 .on_click(|_, _, _| {});
@@ -256,38 +257,33 @@ impl Questions {
                 .bg(rgb(if q.required { ui.t.accent } else { ui.t.muted }))
                 .when(q.required, |d| d.justify_end())
                 .child(div().size(px(11.)).rounded_full().bg(rgb(ui.t.workspace)));
-            let mut extra = line().gap(px(2.)).child(action(
-                "question-more",
-                if q.more {
-                    say("Less", "Ẩn")
-                } else {
-                    say("More", "Thêm")
-                },
-            ));
+            let mut details = line().gap(px(1.)).child(
+                action("question-more", "…")
+                    .aria_label(say("More", "Thêm"))
+                    .tooltip(crate::studio::commands::tip(ui.t, say("More", "Thêm"))),
+            );
             if self.items.len() > 1 {
-                extra =
-                    extra.child(action("question-remove", "×").aria_label(say("Remove", "Xóa")));
-            }
-            let bar = line()
-                .gap(px(5.))
-                .child(types)
-                .child(
-                    action("question-required", say("Required", "Bắt buộc"))
-                        .gap_1()
-                        .child(switch),
-                )
-                .child(
-                    extra
-                        .id(("more-actions", i))
+                details = details.child(
+                    action("question-remove", "×")
+                        .aria_label(say("Remove", "Xóa"))
                         .opacity(0.)
                         .group_hover("question", |d| d.opacity(1.))
-                        .in_focus(|d| d.opacity(1.)),
+                        .focus_visible(|d| d.opacity(1.)),
                 );
-            let mut card = column()
+            }
+            let required = say("Required", "Bắt buộc");
+            let bar = line()
                 .group("question")
-                .gap(px(7.))
-                .child(q.label.clone())
-                .child(bar);
+                .gap(px(3.))
+                .child(div().min_w_0().flex_1().child(q.label.clone()))
+                .child(types)
+                .child(
+                    action("question-required", required)
+                        .tooltip(crate::studio::commands::tip(ui.t, required))
+                        .child(switch),
+                )
+                .child(details);
+            let mut card = column().gap(px(7.)).child(bar);
             if q.more {
                 card = card.child(
                     line()

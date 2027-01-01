@@ -262,6 +262,11 @@ fn mounted_wave(app: &mut TestAppContext) {
                                     Locale::En,
                                     c,
                                 );
+                                row.input
+                                    .as_ref()
+                                    .unwrap()
+                                    .entity()
+                                    .update(c, |input, _| input.set_stage_number(18.));
                                 "1"
                             }
                             _ => continue,
@@ -356,9 +361,13 @@ fn mounted_wave(app: &mut TestAppContext) {
             }
         }
         if let Some(dir) = &out {
+            if matches!(name, "if" | "compose") {
+                cx.update(|w, c| w.blur(c));
+                settle(cx);
+            }
             // Leave numeric editors to exercise the grouped display. The
             // focused editor intentionally shows its exact editable digits.
-            if id.starts_with("number.") || matches!(name, "if" | "compose") {
+            if id.starts_with("number.") {
                 studio.update_in(cx, |s, w, c| w.focus(&s.picker.as_ref().unwrap().cancel, c));
                 settle(cx);
             }

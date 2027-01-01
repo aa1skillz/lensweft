@@ -7795,6 +7795,19 @@ impl Studio {
                 }
             }
         }
+        if matches!(form.entry.id, "system.confirm" | "system.request_input")
+            && form.wait_display_units.is_some()
+            && one_field::lists()
+            && let Some(editor) = form
+                .rows
+                .iter()
+                .find(|r| r.field.key == "timeout")
+                .and_then(|r| r.input.as_ref())
+        {
+            editor
+                .entity()
+                .update(cx, |input, _| input.set_stage_number(18.));
+        }
         form.watch_for_data(window, cx);
         stages::prepare(&form, locale, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
@@ -9509,8 +9522,12 @@ impl Studio {
                 && row.input.is_none()
                 && row.choices.is_empty()
                 && row.field.role == FieldRole::Input;
+            let compact_timeout = lists
+                && row.field.key == "timeout"
+                && matches!(form.entry.id, "system.request_input" | "system.confirm")
+                && form.wait_display_units.is_some();
             let mut line = field_anatomy::row()
-                .when(setting, |line| {
+                .when(setting || compact_timeout, |line| {
                     line.flex_row().items_center().justify_between().gap_2()
                 })
                 .debug_selector(move || format!("r4-config-field-row-{i}"))
@@ -10554,6 +10571,7 @@ impl Studio {
                             div()
                                 .flex()
                                 .flex_none()
+                                .when(compact_timeout, |d| d.w(px(177.)).items_center())
                                 .gap_2()
                                 .child(editor.flex_1().min_w_0())
                                 .child(unit),

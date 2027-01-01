@@ -445,7 +445,7 @@ impl Visit {
             .w(px(if self.profile == Profile::WaitInsert {
                 74.
             } else {
-                124.
+                105.
             }))
             .h(px(metrics::FIELD))
             .px_2()
@@ -700,6 +700,11 @@ impl PaintedUnit {
         if form.entry.wait_v2_insert() && one_field::lists() {
             next.entity()
                 .update(cx, |input, _| input.set_stage_number(44.));
+        }
+        if matches!(form.entry.id, "system.confirm" | "system.request_input") && one_field::lists()
+        {
+            next.entity()
+                .update(cx, |input, _| input.set_stage_number(18.));
         }
         form.rows[at].input = Some(next);
         form.say_what_to_type(locale, cx);
