@@ -1261,3 +1261,468 @@ fn extraction_accepts_a_read_with_two_possible_value_origins() {
     draft.dispatch(Command::ExtractSubflow(selection)).unwrap();
     assert_eq!(draft.editor().undo_depth(), 1);
 }
+
+fn scope_fixture() -> WorkflowDraft {
+    let subflow = json!({
+        "id": "child", "name": "Child", "layout": {"positions": {}},
+        "variables": [var("given", "DataTable", "input")],
+        "body": [
+            {"id":"log", "kind":"action", "action":"system.log", "version":1,
+                "inputs":{"message":text("Hello")}, "outputs":{}},
+            {"id":"count", "kind":"action", "action":"system.log", "version":1,
+                "inputs":{"message":{"kind":"text_parts","parts":[{"kind":"row_count","id":"given"}]}},
+                "outputs":{}}
+        ]
+    });
+    open(&flow(json!([subflow]), json!([]), json!([]))).unwrap()
+}
+
+#[test]
+fn paste_is_checked_in_the_subflow_scope() {
+    let mut draft = scope_fixture().open_subflow(&id("child")).unwrap();
+    let steps = draft.copy_steps(&[], &[id("log")]).unwrap();
+    let document = draft.editor().document();
+    draft
+        .dispatch(Command::InsertSteps {
+            slot: InsertionSlot {
+                workflow: document.id().clone(),
+                revision: document.revision(),
+                scope: vec![],
+                left: Some(id("count")),
+                right: None,
+            },
+            steps: Box::new(steps),
+            nodes: vec![(id("log"), id("pasted"))],
+            locals: vec![],
+        })
+        .unwrap();
+    let document = draft.editor().document();
+    assert!(document.is_subflow());
+    assert_eq!(document.body().last().unwrap().id(), &id("pasted"));
+}
+
+#[test]
+fn setting_no_subflows_in_a_subflow_draft_changes_nothing() {
+    let mut draft = scope_fixture().open_subflow(&id("child")).unwrap();
+    let original = draft.editor().document().clone();
+    let history = draft.editor().history_state();
+    draft
+        .dispatch(Command::SetSubflows {
+            workflow: original.id().clone(),
+            revision: original.revision(),
+            subflows: vec![],
+        })
+        .unwrap();
+    assert!(draft.editor().document().is_subflow());
+    assert_eq!(draft.editor().document(), &original);
+    assert_eq!(draft.editor().history_state(), history);
+
+    assert_eq!(
+        draft.dispatch(Command::SetSubflows {
+            workflow: original.id().clone(),
+            revision: original.revision(),
+            subflows: vec![Subflow::new(id("nested"), "Nested".into()).unwrap()],
+        }),
+        Err(EditError::InvalidScope)
+    );
+    assert_eq!(draft.editor().document(), &original);
+    assert_eq!(draft.editor().history_state(), history);
+}
+
+#[test]
+fn editing_commands_keep_the_subflow_scope_and_its_sibling_signatures() {
+    use lensweft_editor::{
+        formula::{Formula, Part, FORMULA_STEP},
+        Action, Binding, Bindings, Change, Control, DirectedFieldRole, FieldEdit, IfV2Condition,
+        Orientation, Retry, SavedValue,
+    };
+
+    let mut wire: Value = serde_json::from_slice(&scope_fixture().to_bytes().unwrap()).unwrap();
+    let children = wire["subflows"].as_array_mut().unwrap();
+    let child = &mut children[0];
+    child["variables"].as_array_mut().unwrap().extend([
+        var("arg", "Text", "input"),
+        var("structured", "JSON", "input"),
+        var("unused", "Text", "output"),
+        var("clean", "Text", "local"),
+        var("clean-other", "Text", "local"),
+        var("parts", "List", "local"),
+        var("other-parts", "List", "local"),
+        var("item", "Text", "local"),
+    ]);
+    let split = |step, output| {
+        json!({"id":step,"kind":"action","action":"text.split","version":1,
+            "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":output}})
+    };
+    child["body"].as_array_mut().unwrap().extend([
+        trim("trim", text(" clean "), "clean"),
+        trim("trim-other", text(" clean "), "clean-other"),
+        split("split", "parts"),
+        split("other-split", "other-parts"),
+        json!({"id":"each","kind":"for_each","items":"parts","item":"item","body":[]}),
+        json!({"id":"gate","kind":"if","version":2,"condition":{"kind":"literal",
+            "value":{"type":"Boolean","value":true}},"then":[],"else":[]}),
+        json!({"id":"try","kind":"try","version":1,"attempts":1,"wait_seconds":0,"body":[],"catch":[]}),
+        call("call", "tidy", json!({"tidy-in":text(" one ")}), json!({})),
+    ]);
+    children.insert(0, tidy());
+    let parent = open(&wire).unwrap();
+    let draft = parent.open_subflow(&id("child")).unwrap();
+    let document = draft.editor().document();
+    let slot = |left: Option<&str>, right: Option<&str>| InsertionSlot {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        scope: vec![],
+        left: left.map(id),
+        right: right.map(id),
+    };
+    let end = || slot(Some("call"), None);
+    let variable = |key: &str, ty, scope| Variable {
+        id: id(key),
+        name: key.to_owned(),
+        ty,
+        scope,
+    };
+    let local = |key| variable(key, Scalar::Text, Scope::Local);
+    let input = || variable("fresh", Scalar::Text, Scope::Input);
+    let trim = || {
+        Action::catalog(
+            "text.trim",
+            1,
+            Bindings {
+                inputs: [("text".into(), Input::Text(" other ".into()))].into(),
+                outputs: [("text".into(), id("fresh"))].into(),
+            },
+        )
+        .unwrap()
+    };
+    let change = || Change::Input {
+        key: "text".into(),
+        value: Some(Input::Text("new".into())),
+    };
+    let copied = draft.copy_steps(&[], &[id("call")]).unwrap();
+
+    macro_rules! command {
+        ($kind:ident { $($fields:tt)* }) => {
+            Command::$kind { workflow: document.id().clone(), revision: document.revision(), $($fields)* }
+        };
+    }
+    // Exercise every draft command, including copy/duplicate paths that
+    // run the encoder and SetSubflows, which must keep the borrowed signatures.
+    let commands = [
+        Command::InsertControl {
+            slot: end(),
+            node_id: id("new"),
+            kind: Control::Stop,
+        },
+        command!(AddVariable {
+            variable: local("fresh")
+        }),
+        command!(DeclareWorkflowInput { variable: input() }),
+        command!(DeclareWorkflowInputWithDefault {
+            variable: input(),
+            value: Some(SavedValue::Text("value".into()))
+        }),
+        command!(RemoveWorkflowInput {
+            variable: id("arg")
+        }),
+        command!(DeclareWorkflowOutput {
+            variable: variable("fresh", Scalar::Text, Scope::Output)
+        }),
+        command!(RemoveWorkflowOutput {
+            variable: id("unused")
+        }),
+        command!(SetBinding {
+            node_id: id("log"),
+            binding: Binding::LogMessage("new log".into())
+        }),
+        command!(EditFields {
+            edits: ["trim", "trim-other"]
+                .into_iter()
+                .map(|node| FieldEdit {
+                    node_id: id(node),
+                    action: "text.trim".into(),
+                    version: 1,
+                    role: DirectedFieldRole::Input,
+                    change: change(),
+                })
+                .collect()
+        }),
+        command!(SetBindingWithLocal {
+            node_id: id("trim"),
+            action: "text.trim".into(),
+            version: 1,
+            output: "text".into(),
+            variable: local("fresh")
+        }),
+        Command::InsertAction {
+            slot: end(),
+            node_id: id("new"),
+            action: Action::Log {
+                message: "new log".into(),
+            },
+        },
+        Command::InsertIf {
+            slot: end(),
+            node_id: id("new"),
+            condition: true,
+        },
+        Command::InsertForEach {
+            slot: end(),
+            node_id: id("new"),
+            items: id("parts"),
+            item: local("fresh"),
+        },
+        Command::InsertTry {
+            slot: end(),
+            node_id: id("new"),
+            retry: Retry::ONCE,
+        },
+        Command::InsertCall {
+            slot: end(),
+            node_id: id("new"),
+            subflow: id("tidy"),
+            inputs: [(id("tidy-in"), Input::Text("a".into()))].into(),
+            outputs: BTreeMap::new(),
+        },
+        command!(SetCall {
+            node_id: id("call"),
+            inputs: [(id("tidy-in"), Input::Text("other".into()))].into(),
+            outputs: BTreeMap::new()
+        }),
+        command!(SetSubflows { subflows: vec![] }),
+        Command::InsertIfV2 {
+            slot: end(),
+            node_id: id("new"),
+            condition: IfV2Condition::Literal(true),
+        },
+        Command::InsertActionWithLocals {
+            slot: end(),
+            node_id: id("new"),
+            action: trim(),
+            variables: vec![local("fresh")],
+        },
+        command!(ChangeAction {
+            node_id: id("trim"),
+            action: trim(),
+            variables: vec![local("fresh")]
+        }),
+        command!(WriteStep {
+            step: FORMULA_STEP,
+            slot: Some(end()),
+            node_id: id("new"),
+            bindings: Bindings {
+                inputs: [(
+                    "formula".into(),
+                    Input::Json(
+                        Formula::new(Part::Text("word".into()))
+                            .unwrap()
+                            .setting()
+                            .unwrap()
+                    )
+                )]
+                .into(),
+                outputs: [("value".into(), id("fresh"))].into(),
+            },
+            variables: vec![local("fresh")]
+        }),
+        command!(DeleteAction {
+            scope: vec![],
+            node_id: id("log")
+        }),
+        command!(DeleteIfV2 {
+            scope: vec![],
+            node_id: id("gate")
+        }),
+        command!(DeleteForEach {
+            scope: vec![],
+            node_id: id("each")
+        }),
+        Command::MoveForEach {
+            slot: end(),
+            node_id: id("each"),
+        },
+        Command::DuplicateForEach {
+            slot: slot(Some("each"), Some("gate")),
+            node_id: id("each"),
+            nodes: vec![(id("each"), id("new"))],
+            items: vec![(id("item"), local("fresh"))],
+        },
+        Command::DuplicateIfV2 {
+            slot: slot(Some("gate"), Some("try")),
+            node_id: id("gate"),
+            nodes: vec![(id("gate"), id("new"))],
+            locals: vec![],
+        },
+        command!(SetForEachItems {
+            node_id: id("each"),
+            items: id("other-parts")
+        }),
+        command!(RenameForEachItem {
+            node_id: id("each"),
+            name: "Renamed".into()
+        }),
+        command!(ChangeForEach {
+            node_id: id("each"),
+            items: id("other-parts"),
+            name: "Renamed".into()
+        }),
+        command!(RenameVariable {
+            variable: id("given"),
+            name: "Renamed".into()
+        }),
+        command!(SetSavedValue {
+            variable: id("arg"),
+            value: Some(SavedValue::Text("value".into()))
+        }),
+        Command::MoveAction {
+            slot: end(),
+            node_id: id("log"),
+        },
+        Command::MoveIfV2 {
+            slot: end(),
+            node_id: id("gate"),
+        },
+        command!(DeleteTry {
+            scope: vec![],
+            node_id: id("try")
+        }),
+        Command::MoveTry {
+            slot: end(),
+            node_id: id("try"),
+        },
+        Command::DuplicateTry {
+            slot: slot(Some("try"), Some("call")),
+            node_id: id("try"),
+            nodes: vec![(id("try"), id("new"))],
+            items: vec![],
+        },
+        command!(SetTryRetry {
+            node_id: id("try"),
+            retry: Retry::new(2, 1).unwrap()
+        }),
+        command!(DeleteSteps {
+            scope: vec![],
+            nodes: vec![id("log"), id("count")]
+        }),
+        Command::MoveSteps {
+            slot: end(),
+            nodes: vec![id("log"), id("count")],
+        },
+        Command::InsertSteps {
+            slot: end(),
+            steps: Box::new(copied),
+            nodes: vec![(id("call"), id("new"))],
+            locals: vec![],
+        },
+        command!(RenameStep {
+            node_id: id("log"),
+            label: Some("Named".into())
+        }),
+        command!(SetBlock {
+            block: None,
+            name: "Logs".into(),
+            steps: vec![id("log"), id("count")]
+        }),
+        Command::SetOrientation(Orientation::Horizontal),
+    ];
+    let assert_scope = |child: &WorkflowDraft| {
+        let document = child.editor().document();
+        assert!(document.is_subflow());
+        assert_eq!(
+            document
+                .callable()
+                .iter()
+                .map(|one| one.id())
+                .collect::<Vec<_>>(),
+            [&id("tidy")]
+        );
+    };
+    for command in commands {
+        let mut child = parent.open_subflow(&id("child")).unwrap();
+        child
+            .dispatch(command.clone())
+            .unwrap_or_else(|error| panic!("{command:?}: {error:?}"));
+        assert_scope(&child);
+        if child.editor().undo_depth() > 0 {
+            child
+                .dispatch(Command::Undo)
+                .unwrap_or_else(|error| panic!("undo {command:?}: {error:?}"));
+            assert_scope(&child);
+            child
+                .redo()
+                .unwrap_or_else(|error| panic!("redo {command:?}: {error:?}"));
+            assert_scope(&child);
+        }
+    }
+
+    // Extract is applied to the parent, including when the source is a child.
+    // A child on its own cannot acquire a nested subflow.
+    let mut child = parent.open_subflow(&id("child")).unwrap();
+    let extract = Command::ExtractSubflow(lensweft_editor::SubflowSelection {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        owner: None,
+        scope: vec![],
+        steps: vec![id("log")],
+        name: "Nested".into(),
+        subflow: id("nested"),
+        call: id("nested-call"),
+    });
+    assert!(child.dispatch(extract).is_err());
+    assert_scope(&child);
+    assert_eq!(child.editor().undo_depth(), 0);
+
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("workflow.json");
+    let mut parent = parent;
+    parent.save_as(&file).unwrap();
+    let OpenedWorkflow::Editable(reopened) = lensweft_editor::workflow::open(&file).unwrap() else {
+        panic!("saved parent is editable");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), parent.to_bytes().unwrap());
+    assert_scope(&reopened.open_subflow(&id("child")).unwrap());
+}
+
+#[test]
+fn run_projections_keep_the_original_document_scope() {
+    let parent = scope_fixture();
+    let child = parent.open_subflow(&id("child")).unwrap();
+    let document = child.editor().document();
+    for projected in [
+        document.up_to(&id("count")).unwrap(),
+        document.action_only(&id("count")).unwrap(),
+    ] {
+        assert!(projected.is_subflow());
+        assert_eq!(projected.variables(), document.variables());
+        assert_eq!(projected.body().last().unwrap().id(), &id("count"));
+    }
+    assert!(!parent.editor().document().is_subflow());
+}
+
+#[test]
+fn an_opened_file_adopts_subflow_scope_when_installed_in_a_parent() {
+    let standalone = json!({
+        "schema_version": 1, "workflow_id": "imported", "name": "Imported", "revision": 1,
+        "resources": [], "layout": {"positions": {}}, "subflows": [], "variables": [],
+        "body": [{"id":"imported-log","kind":"action","action":"system.log","version":1,
+            "inputs":{"message":text("Imported")}, "outputs":{}}]
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("imported.json");
+    std::fs::write(&file, serde_json::to_vec(&standalone).unwrap()).unwrap();
+    let OpenedWorkflow::Editable(imported) = lensweft_editor::workflow::open(&file).unwrap() else {
+        panic!("standalone file is editable");
+    };
+    assert!(!imported.editor().document().is_subflow());
+
+    let mut parent = scope_fixture();
+    set(&mut parent, vec![imported.as_subflow()]).unwrap();
+    assert!(!parent.editor().document().is_subflow());
+    let child = parent.open_subflow(&id("imported")).unwrap();
+    assert!(child.editor().document().is_subflow());
+    assert_eq!(
+        child.editor().document().body(),
+        imported.editor().document().body()
+    );
+}

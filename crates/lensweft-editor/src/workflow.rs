@@ -38,7 +38,7 @@ use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
-use crate::{Command, EditError, EditOrigin, EditorSession, Id, Orientation, Subflow};
+use crate::{Command, EditError, EditOrigin, EditorSession, Id, Orientation, Signature, Subflow};
 
 pub use blocks::StepBlock;
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
@@ -668,9 +668,7 @@ impl WorkflowDraft {
                 if let Some((id, look)) = extracted_look {
                     let subflow = candidate
                         .document
-                        .subflows
-                        .iter_mut()
-                        .find(|subflow| subflow.document.id() == &id)
+                        .subflow_mut(&id)
                         .expect("extraction installed its subflow");
                     subflow.look = look;
                 }
@@ -689,7 +687,13 @@ impl WorkflowDraft {
                         // Copies can name something that is gone by now. What
                         // Open would not take is not put in either.
                         if copied {
-                            let opened = column_identity::saved::decode_for_run(&bytes)?;
+                            let document = candidate.document();
+                            let scope = if document.is_subflow() {
+                                ProjectionScope::Subflow(document.callable())
+                            } else {
+                                ProjectionScope::Workflow
+                            };
+                            let opened = decode_in_scope(bytes, None, true, scope)?;
                             let OpenedWorkflow::Editable(opened) = opened else {
                                 return Err(WorkflowError::Invalid("a copied step"));
                             };
@@ -1040,6 +1044,22 @@ fn decode_owned(
     path: Option<PathBuf>,
     table_forms: bool,
 ) -> Result<OpenedWorkflow, WorkflowError> {
+    decode_in_scope(bytes, path, table_forms, ProjectionScope::Workflow)
+}
+
+/// An editor may encode a child draft in a workflow envelope to check wire
+/// limits. Only that internal round trip borrows the parent's signatures.
+enum ProjectionScope<'a> {
+    Workflow,
+    Subflow(&'a [Signature]),
+}
+
+fn decode_in_scope(
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+    table_forms: bool,
+    scope: ProjectionScope<'_>,
+) -> Result<OpenedWorkflow, WorkflowError> {
     let (document, respelled) = match json::parse_workflow(&bytes) {
         // A sound file with a typed number that Save would respell (`1E3`).
         Err(json::ParseError::InexactNumberSpelling) => (json::parse(&bytes)?, true),
@@ -1054,7 +1074,7 @@ fn decode_owned(
         .ok_or(WorkflowError::Invalid("expected a positive schema_version"))?;
 
     let reason = if version.as_u64() == Some(SCHEMA_VERSION) {
-        match v1::project(&document, table_forms) {
+        match v1::project(&document, table_forms, scope) {
             Ok(_) if respelled => ReadOnlyReason::UnsupportedV1("number literal spelling"),
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {

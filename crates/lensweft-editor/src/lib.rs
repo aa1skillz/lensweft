@@ -841,9 +841,14 @@ pub struct WorkflowDocument {
     revision: u64,
     variables: Box<Variables>,
     body: Vec<Node>,
-    is_subflow: bool,
-    subflows: Vec<Subflow>,
+    scope: DocumentScope,
     callable: Vec<Signature>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum DocumentScope {
+    Workflow(Vec<Subflow>),
+    Subflow,
 }
 
 /// What a document may call.
@@ -852,12 +857,6 @@ enum Callees {
     Own(Vec<Subflow>),
     /// For a subflow: the ones before it in the same workflow.
     Before(Vec<Signature>),
-}
-
-impl Default for Callees {
-    fn default() -> Self {
-        Self::Own(Vec::new())
-    }
 }
 
 impl WorkflowDocument {
@@ -871,7 +870,7 @@ impl WorkflowDocument {
 
     /// A subflow receives its inputs from a caller in the workflow.
     pub fn is_subflow(&self) -> bool {
-        self.is_subflow
+        matches!(self.scope, DocumentScope::Subflow)
     }
 
     pub fn with_variables(
@@ -880,7 +879,14 @@ impl WorkflowDocument {
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
-        Self::from_projected(id, revision, body, variables, Callees::default(), false)
+        Self::from_projected(
+            id,
+            revision,
+            body,
+            variables,
+            Callees::Own(Vec::new()),
+            false,
+        )
     }
 
     // Only the private v1 projection can opt into the closed table forms.
@@ -919,12 +925,12 @@ impl WorkflowDocument {
             by_id,
             saved: BTreeMap::new(),
         });
-        let (subflows, callable) = match callees {
+        let (scope, callable) = match callees {
             Callees::Own(subflows) => {
                 let callable = subflow::signatures(&id, &body, &variables, &subflows)?;
-                (subflows, callable)
+                (DocumentScope::Workflow(subflows), callable)
             }
-            Callees::Before(callable) => (Vec::new(), callable),
+            Callees::Before(callable) => (DocumentScope::Subflow, callable),
         };
         control::validate(&body)?;
         let mut seen = HashSet::new();
@@ -953,8 +959,7 @@ impl WorkflowDocument {
             revision,
             body,
             variables,
-            is_subflow: subflow,
-            subflows,
+            scope,
             callable,
         };
         workflow::excel_session_lifecycle::check_excel_sessions(&document)

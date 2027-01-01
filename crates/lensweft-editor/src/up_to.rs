@@ -26,8 +26,7 @@ impl WorkflowDocument {
             revision: self.revision,
             variables: self.variables.clone(),
             body: cut(&self.body, target)?,
-            is_subflow: self.is_subflow,
-            subflows: self.subflows.clone(),
+            scope: self.scope.clone(),
             callable: self.callable.clone(),
         })
     }

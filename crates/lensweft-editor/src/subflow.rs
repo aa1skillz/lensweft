@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    all_nodes, if_v2, prior_text, Callees, EditError, Id, Input, Node, Scalar, Scope, Variable,
-    Variables, WorkflowDocument,
+    all_nodes, if_v2, prior_text, Callees, DocumentScope, EditError, Id, Input, Node, Scalar,
+    Scope, Variable, Variables, WorkflowDocument,
 };
 
 /// The most subflows of one workflow.
@@ -37,7 +37,14 @@ impl Subflow {
     pub fn new(id: Id, name: String) -> Result<Self, EditError> {
         Ok(Self {
             name,
-            document: WorkflowDocument::new(id, Self::REVISION, Vec::new())?,
+            document: WorkflowDocument::from_projected(
+                id,
+                Self::REVISION,
+                Vec::new(),
+                Vec::new(),
+                Callees::Before(Vec::new()),
+                false,
+            )?,
             look: Look {
                 layout: json!({"positions": {}}),
                 nodes: HashMap::new(),
@@ -137,11 +144,21 @@ impl Signature {
 impl WorkflowDocument {
     /// The subflows of this workflow, each after the ones that it calls.
     pub fn subflows(&self) -> &[Subflow] {
-        &self.subflows
+        match &self.scope {
+            DocumentScope::Workflow(subflows) => subflows,
+            DocumentScope::Subflow => &[],
+        }
     }
 
     pub fn subflow(&self, id: &Id) -> Option<&Subflow> {
-        self.subflows.iter().find(|sub| sub.document.id() == id)
+        self.subflows().iter().find(|sub| sub.document.id() == id)
+    }
+
+    pub(super) fn subflow_mut(&mut self, id: &Id) -> Option<&mut Subflow> {
+        let DocumentScope::Workflow(subflows) = &mut self.scope else {
+            return None;
+        };
+        subflows.iter_mut().find(|sub| sub.document.id() == id)
     }
 
     /// What a step of this document may call.
@@ -151,7 +168,7 @@ impl WorkflowDocument {
 
     /// Whether a step here or in a subflow has this ID.
     pub fn has_step(&self, id: &Id) -> bool {
-        let inside = self.subflows.iter().map(|subflow| &subflow.document);
+        let inside = self.subflows().iter().map(|subflow| &subflow.document);
         std::iter::once(self)
             .chain(inside)
             .any(|document| all_nodes(document.body()).any(|node| node.id() == id))
@@ -159,7 +176,7 @@ impl WorkflowDocument {
 
     /// Whether anything in the file has this ID. A new one must be free.
     pub fn uses_id(&self, id: &Id) -> bool {
-        let inside = self.subflows.iter().map(|subflow| &subflow.document);
+        let inside = self.subflows().iter().map(|subflow| &subflow.document);
         let variable = |document: &Self| document.variables.by_id.contains_key(id);
         self.has_step(id) || variable(self) || inside.clone().any(|d| d.id() == id || variable(d))
     }
@@ -169,7 +186,7 @@ impl WorkflowDocument {
     pub(crate) fn callable_in(&self, id: &Id) -> Vec<Signature> {
         // A subflow stands after the ones that it calls.
         let mut back = HashSet::from([id]);
-        for subflow in &self.subflows {
+        for subflow in self.subflows() {
             if subflow.calls().any(|(_, called)| back.contains(called)) {
                 back.insert(subflow.document.id());
             }
@@ -192,6 +209,13 @@ impl WorkflowDocument {
     /// This workflow with other subflows. A call keeps what its subflow still
     /// has; one without its subflow is refused.
     pub(crate) fn with_subflows(&self, mut wanted: Vec<Subflow>) -> Result<Self, EditError> {
+        if self.is_subflow() {
+            return if wanted.is_empty() {
+                Ok(self.clone())
+            } else {
+                Err(EditError::InvalidScope)
+            };
+        }
         // A draft can hold defaults, but v1 only stores them on root inputs.
         if wanted
             .iter()
@@ -304,7 +328,7 @@ pub(crate) fn signatures(
     let mut known = Vec::with_capacity(subflows.len());
     let mut names = HashSet::from([workflow]);
     for Subflow { document, .. } in subflows {
-        if !document.subflows.is_empty() || document.callable != known {
+        if !document.is_subflow() || document.callable != known {
             return Err(EditError::InvalidScope);
         }
         if !names.insert(document.id()) {
