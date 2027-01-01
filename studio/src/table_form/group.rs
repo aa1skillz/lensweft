@@ -12,7 +12,7 @@ use lensweft_editor::workflow::{
 };
 use one_table::{Chosen, ItemField, OneTable};
 use rules::readings;
-use view::{Choices, Pick, item_card, problem_line};
+use view::{Choices, Pick, problem_line};
 
 /// The blocks of the settings above the first key.
 const BEFORE_KEYS: usize = 2;
@@ -77,10 +77,12 @@ pub(super) struct Group {
     pub(super) keys: Vec<KeyRow>,
     pub(super) works: Vec<WorkRow>,
     pub(super) empty: EmptyKeys,
+    pub(super) empty_seen: Option<bool>,
+    empty_open: bool,
     unfit: UnfitCells,
     next_key: usize,
-    /// One more key, share, leave out, one more calculation, stop, pass over.
-    focus: [FocusHandle; 6],
+    /// One more key, share, leave out, one more calculation, stop, pass over, more.
+    focus: [FocusHandle; 7],
 }
 
 fn new_stop(cx: &mut Context<Studio>) -> FocusHandle {
@@ -197,6 +199,8 @@ impl Group {
             keys: Vec::new(),
             works: Vec::new(),
             empty: EmptyKeys::Share,
+            empty_seen: None,
+            empty_open: false,
             unfit: UnfitCells::Refuse,
             next_key: 0,
             focus: std::array::from_fn(|_| new_stop(cx)),
@@ -272,12 +276,16 @@ impl Group {
     /// The source, the heading, each key, one more key, empty keys, the second
     /// heading, each calculation, one more, cells that cannot be read.
     pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
-        let [add_key, share, leave, add_work, stop, pass] = self.focus.clone();
+        let [add_key, share, leave, add_work, stop, pass, more] = self.focus.clone();
         let mut blocks = vec![Vec::new(), Vec::new()];
         blocks.extend(self.keys.iter().map(|row| row.focus.to_vec()));
         blocks.push(vec![add_key]);
         if !self.keys.is_empty() {
-            blocks.push(vec![share, leave]);
+            let mut choices = vec![more];
+            if self.empty_seen == Some(true) || self.empty_open {
+                choices.extend([share, leave]);
+            }
+            blocks.push(choices);
         }
         blocks.push(Vec::new());
         blocks.extend(self.works.iter().map(|row| row.stops(cx)));
@@ -605,7 +613,7 @@ impl Studio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(words)
         };
-        let [add_key, share, leave, add_work, stop, pass] = &group.focus;
+        let [add_key, share, leave, add_work, stop, pass, empty_more] = &group.focus;
         let set = |change: fn(&mut Group)| {
             move |form: &mut TableForm| {
                 if let Some(group) = form.group_mut() {
@@ -616,15 +624,9 @@ impl Studio {
         let source = self.source_block(form, &group.table.source, parts, cx);
         let mut blocks = vec![source.into_any_element()];
         blocks.push(
-            heading(if group.keys.is_empty() {
-                say(
-                    "One row for all rows together",
-                    "Một hàng cho tất cả các hàng",
-                )
-            } else {
-                say("One row for each", "Một hàng cho mỗi")
-            })
-            .into_any_element(),
+            effect::settings(form, theme)
+                .unwrap_or_else(div)
+                .into_any_element(),
         );
         let keys = group.keys.iter().enumerate();
         let keys = keys.map(|(at, row)| self.group_key_card(form, group, at, row, parts, cx));
@@ -680,7 +682,26 @@ impl Studio {
                 ],
                 theme,
             );
-            blocks.push(empty.into_any_element());
+            let opened = group.empty_seen == Some(true) || group.empty_open;
+            let label = say("More", "Thêm tùy chọn");
+            let more = Parts::new(theme, ui::parts::Density::Compact)
+                .button("group-more", ui::parts::Button::Quiet, label, None)
+                .aria_expanded(opened)
+                .track_focus(empty_more)
+                .key_context("ActivateChoice")
+                .on_click(cx.listener(|studio, _, w, cx| studio.toggle_group_empty(w, cx)))
+                .on_action(cx.listener(|studio, _: &ActivateChoice, w, cx| {
+                    studio.toggle_group_empty(w, cx)
+                }));
+            blocks.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(more)
+                    .children(opened.then_some(empty))
+                    .into_any_element(),
+            );
         }
         blocks.push(heading(say("Work out", "Tính")).into_any_element());
         let works = group.works.iter().enumerate();
@@ -825,41 +846,34 @@ impl Studio {
                     });
                 }))
         };
-        item_card(
-            format!("group-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(column)
-                .child(remove),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x_4()
-                .child(check(
-                    "case",
-                    say("Any case", "Không phân biệt hoa thường"),
-                    row.ignore_case,
-                    case,
-                    |row| row.ignore_case = !row.ignore_case,
-                ))
-                .child(check(
-                    "spaces",
-                    say("Ignore extra spaces", "Bỏ qua khoảng trắng thừa"),
-                    row.ignore_spaces,
-                    spaces,
-                    |row| row.ignore_spaces = !row.ignore_spaces,
-                )),
-        )
-        .children(problem.map(|problem| problem_line("group-problem", problem.words, theme)))
+        effect::sentence(format!("group-{key}"), name)
+            .child(
+                effect::line()
+                    .child(parts.caption(say("Group by", "Nhóm theo")))
+                    .child(column)
+                    .child(remove),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .child(check(
+                        "case",
+                        say("Any case", "Không phân biệt hoa thường"),
+                        row.ignore_case,
+                        case,
+                        |row| row.ignore_case = !row.ignore_case,
+                    ))
+                    .child(check(
+                        "spaces",
+                        say("Ignore extra spaces", "Bỏ qua khoảng trắng thừa"),
+                        row.ignore_spaces,
+                        spaces,
+                        |row| row.ignore_spaces = !row.ignore_spaces,
+                    )),
+            )
+            .children(problem.map(|problem| problem_line("group-problem", problem.words, theme)))
     }
 
     fn work_card(
@@ -1034,7 +1048,6 @@ impl Studio {
             },
             cx,
         );
-        let line = || div().flex().items_center().gap_2();
         let label = locale.label(COLUMN_NAME);
         let field = div()
             .id(id("name"))
@@ -1044,38 +1057,38 @@ impl Studio {
             .flex_1()
             .min_w_0()
             .child(row.name.input.clone());
-        item_card(
-            format!("work-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .child(
-            line()
-                .child(
-                    div()
-                        .map(|field| match work {
-                            Some(_) => field.w(px(164.)).flex_none(),
-                            None => field.flex_1().min_w_0(),
-                        })
-                        .child(works),
-                )
-                .children(column)
-                .child(remove),
-        )
-        .when(reading.is_some() || decimals.is_some(), |card| {
-            card.child(
-                line()
-                    // The whole example, like 12/31/2026.
-                    .children(reading.map(|field| field.w(px(214.))))
-                    .children(decimals.map(|list| div().flex_1().min_w_0().child(list))),
+        effect::sentence(format!("work-{key}"), name)
+            .child(
+                effect::line()
+                    .child(
+                        div()
+                            .map(|field| match work {
+                                Some(_) => field.max_w(px(104.)),
+                                None => field.flex_1().min_w_0(),
+                            })
+                            .child(works),
+                    )
+                    .children(column)
+                    .child(parts.caption(say("as", "thành")).flex_none())
+                    .child(field)
+                    .child(remove),
             )
-        })
-        .child(
-            line()
-                .child(div().flex_none().text_color(rgb(theme.muted)).child(label))
-                .child(field),
-        )
-        .children(problem.map(|problem| problem_line("work-problem", problem, theme)))
+            .when(reading.is_some() || decimals.is_some(), |card| {
+                card.child(
+                    effect::line()
+                        // The whole example, like 12/31/2026.
+                        .children(reading.map(|field| field.w(px(214.))))
+                        .children(decimals.map(|list| div().flex_1().min_w_0().child(list))),
+                )
+            })
+            .children(problem.map(|problem| problem_line("work-problem", problem, theme)))
+    }
+
+    fn toggle_group_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_table_form(window, cx, false, |form, _, _| {
+            if let Some(group) = form.group_mut() {
+                group.empty_open = !group.empty_open;
+            }
+        });
     }
 }

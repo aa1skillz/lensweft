@@ -58,7 +58,7 @@ fn mounted_w2_sort(app: &mut TestAppContext) {
     let before = studio.read_with(cx, |s, _| snapshot(s));
     choose(&studio, cx, part(0, Part::Column), 2);
     choose(&studio, cx, part(0, Part::Reading), 2);
-    click(cx, "sort-0-down");
+    choose(&studio, cx, Open::Option(0), 1);
     assert_eq!(sort_tests::rows(&studio, cx).1, "4 rows in the new order");
     capture(&studio, cx, "sort-rows");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);

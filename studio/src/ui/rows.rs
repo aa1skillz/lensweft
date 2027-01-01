@@ -102,6 +102,7 @@ struct Grid {
     numbers: Vec<bool>,
     /// Those that a step has made as whole numbers, not cells that look so.
     counts: Vec<bool>,
+    highlight: Option<usize>,
     /// The table that each column is from, when there is more than one.
     origins: Vec<SharedString>,
     locale: Locale,
@@ -266,6 +267,7 @@ impl Grid {
                 .map(|(at, looks)| looks || counts.get(at) == Some(&true))
                 .collect(),
             counts,
+            highlight: None,
             origins: Vec::new(),
             names,
             cells,
@@ -363,6 +365,10 @@ impl TableDelegate for Grid {
             .w_full()
             .min_w_0()
             .when(number, Styled::text_right)
+            .when(
+                self.highlight == column.checked_sub(1) && column != 0,
+                |header| header.bg(cx.theme().table_hover).rounded_sm(),
+            )
             .when(column == 0, |header| {
                 header
                     .font_weight(FontWeight::NORMAL)
@@ -404,7 +410,10 @@ impl TableDelegate for Grid {
         };
         #[cfg(test)]
         let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));
-        cell
+        cell.when(
+            self.highlight == column.checked_sub(1) && column != 0,
+            |cell| cell.bg(cx.theme().table_hover),
+        )
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
@@ -604,6 +613,15 @@ impl RowsView {
     /// `name` is what a screen reader calls the table.
     pub fn view(&self, name: &str, cx: &App) -> Div {
         self.view_with_border(name, true, cx)
+    }
+
+    /// Mark the leading sort column in a result table.
+    pub(crate) fn highlight_column(&self, name: &str, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            grid.highlight = grid.cells.names().iter().position(|column| *column == name);
+            table.refresh(cx);
+        });
     }
 
     fn view_with_border(&self, name: &str, bordered: bool, cx: &App) -> Div {

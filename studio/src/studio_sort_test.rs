@@ -112,7 +112,7 @@ fn fill(studio: &Entity<Studio>, cx: &mut VisualTestContext, alternate: bool) {
     assert!(cx.debug_bounds("table-form").is_some());
     presses::first_key(studio, cx, usize::from(alternate), 0);
     if alternate {
-        presses::press(cx, "sort-0-down");
+        presses::sort_direction(studio, cx, 1);
     }
 }
 

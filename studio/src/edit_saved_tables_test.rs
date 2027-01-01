@@ -287,7 +287,7 @@ fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
         return;
     }
     if kind == "data.sort" {
-        presses::press(cx, "sort-0-down");
+        presses::sort_direction(studio, cx, 1);
         presses::press(cx, "sort-add-key");
         presses::choose(studio, cx, table_form::Open::Rule(1, table_form::Part::Column), 1);
         return;
@@ -518,7 +518,7 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
             assert_eq!(bytes(&studio, cx), before);
             // Something else in the form does not make up for it.
             let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
-            presses::press(cx, "sort-0-down");
+            presses::sort_direction(&studio, cx, 1);
             assert_eq!(presses::apply(&studio, cx), Some(choose), "Apply refuses it");
             assert!(says(cx, choose), "and says what to do");
             assert!(says(cx, &told), "{told} is still named");

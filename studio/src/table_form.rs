@@ -127,7 +127,7 @@ pub(super) enum Open {
     Source(usize),
     /// The variables for the path of the file.
     File,
-    /// The separator or the encoding of the file.
+    /// A file option, sort direction or other setting with a finite choice.
     Option(usize),
     /// The table for the first or the second result.
     Result(usize),
@@ -669,6 +669,10 @@ impl TableForm {
             },
             Open::File | Open::Option(_) => match &self.kind {
                 Kind::Read(read) => read.part_focus(place),
+                Kind::Sort(sort) => match place {
+                    Open::Option(key) => sort.direction_focus(key),
+                    _ => None,
+                },
                 Kind::Formula(formula) => formula.part_focus(place),
                 Kind::Script(script) => script.part_focus(place),
                 _ => None,

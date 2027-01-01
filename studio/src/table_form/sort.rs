@@ -12,7 +12,7 @@ use lensweft_editor::workflow::{
 };
 use one_table::{Chosen, ItemField, OneTable};
 use rules::readings;
-use view::{Pick, problem_line};
+use view::{Choices, Pick, problem_line};
 
 /// The blocks of the settings above the first key.
 const BEFORE_KEYS: usize = 2;
@@ -29,8 +29,8 @@ pub(super) struct KeyRow {
     pub(super) chosen: Chosen,
     pub(super) compare: CellCompare,
     pub(super) direction: SortDirection,
-    /// The column, the reading, Remove, the two directions and Move up.
-    focus: [FocusHandle; 6],
+    /// The column, the reading, Remove, the direction and the reorder grip.
+    focus: [FocusHandle; 5],
 }
 
 pub(super) struct Sort {
@@ -107,11 +107,62 @@ impl Sort {
         self.keys.iter_mut().find(|row| row.key == key)
     }
 
+    pub(super) fn primary(&self) -> Option<(String, CellCompare, SortDirection)> {
+        let key = self.keys.first()?;
+        let column = Column::find(&self.table.columns, key.chosen.column.as_ref())?;
+        Some((
+            self.table.columns[column].caption.clone(),
+            key.compare,
+            key.direction,
+        ))
+    }
+
+    pub(super) fn direction_focus(&self, key: usize) -> Option<FocusHandle> {
+        self.keys
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.focus[3].clone())
+    }
+
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(super) fn grip_focus(&self, key: usize) -> Option<FocusHandle> {
+        self.keys
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.focus[4].clone())
+    }
+
+    fn reorder(
+        form: &mut TableForm,
+        key: usize,
+        movement: effect::Reorder,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) {
+        let Some(sort) = form.sort_mut() else { return };
+        let Some(at) = sort.keys.iter().position(|row| row.key == key) else {
+            return;
+        };
+        let to = match movement {
+            effect::Reorder::Earlier => at.checked_sub(1),
+            effect::Reorder::Later => (at + 1 < sort.keys.len()).then_some(at + 1),
+            effect::Reorder::Before(other) => sort.keys.iter().position(|row| row.key == other),
+        };
+        if let Some(to) = to.filter(|to| *to != at) {
+            let row = sort.keys.remove(at);
+            window.focus(&row.focus[4], cx);
+            sort.keys.insert(to, row);
+            form.scroll.scroll_to_item(BEFORE_KEYS + to);
+        }
+    }
+
     /// The source, the heading, each key, one more key.
     pub(super) fn blocks(&self) -> Vec<Vec<FocusHandle>> {
-        let keys = self.keys.iter().enumerate().map(|(at, row)| {
-            let shown = row.focus.len() - usize::from(at == 0);
-            row.focus[..shown].to_vec()
+        let keys = self.keys.iter().map(|row| {
+            let [column, reading, remove, direction, grip] = &row.focus;
+            [grip, column, direction, remove, reading]
+                .map(Clone::clone)
+                .to_vec()
         });
         [Vec::new(), Vec::new()]
             .into_iter()
@@ -259,10 +310,7 @@ impl Studio {
     ) -> Vec<AnyElement> {
         let say = |en, vi| form.place.locale.label(Msg::Source(en, vi));
         let source = self.source_block(form, &sort.table.source, parts, cx);
-        let heading = div()
-            .flex_none()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(say("Order the rows by", "Sắp xếp các hàng theo"));
+        let heading = effect::settings(form, parts.theme).unwrap_or_else(div);
         let keys = sort.keys.iter().enumerate();
         let keys = keys.map(|(at, row)| self.key_card(form, sort, at, row, parts, cx));
         let full = sort.keys.len() >= MAX_TYPED_RULES;
@@ -312,7 +360,7 @@ impl Studio {
             label: format!("{name}, {words}").into(),
             focus,
         };
-        let [column_focus, reading_focus, remove, first, second, up] = &row.focus;
+        let [column_focus, reading_focus, remove, direction, grip] = &row.focus;
         let choose: Pick = Rc::new(move |form, at, _, _| {
             let Some(Sort { table, keys, .. }) = form.sort_mut() else {
                 return;
@@ -367,61 +415,56 @@ impl Studio {
             },
             cx,
         );
-        let ways = WAYS.into_iter().zip([first, second]).map(|(way, focus)| {
-            let id = match way {
-                SortDirection::Asc => format!("sort-{key}-up"),
-                SortDirection::Desc => format!("sort-{key}-down"),
-            };
-            let words = way_words(row.compare, way, locale);
-            let on = row.direction == way;
-            let set = move |form: &mut TableForm| {
+        let words = |way| SharedString::from(way_words(row.compare, way, locale));
+        let ways = self.choice(
+            form,
+            Choices {
+                place: Open::Option(key),
+                id: format!("sort-{key}-direction").into(),
+                label: format!("{name}, {}", say("direction", "chiều")).into(),
+                words: words(row.direction),
+                chosen: WAYS.iter().position(|way| *way == row.direction),
+                items: WAYS.into_iter().map(words).collect(),
+            },
+            direction,
+            parts,
+            Rc::new(move |form, choice, _, _| {
                 if let Some(row) = form.sort_mut().and_then(|sort| sort.key_mut(key)) {
-                    row.direction = way;
+                    row.direction = WAYS[choice];
                 }
-            };
-            self.choice_segment(id, words, on, focus, set, cx)
-        });
-        let direction = format!("{name}, {}", say("direction", "chiều"));
-        let ways = Parts::new(theme, ui::parts::Density::Compact)
-            .segments(SharedString::from(format!("sort-{key}-ways")), direction)
-            .flex_none()
-            .children(ways);
-        let earlier = (at > 0).then(|| {
-            self.item_button(
-                format!("sort-{key}-earlier"),
-                format!("{} {name}", say("Move up", "Chuyển lên")),
-                Icon::Down
-                    .glyph(theme.ink)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))),
-                up,
-                move |form, window, cx| {
-                    let Some(sort) = form.sort_mut() else { return };
-                    let at = sort.keys.iter().position(|row| row.key == key);
-                    let Some(at) = at.filter(|at| *at > 0) else {
-                        return;
-                    };
-                    sort.keys.swap(at, at - 1);
-                    // The first key has no such button any more.
-                    let row = &sort.keys[at - 1];
-                    let next = if at == 1 {
-                        &row.focus[0]
-                    } else {
-                        &row.focus[5]
-                    };
-                    window.focus(next, cx);
-                    form.scroll.scroll_to_item(BEFORE_KEYS + at - 1);
-                },
-                cx,
-            )
+            }),
+            cx,
+        );
+        let grip = self.rule_grip(
+            form,
+            (format!("sort-{key}-grip"), name.clone()),
+            (key, at, sort.keys.len()),
+            grip,
+            Sort::reorder,
+            cx,
+        );
+        let ties = form
+            .preview
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.effect.sort_ties);
+        let then = (at > 0).then(|| {
+            parts.caption(if at == 1 && ties == Some(true) {
+                say("Break ties", "Khi bằng nhau")
+            } else {
+                say("Then", "Rồi")
+            })
         });
         effect::sentence(format!("sort-{key}"), name)
-            .child(effect::line().child(column).child(reading).child(remove))
             .child(
                 effect::line()
-                    .child(ways)
-                    .child(div().flex_1())
-                    .children(earlier),
+                    .child(grip)
+                    .children(then)
+                    .child(column)
+                    .child(div().max_w(px(124.)).child(ways))
+                    .child(remove),
             )
+            .child(div().pl(px(34.)).child(reading))
             .children(problem.map(|problem| problem_line("sort-problem", problem.words, theme)))
     }
 }

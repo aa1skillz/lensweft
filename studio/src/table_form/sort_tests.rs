@@ -92,7 +92,7 @@ fn the_rows_are_put_in_order_by_two_columns(app: &mut TestAppContext) {
     // The largest amount first. The cell that is no number goes last.
     choose(&studio, cx, part(0, Part::Column), 2);
     choose(&studio, cx, part(0, Part::Reading), 2);
-    click(cx, "sort-0-down");
+    choose(&studio, cx, Open::Option(0), 1);
     let (rows, total, notes) = shown(&studio, cx);
     assert_eq!(rows, ["A-1", "A-4", "A-2", "A-3"]);
     assert_eq!(total, "4 rows in the new order");
@@ -105,15 +105,16 @@ fn the_rows_are_put_in_order_by_two_columns(app: &mut TestAppContext) {
     click(cx, "sort-add-key");
     assert_eq!(shown(&studio, cx).1, "4 rows come in", "it is not finished");
     choose(&studio, cx, part(1, Part::Column), 1);
-    assert!(
-        cx.debug_bounds("sort-0-earlier").is_none(),
-        "it is the first"
-    );
-    click(cx, "sort-1-earlier");
+    click(cx, "sort-1-grip");
+    cx.simulate_keystrokes("alt-up");
+    wait(cx);
     let first = form(&studio, cx, |form, _| {
-        form.field_focus(part(1, Part::Column))
+        let Kind::Sort(sort) = &form.kind else {
+            panic!("a Sort is open")
+        };
+        sort.grip_focus(1).unwrap()
     });
-    assert!(cx.update(|w, _| first.unwrap().is_focused(w)));
+    assert!(cx.update(|w, _| first.is_focused(w)));
     let (rows, _, notes) = shown(&studio, cx);
     assert_eq!(rows, ["A-4", "A-1", "A-3", "A-2"]);
     let among = "come last among those that agree in the columns before: 1.";
@@ -202,7 +203,7 @@ fn it_says_where_the_rows_with_an_empty_cell_go(app: &mut TestAppContext) {
     let (rows, _, notes) = shown(&studio, cx);
     assert_eq!(rows, ["A-2", "A-3", "A-1"]);
     assert_eq!(notes, ["Rows with nothing in Region come first: 1."]);
-    click(cx, "sort-0-down");
+    choose(&studio, cx, Open::Option(0), 1);
     let (rows, _, notes) = shown(&studio, cx);
     assert_eq!(rows, ["A-1", "A-3", "A-2"]);
     assert_eq!(notes, ["Rows with nothing in Region come last: 1."]);

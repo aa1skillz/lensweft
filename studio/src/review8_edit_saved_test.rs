@@ -228,11 +228,11 @@ fn undo_with_an_open_form_never_applies_the_old_form(app: &mut TestAppContext) {
     let (studio, cx) = reopen(app, &file, (Locale::En, false));
     resize(cx, (1440., 900.));
     open_form(&studio, cx, true);
-    presses::press(cx, "sort-0-down");
+    presses::sort_direction(&studio, cx, 1);
     assert_eq!(presses::apply(&studio, cx), None);
     let applied = bytes(&studio, cx);
     open_form(&studio, cx, true);
-    presses::press(cx, "sort-0-up");
+    presses::sort_direction(&studio, cx, 0);
     keys(cx, "ctrl-z");
     assert_eq!(bytes(&studio, cx), applied, "the form keeps the keyboard");
     // The step goes away under the form.

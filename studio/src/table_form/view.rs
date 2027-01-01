@@ -417,7 +417,7 @@ impl Studio {
                             format!("· {count}")
                         })
                 })),
-            None if effect::preview_kind(&form.kind) => {
+            None if effect::preview_kind(&form.kind) && shown.effect.title.is_none() => {
                 div().child(effect::title(total.clone(), theme))
             }
             None => caption(total.clone().into()),
@@ -982,7 +982,7 @@ impl Studio {
         let sentence_select = effect::preview_kind(&form.kind)
             && matches!(
                 choices.place,
-                Open::Rule(..) | Open::Pair(..) | Open::Source(_)
+                Open::Rule(..) | Open::Pair(..) | Open::Source(_) | Open::Option(_)
             );
         let field = if sentence_select
             || matches!(
@@ -1023,6 +1023,9 @@ impl Studio {
                 },
             )
             .when(compact_pair, |field| field.gap_1().px_2())
+            .when(sentence_select, |field| {
+                field.justify_start().gap_1().h(px(metrics::ROW_COMPACT))
+            })
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {
                 field.tooltip(commands::tip(self.theme(), &choices.words))

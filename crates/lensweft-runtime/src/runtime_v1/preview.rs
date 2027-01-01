@@ -20,12 +20,26 @@ use std::{
 pub struct StepPreview {
     kept: Option<Kept>,
     prefix_verified: bool,
+    sample_sources: Vec<Id>,
+    sampled: bool,
     /// The loops around the step, when the last call ran on kept tables and so
     /// has no event of them.
     pub(super) reused: Vec<(Id, usize)>,
 }
 
 impl StepPreview {
+    pub const SAMPLE_ROWS: usize = 200;
+
+    /// Let an authoring preview run the real step on at most this many rows
+    /// from each selected table. Cached upstream tables stay whole.
+    pub fn sample_tables(&mut self, sources: Vec<Id>) {
+        self.sample_sources = sources;
+    }
+
+    pub fn sampled(&self) -> bool {
+        self.sampled
+    }
+
     /// Whether the next preview may need to read the files again.
     pub fn is_empty(&self) -> bool {
         self.kept.is_none()
@@ -49,6 +63,7 @@ impl StepPreview {
 
     pub(super) fn begin_attempt(&mut self) {
         self.prefix_verified = false;
+        self.sampled = false;
         self.reused.clear();
     }
 
@@ -134,6 +149,21 @@ impl StepPreview {
             .iter()
             .filter_map(|id| kept.values.remove_entry(*id))
             .collect();
+        let mut whole = Vec::new();
+        for id in &self.sample_sources {
+            if let Some(Value::Table(table)) = kept.values.get_mut(id) {
+                if table.rows.len() <= Self::SAMPLE_ROWS {
+                    continue;
+                }
+                let sample = DataTable {
+                    columns: table.columns.clone(),
+                    kinds: table.kinds.clone(),
+                    rows: table.rows[..Self::SAMPLE_ROWS].to_vec(),
+                };
+                whole.push((id.clone(), Value::Table(std::mem::replace(table, sample))));
+            }
+        }
+        self.sampled = !whole.is_empty();
         let mut last = [last];
         skip_waits(&mut last);
         let values = &mut kept.values;
@@ -144,6 +174,7 @@ impl StepPreview {
             .iter()
             .filter_map(|id| kept.values.remove_entry(*id))
             .collect();
+        kept.values.extend(whole);
         kept.values.extend(covered);
         if let Err(error) = budget.check() {
             // The prefix was complete before the interruption. The next visit

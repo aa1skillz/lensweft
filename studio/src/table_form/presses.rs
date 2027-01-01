@@ -57,6 +57,14 @@ pub(in crate::studio) fn choose_subject(
     choose(studio, cx, Open::Rule(0, Part::Column), row);
 }
 
+pub(in crate::studio) fn sort_direction(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    row: usize,
+) {
+    choose(studio, cx, Open::Option(0), row);
+}
+
 /// Type a value in place of what a rule has there.
 pub(in crate::studio) fn write(
     studio: &Entity<Studio>,

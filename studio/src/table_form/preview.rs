@@ -133,6 +133,7 @@ pub(super) struct Shown {
     pub(super) compare: Option<CompareRowsView>,
     /// What else the user has to know.
     pub(super) notes: Vec<SharedString>,
+    pub(super) effect: effect::Effect,
 }
 
 /// Rows with one fate, and how many there are.
@@ -231,6 +232,8 @@ struct Job {
     columns: Vec<(ColumnRef, String)>,
     /// The name of the column of each rule and how it is read.
     rules: Vec<(String, CellCompare)>,
+    sample_sources: Vec<Id>,
+    sort_key: Option<(String, CellCompare)>,
     /// The two tables to find the columns in that belong together. The settings
     /// are only there to read the tables then.
     guess: Option<[Id; 2]>,
@@ -263,6 +266,8 @@ struct Made {
     source_rows: Vec<usize>,
     right_alone: Option<usize>,
     cells: Vec<StepCells>,
+    sampled: bool,
+    sort_ties: Option<bool>,
 }
 
 enum Ending {
@@ -319,7 +324,10 @@ impl Job {
             source_rows: Vec::new(),
             right_alone: None,
             cells: Vec::new(),
+            sampled: false,
+            sort_ties: None,
         };
+        kept.sample_tables(std::mem::take(&mut self.sample_sources));
         let deadline = Deadline::after(self.longest).expect("valid fixed duration");
         let control = self.stop.control();
         let given = self.grants.iter().zip(&self.inputs);
@@ -427,6 +435,7 @@ impl Job {
                 return Ending::NotReached;
             };
             made.tables.push(tables);
+            made.sampled = kept.sampled();
             made.cells = report.cells;
             made.cells.retain(|cells| cells.node == self.step);
             if let Some(size) = report.tables.iter().find(|size| size.node == self.step) {
@@ -437,6 +446,16 @@ impl Job {
         // Counting the cells has the same time as everything else.
         let late = || deadline.remaining().is_zero();
         let stopped = || control.check().is_err() || late();
+        if let Some((name, compare)) = &self.sort_key
+            && let Some(table) = made.tables.first().and_then(|tables| tables.first())
+            && let Some(column) = table.columns().position(|column| column.name == name)
+            && let Ok(summary) = column_summary(table, column, *compare, &stopped)
+        {
+            made.sort_ties = Some(
+                summary.different < summary.rows - summary.unfit - summary.empty
+                    || summary.unfit + summary.empty > 1,
+            );
+        }
         let unread = &mut made.unread;
         let every = &made.tables[0][0];
         for (name, compare) in std::mem::take(&mut self.rules) {
@@ -761,6 +780,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     }
     Shown {
+        effect: effect::Effect::default(),
         total: match (sorted, locale) {
             (true, Locale::En) => format!("of {total} rows"),
             (true, Locale::Vi) => format!("trong {total} hàng"),
@@ -783,6 +803,17 @@ fn sorted_rows(
     view: View<'_>,
 ) -> Shown {
     let table = &made.tables[0][0];
+    let first_key = sort.primary();
+    let title = first_key
+        .as_ref()
+        .filter(|_| sorted && !table.rows().is_empty())
+        .map(|(name, compare, direction)| {
+            format!(
+                "{name}, {}",
+                sort::way_words(*compare, *direction, locale).to_lowercase()
+            )
+            .into()
+        });
     let one = table.rows().len() == 1;
     let total = locale.quantity(table.rows().len());
     let mut notes = Vec::new();
@@ -823,6 +854,15 @@ fn sorted_rows(
         });
     }
     Shown {
+        effect: effect::Effect {
+            sorted_by: title
+                .is_some()
+                .then(|| first_key.map(|(name, ..)| name))
+                .flatten(),
+            title,
+            sort_ties: made.sort_ties,
+            ..Default::default()
+        },
         total: match (sorted, locale) {
             (true, Locale::En) if one => "1 row in the new order".to_owned(),
             (false, _) => rows_in(table.rows().len(), locale),
@@ -849,12 +889,27 @@ fn grouped_rows(
     let count = table.rows().len();
     let total = locale.quantity(count);
     let from = made.source_rows.first().copied().unwrap_or_default();
+    let title = (grouped && from > 0).then(|| match locale {
+        Locale::En => format!(
+            "{} {} {total} {}",
+            locale.quantity(from),
+            if from == 1 {
+                "row becomes"
+            } else {
+                "rows become"
+            },
+            if count == 1 { "group" } else { "groups" }
+        )
+        .into(),
+        Locale::Vi => format!("{} hàng thành {total} nhóm", locale.quantity(from)).into(),
+    });
     let from = locale.quantity(from);
     let mut notes = Vec::new();
     let mut told = Vec::new();
     let leaves_out = group.empty == EmptyKeys::LeaveOut;
     let cells = made.cells.iter().flat_map(|step| &step.keys);
     let keys = cells.clone().take(group.keys.len());
+    let empty_keys = keys.clone().any(|key| key.empty > 0);
     for one in keys.filter(|one| grouped && leaves_out && one.empty > 0) {
         let count = locale.quantity(one.empty as usize);
         let name = run_results::readable(&one.column);
@@ -883,6 +938,14 @@ fn grouped_rows(
         }));
     }
     Shown {
+        effect: effect::Effect {
+            title,
+            bars: grouped
+                .then(|| effect::Bars::from_groups(table, group.keys.len()))
+                .flatten(),
+            empty_keys: grouped.then_some(empty_keys),
+            ..Default::default()
+        },
         total: match (grouped, locale) {
             (false, _) => rows_in(count, locale),
             (true, Locale::En) if count == 1 => format!("1 row from {from}"),
@@ -925,6 +988,7 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
     let columns = locale.quantity(table.columns().count());
     let rows = locale.quantity(count);
     Shown {
+        effect: effect::Effect::default(),
         total: match (shaped, locale) {
             (false, _) => rows_in(count, locale),
             (true, Locale::En) if count == 1 => format!("1 row, {columns} columns"),
@@ -947,6 +1011,7 @@ fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         _ => format!("{} {many}", locale.quantity(n)),
     };
     Shown {
+        effect: effect::Effect::default(),
         total: match locale {
             Locale::En => format!(
                 "{}, {}",
@@ -1007,6 +1072,7 @@ fn comparison_rows(
     let counts = results::compare_counts(&summary, [&left, &right], locale);
     let table = made.tables.into_iter().flatten().next();
     Shown {
+        effect: effect::Effect::default(),
         total: counts.join(" · "),
         piles: Vec::new(),
         every: None,
@@ -1193,6 +1259,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     }
     Shown {
+        effect: effect::Effect::default(),
         total: match locale {
             Locale::En if one => format!("from 1 row of {left}"),
             Locale::En => format!("from {rows} rows of {left}"),
@@ -1530,6 +1597,18 @@ impl Studio {
             .and_then(|_| form.kind.config(locale, cx).err().map(|p| p.words));
         let cancel = form.preview.cancel_match.clone();
         let rules = form.filter().map(Filter::readings).unwrap_or_default();
+        let sample_sources = if effect::preview_kind(&form.kind) {
+            form.join().map_or_else(
+                || form.place.known.iter().map(|(id, _)| id.clone()).collect(),
+                |join| join.sources().into_iter().cloned().collect(),
+            )
+        } else {
+            Vec::new()
+        };
+        let sort_key = match &form.kind {
+            Kind::Sort(sort) => sort.primary().map(|(name, compare, _)| (name, compare)),
+            _ => None,
+        };
         let guess = form.join().filter(|join| join.guesses());
         let guess = guess.map(|join| join.sources().map(Id::clone));
         form.preview.asked_later = asked_later;
@@ -1612,6 +1691,8 @@ impl Studio {
             inputs,
             columns,
             rules,
+            sample_sources,
+            sort_key,
             guess,
             stop,
         };
@@ -1868,12 +1949,19 @@ impl Studio {
                     }
                 };
                 let rounds = made.rounds;
+                let sampled = made.sampled;
                 let mut shown = match &form.kind {
                     Kind::Join(join) if join.comparison.is_some() => {
                         comparison_rows(join, made, locale, theme, window, cx)
                     }
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };
+                if let (Some(rows), Some(column)) = (&shown.every, &shown.effect.sorted_by) {
+                    rows.highlight_column(column, cx);
+                }
+                if let Kind::Group(group) = &mut form.kind {
+                    group.empty_seen = shown.effect.empty_keys;
+                }
                 if let Some(column) = long_name {
                     shown
                         .notes
@@ -1884,6 +1972,20 @@ impl Studio {
                 }
                 if rounds > 1 {
                     shown.notes.push(locale.label(FIRST_ROUND).into());
+                }
+                if sampled {
+                    let most = locale.quantity(StepPreview::SAMPLE_ROWS);
+                    let words = match (locale, form.join().is_some()) {
+                        (Locale::En, false) => format!("Preview of the first {most} rows."),
+                        (Locale::En, true) => {
+                            format!("Preview of up to the first {most} rows of each table.")
+                        }
+                        (Locale::Vi, false) => format!("Xem trước {most} hàng đầu."),
+                        (Locale::Vi, true) => {
+                            format!("Xem trước tối đa {most} hàng đầu của mỗi bảng.")
+                        }
+                    };
+                    shown.notes.insert(0, words.into());
                 }
                 (State::Shown, Some(shown))
             }

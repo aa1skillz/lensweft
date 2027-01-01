@@ -64,7 +64,7 @@ fn the_sums_of_each_customer_are_made_again_next_month(app: &mut TestAppContext)
     assert_eq!(columns, ["Customer", "Count", "Total Amount"]);
     presses::choose(&studio, cx, Open::Rule(0, Part::Column), 2);
     presses::choose(&studio, cx, Open::Rule(0, Part::Reading), 5);
-    click(cx, "sort-0-down");
+    presses::sort_direction(&studio, cx, 1);
     assert_eq!(presses::apply(&studio, cx), None);
     let made = bytes(&studio, cx);
 
