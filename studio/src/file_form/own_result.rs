@@ -308,10 +308,10 @@ impl Studio {
                                                 .child(name),
                                         )
                                         .child(div().absolute().inset_0().child(own.name.clone())),
-                                ),
+                                )
+                                .children(self.result_switch(index, form, ui, cx)),
                         ),
-                )
-                .children(self.result_switch(index, form, ui, cx)),
+                ),
         )
     }
 
@@ -340,6 +340,46 @@ impl Studio {
                 let intent = BindingChoiceIntent::LocalDestination(want_new);
                 this.stage_binding_choice(index, painted, intent, w, c);
             };
+        if !want_new && one_field::lists() {
+            use crate::ui::menu::{self, Choice};
+            let trigger = button(theme, &painted)
+                .debug_selector(|| "r4-switch-result-destination".into())
+                .track_focus(&painted)
+                .aria_label(label)
+                .size(px(24.))
+                .p_0()
+                .border_0()
+                .bg(gpui::transparent_black())
+                .child(Icon::Down.glyph(theme.muted));
+            let owner = cx.entity().downgrade();
+            let change = owner.clone();
+            return Some(
+                div()
+                    .key_context(crate::ui::KIT_SURFACE)
+                    .child(menu::choices(
+                        format!("save-as-{index}"),
+                        (trigger, &painted),
+                        gpui::Anchor::TopRight,
+                        form.open == Some(index),
+                        vec![Some(Choice {
+                            key: "existing".into(),
+                            label: label.into(),
+                            checked: false,
+                        })],
+                        move |open, w, c| {
+                            let _ = change.update(c, |s, c| s.open_field_list(index, *open, w, c));
+                        },
+                        move |_, w, c| {
+                            let owner = owner.clone();
+                            let focus = click.clone();
+                            let _ = owner.update(c, |s, _| s.field_list_is_done());
+                            w.defer(c, move |w, c| {
+                                let _ = owner.update(c, |s, c| stage(s, &focus, w, c));
+                            });
+                        },
+                    )),
+            );
+        }
         Some(
             div().flex().child(
                 button(theme, &painted)

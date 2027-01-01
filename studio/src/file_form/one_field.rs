@@ -385,7 +385,10 @@ impl Studio {
             let units = { form.wait_display_units.as_ref() }.filter(|_| at == UNITS);
             let focus = match units {
                 Some(units) => units.list_focus().clone(),
-                None => form.rows[at].focus.clone(),
+                None => form.rows[at]
+                    .active_local()
+                    .and_then(|own| own.direct_focus.clone())
+                    .unwrap_or_else(|| form.rows[at].focus.clone()),
             };
             // After the list has given the keyboard to its own button.
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
