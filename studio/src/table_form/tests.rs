@@ -1062,3 +1062,76 @@ fn form_switch_filter_closes_after_restoring_incomplete_defaults(app: &mut TestA
     assert!(presses::closed(cx));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
+
+#[gpui::test]
+fn mounted_w2_filter(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(
+        &path,
+        "Order,Amount
+A-1,750
+A-2,320
+A-3,880
+A-4,410
+A-5,900
+A-6,760
+A-7,110
+A-8,520
+A-9,680
+A-10,90
+",
+    )
+    .unwrap();
+    let (studio, cx) = with_file(app, &path);
+    cx.simulate_resize(size(px(1366.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    studio.update(cx, |s, c| {
+        s.workbench.prefs[Side::Right as usize].open = true;
+        s.workbench.prefs[Side::Right as usize].size = 340;
+        c.notify();
+    });
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    settle(cx);
+    picker(cx);
+    click(cx, "picker-filter-authorized");
+    wait(cx);
+    choose(&studio, cx, part(0, Part::Column), 1);
+    choose(&studio, cx, part(0, Part::Reading), 2);
+    choose(&studio, cx, part(0, Part::Operator), 5);
+    write(&studio, cx, 0, 0, "500");
+    wait(cx);
+    assert_eq!(count(&studio, cx), [Some(10), Some(6), Some(4), None]);
+    crate::ui::form_controls::field::gallery::w2_frame(cx, "filter-rows", |dark, cx| {
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        crate::ui::form_controls::field::gallery::draw(cx);
+        cx.debug_bounds("table-form").unwrap()
+    });
+    let bounds = cx.debug_bounds("filter-threshold").unwrap();
+    let press = point(bounds.left() + bounds.size.width * 0.35, bounds.center().y);
+    let release = point(bounds.left() + bounds.size.width * 0.75, bounds.center().y);
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(release, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+    wait(cx);
+    let value = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, cx| {
+            form.filter().unwrap().rules[0].values[0]
+                .input
+                .read(cx)
+                .value()
+                .parse::<i32>()
+                .unwrap()
+        })
+    };
+    let moved = value(cx);
+    assert!(moved > 500);
+    cx.simulate_keystrokes("right");
+    wait(cx);
+    assert_eq!(value(cx), moved + 1);
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)).2, before.2 + 1);
+}

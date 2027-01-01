@@ -33,7 +33,7 @@ pub(super) struct Filter {
     pub(super) rows: MatchingRows,
     pub(super) rules: Vec<RuleRow>,
     next_key: usize,
-    pub(super) graph_source: Option<Arc<DataTable>>,
+    pub(super) graph_source: Option<(u64, Arc<DataTable>)>,
     /// All, Any, Add a rule, Keep, Remove.
     pub(super) focus: [FocusHandle; 5],
 }

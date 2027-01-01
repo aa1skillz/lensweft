@@ -1267,3 +1267,51 @@ fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
     assert_read_switch_step(&studio, cx, "read-one");
     assert!(cx.debug_bounds("form-blocked").is_some());
 }
+
+#[gpui::test]
+fn mounted_w2_csv(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(
+        &path,
+        "Order,City,Amount,State
+1024,Hue,750,Paid
+1025,Hanoi,320,Open
+1026,Da Nang,880,Paid
+1027,Hue,410,Open
+1028,Hanoi,900,Paid
+1029,Hue,760,Paid
+1030,Hue,110,Open
+1031,Hanoi,520,Paid
+1032,Hue,680,Open
+1033,Hanoi,90,Open
+",
+    )
+    .unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    cx.simulate_resize(size(px(1366.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    studio.update(cx, |s, c| {
+        s.workbench.prefs[Side::Right as usize].open = true;
+        s.workbench.prefs[Side::Right as usize].size = 340;
+        c.notify();
+    });
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    settle(cx);
+    browse(cx, &path);
+    assert_eq!(total(&studio, cx), "10 rows, 4 columns");
+    let browse = form(&studio, cx, |form, cx| {
+        form.blocks(cx)[0].last().unwrap().clone()
+    });
+    cx.update(|window, cx| window.focus(&browse, cx));
+    settle(cx);
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+    crate::ui::form_controls::field::gallery::w2_frame(cx, "read-csv", |dark, cx| {
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        crate::ui::form_controls::field::gallery::draw(cx);
+        cx.debug_bounds("table-form").unwrap()
+    });
+    assert!(cx.debug_bounds("read-file-tile").is_some());
+}

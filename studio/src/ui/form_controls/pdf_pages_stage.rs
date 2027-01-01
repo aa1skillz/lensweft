@@ -27,7 +27,7 @@ pub(super) fn render(
     let destination = destination.literal()?;
     let parts = Parts::new(theme, Density::Compact);
     let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let file = |at, field: &Entity<TextInput>, label| {
+    let file = |at: usize, field: &Entity<TextInput>, label| {
         let text = field.read(cx);
         let value = text.value();
         let focus = text.focus_handle(cx);
@@ -122,6 +122,7 @@ pub(super) fn render(
                 stop,
                 None,
             )
+            .debug_selector(|| "pdf-extract-collision-policy".into())
             .track_focus(&collision.focus)
             .key_context("ActivateChoice")
             .aria_label(format!("{policy} · {stop}"))
@@ -209,4 +210,89 @@ pub(super) fn render(
             .children(errors.at("collision"))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
+    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    app.update(|cx| {
+        crate::ui::init_studio_kit(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(1366.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[],"body":[]}"#;
+    let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
+        lensweft_editor::workflow::decode(bytes).unwrap()
+    else {
+        panic!("editable");
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.locale = Locale::En;
+        s.apply_theme(false, c);
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        s.workbench.prefs[Side::Right as usize].open = true;
+        s.workbench.prefs[Side::Right as usize].size = 340;
+        w.activate_window();
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    draw(cx);
+    cx.simulate_keystrokes("a");
+    draw(cx);
+    cx.simulate_input("pdf.extract_pages");
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    studio.update_in(cx, |s, w, c| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("expected the PDF binding form");
+        };
+        assert_eq!(form.entry.id, "pdf.extract_pages");
+        for (row, words) in [
+            (0, r"C:\Orders\Purchase orders 2026.pdf"),
+            (1, "2, 4–6, 9"),
+            (2, r"C:\Orders\Selected pages.pdf"),
+        ] {
+            form.rows[row]
+                .literal()
+                .unwrap()
+                .update(c, |text, c| text.restore_value(words, w, c));
+        }
+        w.focus(&form.rows[3].focus, c);
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pdf-pages-stage").is_some());
+    assert!(cx.debug_bounds("pdf-extract-collision-policy").is_some());
+    cx.simulate_keystrokes("space");
+    draw(cx);
+    studio.read_with(cx, |s, cx| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("binding form")
+        };
+        assert_eq!(form.rows[3].index, 1);
+        let field = form.rows[1].literal().unwrap().read(cx);
+        assert_eq!(
+            typed_editors::pdf_page_lines(field.value())
+                .unwrap()
+                .pages(),
+            [2, 4, 5, 6, 9]
+        );
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+    });
+    w2_frame(cx, "extract-pdf", |dark, cx| {
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        draw(cx);
+        cx.update(|w, c| {
+            let bounds = studio.read(c).form_bounds(w);
+            assert_eq!(bounds.size.width, px(340.));
+            bounds
+        })
+    });
 }

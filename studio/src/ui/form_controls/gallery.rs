@@ -516,3 +516,29 @@ fn duration_preserves_milliseconds_and_rejects_overflow() {
     assert_eq!(Unit::Hours.milliseconds(&u64::MAX.to_string()), None);
     assert_eq!(Unit::Seconds.milliseconds("1.5"), None);
 }
+
+/// Save the real Studio window and its form bounds for the W2 gallery.
+pub(crate) fn w2_frame(
+    cx: &mut VisualTestContext,
+    name: &str,
+    mut paint: impl FnMut(bool, &mut VisualTestContext) -> Bounds<Pixels>,
+) {
+    for dark in [false, true] {
+        let bounds = paint(dark, cx);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+            let image = cx.update(|window, _| window.render_to_image()).unwrap();
+            let tone = if dark { "dark" } else { "light" };
+            println!(
+                "W2 FRAME {name}-{tone} {} {} {}",
+                f32::from(bounds.right()),
+                f32::from(bounds.top()),
+                f32::from(bounds.bottom())
+            );
+            image
+                .save(std::path::PathBuf::from(path).join(format!("{name}-{tone}.png")))
+                .unwrap();
+        }
+        let _ = (bounds, name);
+    }
+}

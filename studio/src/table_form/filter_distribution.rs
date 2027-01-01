@@ -32,7 +32,12 @@ pub(super) fn graph(
             Locale::Vi => format!("Giữ {} {}", locale.quantity(count), rows.total),
         })
     });
-    if let Some(graph) = Distribution::of(filter, locale, parts.theme, cx) {
+    if matches!(
+        form.preview.state,
+        preview::State::Shown | preview::State::Working
+    ) && let Some(graph) =
+        Distribution::of(filter, form.preview.selection, locale, parts.theme, cx)
+    {
         return Some(graph.into_any_element());
     }
     result.map(|words| headline(words, parts.theme).into_any_element())
@@ -60,7 +65,7 @@ struct Distribution {
 }
 
 impl Distribution {
-    fn of(filter: &Filter, locale: Locale, theme: Theme, cx: &App) -> Option<Self> {
+    fn of(filter: &Filter, selection: u64, locale: Locale, theme: Theme, cx: &App) -> Option<Self> {
         let [rule] = filter.rules.as_slice() else {
             return None;
         };
@@ -81,7 +86,10 @@ impl Distribution {
         }
         let selected = Column::find(&filter.table.columns, rule.chosen.column.as_ref())?;
         let column = filter.table.columns.get(selected)?.caption.clone();
-        let source = filter.graph_source.as_ref()?;
+        let (read, source) = filter.graph_source.as_ref()?;
+        if *read != selection {
+            return None;
+        }
         let mut positions = source
             .columns()
             .enumerate()
@@ -232,10 +240,15 @@ impl RenderOnce for Distribution {
                 ),
             )
             .child(
-                Slider::new(&slider)
-                    .accessibility_label(label)
-                    .bg(rgb(tone.fill))
-                    .text_color(rgb(tone.ink)),
+                div()
+                    .id("filter-threshold")
+                    .debug_selector(|| "filter-threshold".into())
+                    .child(
+                        Slider::new(&slider)
+                            .accessibility_label(label)
+                            .bg(rgb(tone.fill))
+                            .text_color(rgb(tone.ink)),
+                    ),
             )
             .child(
                 div()
