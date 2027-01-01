@@ -343,10 +343,11 @@ impl FieldEditor {
                 let active = selected == Some(item.key.as_ref());
                 let toggle = Toggle::new((id.clone(), index))
                     .flex_1()
-                    .px_1()
+                    .when(!units, |toggle| toggle.min_w(px(44.)).px_2())
+                    .when(units, |toggle| toggle.px_1())
                     .checked(active)
                     .when(active, |this| {
-                        this.bg(rgb(t.workspace)).text_color(rgb(t.ink))
+                        this.bg(rgb(t.selection)).text_color(rgb(t.accent))
                     });
                 if let Some(symbol) = item.symbol {
                     toggle.child(symbol).tooltip(item.label.clone())
@@ -528,8 +529,11 @@ impl FieldEditor {
                     )
                     .into_any_element()
             }
-            Editor::Segments(items, current) => self
-                .segments(items, current.as_deref(), t, cx)
+            Editor::Segments(items, current) => div()
+                .flex()
+                .w_full()
+                .justify_center()
+                .child(self.segments(items, current.as_deref(), t, cx))
                 .into_any_element(),
             Editor::Search(state) => self.select(state, false).into_any_element(),
         }

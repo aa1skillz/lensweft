@@ -369,6 +369,7 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
         crate::ui::apply_theme(false, cx);
     });
     let (view, cx) = cx.add_window_view(Gallery::new);
+    cx.simulate_scale_factor_change(1.);
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1366.), px(720.)));
     draw(cx);
@@ -419,11 +420,14 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
             Some(Draft::Number("9007199254740993".into()))
         );
         input.update(cx, |state, cx| {
-            state.replace_and_mark_text_in_range(None, "Đã", None, window, cx)
+            // NumberInput rejects non-numeric preedit before composition.
+            state.replace_and_mark_text_in_range(None, "Đã", None, window, cx);
+            assert_eq!(state.value(), "9007199254740993");
+            state.replace_and_mark_text_in_range(Some(0..16), "42", None, window, cx)
         });
         assert_eq!(number.read(cx).draft(cx), None);
         input.update(cx, |state, cx| state.unmark_text(window, cx));
-        assert!(input.read(cx).value().contains("Đã"));
+        assert_eq!(input.read(cx).value(), "42");
     });
     for field in &cards[5] {
         cx.update(|window, cx| {
