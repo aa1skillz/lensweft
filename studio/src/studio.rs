@@ -4692,8 +4692,8 @@ impl Studio {
         &self,
         draft: &Draft,
         graph: Graph,
-        // The zoom, and how much of the canvas the window shows.
-        (z, reach): (f32, (f32, f32)),
+        // The zoom, the window's reach and where it looks.
+        (z, reach, offset): (f32, (f32, f32), Point<Pixels>),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -4798,11 +4798,7 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
-        // Where the window looks, and a good way round it for the next frame.
-        let held = self.navigation.held.get();
-        let offset = held.map_or(self.scroll.offset(), |held| {
-            point(px(held.start.0), px(held.start.1))
-        });
+        // Keep a margin around the window for the next frame.
         let far = |at: (f32, f32), size: (f32, f32)| {
             let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
                 let at = at * z + f32::from(offset);
@@ -5580,23 +5576,31 @@ impl Studio {
                 let canvas = shell.layout.canvas;
                 let held = self.held_ground((canvas.w as f32 + right, canvas.h as f32 + under));
                 let graph = self.flow_graph(draft);
+                let viewport = self.graph_viewport_with_overview(shell);
                 let z = held.map_or_else(
-                    || {
-                        let view = self.graph_viewport_with_overview(shell);
-                        self.camera.scale(graph.size, view)
-                    },
+                    || self.camera.scale(graph.size, viewport),
                     |(pose, _)| pose.zoom,
                 );
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
                 let reach = (canvas.w as f32, canvas.h as f32);
+                let (width, height) = (graph.size.0 * z, graph.size.1 * z);
+                let offset = held.map_or_else(
+                    || {
+                        // GPUI clamps the scroll handle in prepaint, after culling.
+                        // The aperture and content have the same trailing padding.
+                        let offset = self.scroll.offset();
+                        point(
+                            offset.x.clamp(px((viewport.0 - width).min(0.)), px(0.)),
+                            offset.y.clamp(px((viewport.1 - height).min(0.)), px(0.)),
+                        )
+                    },
+                    |(pose, _)| point(px(pose.start.0), px(pose.start.1)),
+                );
+                let flow = self.flowchart(draft, graph, (z, reach, offset), theme, cx);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
-                let width = px(graph.size.0 * z + right);
-                let height = px(graph.size.1 * z + under);
                 if let Some((_, (across, down))) = held {
-                    let (width, height) = (graph.size.0 * z, graph.size.1 * z);
-                    let flow = self.flowchart(draft, graph, (z, reach), theme, cx);
                     let flow = flow
                         .min_w(px(width + 2. * across))
                         .min_h(px(height + 2. * down))
@@ -5605,9 +5609,8 @@ impl Studio {
                     Some(flow.into_any_element())
                 } else {
                     Some(
-                        self.flowchart(draft, graph, (z, reach), theme, cx)
-                            .min_w(width)
-                            .min_h(height)
+                        flow.min_w(px(width + right))
+                            .min_h(px(height + under))
                             .pr(px(right))
                             .pb(px(under))
                             .into_any_element(),

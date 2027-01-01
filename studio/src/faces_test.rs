@@ -1,7 +1,7 @@
 //! The canvas keeps its picture while nothing on it changes, and what is far from
 //! the window is still there for the keyboard and for a screen reader.
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Size, TestAppContext, VisualTestContext};
 use lensweft_editor::Id;
 use lensweft_editor::workflow::{OpenedWorkflow, column_identity::saved::decode_for_run};
 use serde_json::json;
@@ -79,6 +79,131 @@ fn focused(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String
     })
 }
 
+const FORK_GAP: &str = "insert/fork/then/yes";
+
+fn at_the_end_of_a_forked_flow(
+    app: &mut TestAppContext,
+    orientation: Orientation,
+    trailing: usize,
+    window_size: Size<Pixels>,
+) -> (Entity<Studio>, &mut VisualTestContext, Point<Pixels>) {
+    let action = |id: &str| Node::Action {
+        id: Id::new(id).unwrap(),
+        action: Action::Log {
+            message: "A step".into(),
+        },
+    };
+    let mut body: Vec<_> = (0..12).map(|at| action(&format!("before-{at}"))).collect();
+    body.push(Node::If {
+        id: Id::new("fork").unwrap(),
+        condition: true,
+        then_body: vec![action("yes")],
+        else_body: vec![action("no")],
+    });
+    body.extend((0..trailing).map(|at| action(&format!("after-{at}"))));
+    let workflow =
+        lensweft_editor::WorkflowDocument::new(Id::new("forked").unwrap(), 0, body).unwrap();
+    let mut draft = Draft::new(lensweft_editor::workflow::WorkflowDraft::new(
+        "Forked",
+        lensweft_editor::EditorSession::new(workflow),
+    ));
+    draft.orient(orientation);
+    let (studio, cx) = mount_draft(app, draft);
+    cx.simulate_resize(window_size);
+    studio.update(cx, |s, c| {
+        s.camera = Camera::Manual(1.);
+        s.choices.one_line = true;
+        c.notify();
+    });
+    rest(cx);
+    studio.update(cx, |s, c| {
+        let end = s.scroll.max_offset();
+        let offset = match orientation {
+            Orientation::Vertical => point(px(0.), -end.y),
+            Orientation::Horizontal => point(-end.x, px(0.)),
+        };
+        s.scroll.set_offset(offset);
+        c.notify();
+    });
+    rest(cx);
+    assert!(cx.debug_bounds("flowchart-branch-then").is_none());
+    let offset = studio.read_with(cx, |s, _| s.scroll.offset());
+    (studio, cx, offset)
+}
+
+fn first_frame_shows_the_fork(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    before: Point<Pixels>,
+) {
+    // The test app draws dirty windows when it flushes the resize or edit.
+    // Read that first frame before another draw or any frame callbacks.
+    let (view, offset) = studio.read_with(cx, |s, _| (s.clear_view(), s.scroll.offset()));
+    let shift = offset - before;
+    assert!(shift.x.abs().max(shift.y.abs()) > px(AWAY), "{shift:?}");
+    for label in [
+        "flowchart-branch-then",
+        "flowchart-branch-else",
+        "flowchart-merge-port",
+    ] {
+        let bounds = cx
+            .debug_bounds(label)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        assert!(
+            view.contains(&bounds.center()),
+            "{label}: {bounds:?} outside {view:?}"
+        );
+    }
+    let gap = studio.read_with(cx, |s, _| s.canvas_controls.borrow()[FORK_GAP].bounds.get());
+    assert!(view.contains(&gap.center()), "{gap:?} outside {view:?}");
+    cx.simulate_click(gap.center(), Default::default());
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .picker
+            .as_ref()
+            .map(|picker| picker.target.key())),
+        Some(FORK_GAP.to_owned()),
+        "the newly visible gap must accept a click"
+    );
+}
+
+#[gpui::test]
+fn first_frame_after_height_grows_shows_the_fork(app: &mut TestAppContext) {
+    let (studio, cx, offset) =
+        at_the_end_of_a_forked_flow(app, Orientation::Vertical, 7, size(px(1366.), px(300.)));
+    cx.simulate_resize(size(px(1366.), px(1180.)));
+    first_frame_shows_the_fork(&studio, cx, offset);
+}
+
+#[gpui::test]
+fn first_frame_after_width_grows_shows_the_fork(app: &mut TestAppContext) {
+    let (studio, cx, offset) =
+        at_the_end_of_a_forked_flow(app, Orientation::Horizontal, 4, size(px(620.), px(768.)));
+    cx.simulate_resize(size(px(2320.), px(768.)));
+    first_frame_shows_the_fork(&studio, cx, offset);
+}
+
+#[gpui::test]
+fn first_frame_after_the_flow_shortens_shows_the_fork(app: &mut TestAppContext) {
+    let (studio, cx, offset) =
+        at_the_end_of_a_forked_flow(app, Orientation::Vertical, 14, size(px(1366.), px(768.)));
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft
+            .edit_steps(lensweft_editor::Command::DeleteSteps {
+                workflow: draft.document().id().clone(),
+                revision: draft.document().revision(),
+                scope: Vec::new(),
+                nodes: (0..12)
+                    .map(|at| Id::new(&format!("after-{at}")).unwrap())
+                    .collect(),
+            })
+            .unwrap();
+        c.notify();
+    });
+    first_frame_shows_the_fork(&studio, cx, offset);
+}
+
 #[gpui::test]
 fn the_pointer_over_a_panel_leaves_the_canvas_alone(app: &mut TestAppContext) {
     let (studio, cx) = mount(app);
@@ -102,12 +227,49 @@ fn the_pointer_over_a_panel_leaves_the_canvas_alone(app: &mut TestAppContext) {
     let card = cx
         .debug_bounds("flowchart-title-trim_0")
         .expect("a card in the kept picture");
-    // It still answers the pointer.
+    cx.simulate_mouse_move(card.center(), None, Default::default());
+    rest(cx);
+    assert!(cx.debug_bounds("flowchart-node-output-tip").is_some());
+    cx.simulate_mouse_move(over(0), None, Default::default());
+    rest(cx);
+    assert!(cx.debug_bounds("flowchart-node-output-tip").is_none());
     cx.simulate_click(card.center(), Default::default());
     rest(cx);
     let chosen = studio.read_with(cx, |s, _| s.document.editable().unwrap().selected.clone());
     assert_eq!(chosen.unwrap().as_str(), "trim_0");
     assert!(pictures(&studio, cx) > before);
+}
+
+#[gpui::test]
+fn a_drag_from_the_cached_canvas_can_drop_on_a_gap(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app);
+    let (source, gap) = studio.read_with(cx, |s, _| {
+        let target = s.document.editable().unwrap().root().target(2).key();
+        let controls = s.canvas_controls.borrow();
+        (
+            controls["node-trim_0"].bounds.get().center(),
+            controls[&target].bounds.get().center(),
+        )
+    });
+    let before = pictures(&studio, cx);
+    cx.update(|w, c| w.draw(c).clear(c));
+    assert_eq!(pictures(&studio, cx), before);
+    cx.simulate_mouse_down(source, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        source + point(px(12.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_move(gap, MouseButton::Left, Default::default());
+    assert!(studio.read_with(cx, |_, c| c.has_active_drag()));
+    cx.simulate_mouse_up(gap, MouseButton::Left, Default::default());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let body = draft.document().body();
+        assert_eq!(body[0].id().as_str(), "trim_1");
+        assert_eq!(body[1].id().as_str(), "trim_0");
+        assert_eq!(draft.editor().undo_depth(), 1);
+    });
 }
 
 #[gpui::test]
@@ -304,6 +466,9 @@ fn tab_goes_from_step_to_step_to_the_end_of_a_long_workflow(app: &mut TestAppCon
     });
     cx.update(|w, c| w.focus(&first, c));
     rest(cx);
+    let before = pictures(&studio, cx);
+    cx.update(|w, c| w.draw(c).clear(c));
+    assert_eq!(pictures(&studio, cx), before);
     for at in 1..STEPS {
         for _ in 0..4 {
             cx.simulate_keystrokes("tab");
@@ -315,6 +480,20 @@ fn tab_goes_from_step_to_step_to_the_end_of_a_long_workflow(app: &mut TestAppCon
         assert_eq!(focused(&studio, cx), Some(format!("node-trim_{at}")));
     }
     assert!(cx.update(|w, _| far.is_focused(w)));
+    let before = pictures(&studio, cx);
+    cx.update(|w, c| w.draw(c).clear(c));
+    assert_eq!(pictures(&studio, cx), before);
+    for _ in 0..4 {
+        cx.simulate_keystrokes("shift-tab");
+        rest(cx);
+        if focused(&studio, cx).is_some_and(|key| key.starts_with("node-")) {
+            break;
+        }
+    }
+    assert_eq!(
+        focused(&studio, cx),
+        Some(format!("node-trim_{}", STEPS - 2))
+    );
     // From far away the keyboard uses a step like any other.
     cx.update(|w, c| w.focus(&first, c));
     let up = |s: &mut Studio, _: &mut Window, c: &mut Context<Studio>| {

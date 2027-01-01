@@ -57,7 +57,7 @@ impl Reader {
 struct Settled {
     shell: Rc<Shell>,
     held: Option<camera::Pose>,
-    rooms: Vec<crate::graph::Room>,
+    rooms: Rc<[crate::graph::Room]>,
     offset: Point<Pixels>,
     most: Point<Pixels>,
     dragged: bool,
@@ -139,10 +139,20 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let draft = self.document.editable();
+        let drawn = self.faces.drawn.borrow();
+        let previous = drawn.as_ref();
+        let rooms = self.navigation.rooms.borrow();
         let now = Settled {
-            shell: Rc::new(shell.clone()),
+            shell: previous
+                .filter(|previous| previous.shell.as_ref() == shell)
+                .map_or_else(|| Rc::new(shell.clone()), |previous| previous.shell.clone()),
             held: self.navigation.held.get(),
-            rooms: self.navigation.rooms.borrow().clone(),
+            rooms: previous
+                .filter(|previous| previous.rooms.as_ref() == rooms.as_slice())
+                .map_or_else(
+                    || Rc::from(rooms.as_slice()),
+                    |previous| previous.rooms.clone(),
+                ),
             offset: self.scroll.offset(),
             most: self.scroll.max_offset(),
             dragged: cx.has_active_drag(),
@@ -157,9 +167,7 @@ impl Studio {
             locale: self.locale,
             live: self.ghost_place().is_some() || self.in_memory.is_some(),
         };
-        let reuse = !now.live
-            && !window.is_a11y_active()
-            && self.faces.drawn.borrow().as_ref() == Some(&now);
+        let reuse = !now.live && !window.is_a11y_active() && previous == Some(&now);
         self.faces.now.replace(Some(now));
         let canvas = self.faces.canvas.clone();
         let high = px(shell.layout.canvas.h as f32);
