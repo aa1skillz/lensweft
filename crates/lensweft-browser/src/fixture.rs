@@ -695,65 +695,30 @@ fn hard_owner_exit_leaves_no_cookie_marker() {
     assert!(!path.try_exists().unwrap());
 }
 
-// PowerShell compiles these servers first. On a hosted runner that is busy with
-// other browsers this has taken more than 30 s. The watchdog allows 90 s in all.
-const PWSH_START: Duration = Duration::from_secs(60);
-
 #[test]
 fn pinned_sni_and_wrong_certificate() {
     if parent("fixture::pinned_sni_and_wrong_certificate") {
         return;
     }
-    use std::{fs, process::Command};
-    let root = tempfile::tempdir().unwrap();
+    use crate::{fixture_tls::BrowserTls, loopback_tls::Identity};
+
     phase(Phase::Tls);
-    let mut server = Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("tls-fixture.ps1"),
-        ])
-        .current_dir(root.path())
-        .spawn()
-        .unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let end = Instant::now() + PWSH_START;
-        while !root.path().join("port").is_file() {
-            assert!(server.try_wait().unwrap().is_none(), "TLS fixture ended");
-            assert!(Instant::now() < end, "TLS fixture is not ready");
-            thread::sleep(Duration::from_millis(50));
-        }
-        let port = fs::read_to_string(root.path().join("port"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let mut site = Site::new();
-        site.origin = Origin::tls_fixture(port);
-        let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
-        let result = session.go(0, Ready::Complete);
-        eprintln!(
-            "TLS probe result {result:?}, saw hello={}",
-            root.path().join("sni").is_file()
-        );
-        assert_eq!(result, Err(Error::Navigation("certificate")));
-        session.close().unwrap();
-        assert!(fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
-        assert!(!root.path().join("application-data").try_exists().unwrap());
-        site.verify();
-    }));
-    std::fs::write(root.path().join("stop"), []).unwrap();
-    let end = Instant::now() + Duration::from_secs(5);
-    while server.try_wait().unwrap().is_none() {
-        if Instant::now() >= end {
-            let _ = server.kill();
-            panic!("TLS fixture shutdown deadline");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
+    let started = Instant::now();
+    let server = BrowserTls::start(Identity::self_signed("wrong.test"), None);
+    eprintln!(
+        "Edge TLS wrong certificate fixture ready: {} µs",
+        started.elapsed().as_micros()
+    );
+    let mut site = Site::new();
+    site.origin = Origin::tls_fixture(server.address().port());
+    let mut session = Session::open(Vendor::Edge, true, site.setup()).unwrap();
+    assert_eq!(
+        session.go(0, Ready::Complete),
+        Err(Error::Navigation("certificate"))
+    );
+    session.close().unwrap();
+    server.verify(true);
+    site.verify();
 }
 
 #[test]

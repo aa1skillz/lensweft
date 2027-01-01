@@ -80,7 +80,7 @@ impl Studio {
             .focused(c)
             .filter(|handle| handle.is_rendered(w))
             .unwrap_or_else(|| panel.close.clone());
-        let input = ActionSearch::new(c);
+        let input = ActionSearch::new(w, c);
         w.focus(&input.focus_handle(c), c);
         self.binding_lens.as_mut().unwrap().finder = Some(UseFinder {
             input,
@@ -108,7 +108,7 @@ impl Studio {
             return None;
         }
         let mut cached = finder.query.borrow_mut();
-        let Some(needle) = search_needle(finder.input.value(cx)) else {
+        let Some(needle) = search_needle(&finder.input.value(cx)) else {
             *cached = None;
             return None;
         };
@@ -139,7 +139,7 @@ impl Studio {
         else {
             return;
         };
-        finder.input = ActionSearch::new(c);
+        finder.input = ActionSearch::new(w, c);
         *finder.query.get_mut() = None;
         finder.selection = None;
         finder.scroll.set_offset(Point::default());
@@ -307,7 +307,7 @@ impl Studio {
                 .is_some_and(|usage| occurrence.matches(usage))
         {
             panel.parked_find = Some(ParkedFind {
-                query,
+                query: query.to_string(),
                 locale: self.locale,
                 index,
                 row,
@@ -359,8 +359,8 @@ impl Studio {
         {
             return;
         }
-        let input = ActionSearch::new(c);
-        if !input.replace_if_current("", &ticket.query, c) {
+        let input = ActionSearch::new(w, c);
+        if !input.replace_if_current("", &ticket.query, w, c) {
             return;
         }
         let list = c.focus_handle();
@@ -535,7 +535,7 @@ impl Studio {
                 "Use at most 96 characters",
                 "Dùng tối đa 96 ký tự",
             ))
-        } else if search_needle(finder.input.value(cx)).is_none() {
+        } else if search_needle(&finder.input.value(cx)).is_none() {
             locale.label(Msg::Source(
                 "Enter an action or field name",
                 "Nhập tên hành động hoặc trường",

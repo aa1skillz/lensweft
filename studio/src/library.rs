@@ -315,15 +315,15 @@ impl LibraryRecovery {
         let (action, replacement) = Self::offer(studio, cx)?;
         Some(Self {
             action,
-            original: original.to_owned(),
-            replacement: replacement.to_owned(),
+            original: original.to_string(),
+            replacement,
             owner: LibraryRecoveryOwner::capture(studio)?,
             search: studio.library_search.focus_handle(cx),
             locale: studio.locale,
         })
     }
 
-    fn offer<'a>(studio: &Studio, cx: &'a App) -> Option<(EmptyLibraryAction, &'a str)> {
+    fn offer(studio: &Studio, cx: &App) -> Option<(EmptyLibraryAction, String)> {
         let query = studio.library_search.value(cx);
         let listed = studio.library_results(cx).len();
         // What fits these words but cannot run yet stays out of the list. Only
@@ -332,7 +332,7 @@ impl LibraryRecovery {
             && listed == 0
             && !studio.library_catalog_results(cx).is_empty()
         {
-            return Some((EmptyLibraryAction::ShowViewOnly, query));
+            return Some((EmptyLibraryAction::ShowViewOnly, query.to_string()));
         }
         // The family choice hides every match, so undo that choice.
         if studio.library_family().is_some()
@@ -341,12 +341,13 @@ impl LibraryRecovery {
                 locale: studio.locale,
                 group: None,
             })
-            .results(query)
+            .results(&query)
             .is_empty()
         {
-            return Some((EmptyLibraryAction::AllFamilies, query));
+            return Some((EmptyLibraryAction::AllFamilies, query.to_string()));
         }
-        EmptyLibraryAction::for_query(studio.locale, query)
+        EmptyLibraryAction::for_query(studio.locale, &query)
+            .map(|(action, value)| (action, value.to_owned()))
     }
 
     fn button_id(&self) -> ElementId {
@@ -374,8 +375,8 @@ impl Studio {
     fn library_catalog_results(&self, cx: &App) -> Vec<&'static Entry> {
         let (locale, group) = (self.locale, self.library_family());
         let query = self.library_search.value(cx);
-        let found = Filter { locale, group }.results(query);
-        listed(found, true, group.is_none(), query, locale)
+        let found = Filter { locale, group }.results(&query);
+        listed(found, true, group.is_none(), &query, locale)
     }
 
     /// The list offers what runs. The filter menu shows the rest too.
@@ -388,7 +389,7 @@ impl Studio {
             self.library_catalog_results(cx),
             self.library_show_all,
             self.library_family().is_none(),
-            self.library_search.value(cx),
+            &self.library_search.value(cx),
             self.locale,
         )
     }
@@ -468,7 +469,7 @@ impl Studio {
             && let Some((slot, _)) = self.library_stops(cx).next()
         {
             // GPUI resolves the slot against new bounds in prepaint, revealing
-            // the complete result without taking focus from Hero Search.
+            // the complete result without taking focus from Search.
             self.reveal_library_slot(slot);
         }
     }
@@ -551,19 +552,20 @@ impl Studio {
             || !recovery.owner.current(self)
             || self.library_search.value(cx) != recovery.original.as_str()
             || LibraryRecovery::offer(self, cx)
-                != Some((recovery.action, recovery.replacement.as_str()))
+                != Some((recovery.action, recovery.replacement.clone()))
         {
             return false;
         }
         if recovery.action == EmptyLibraryAction::AllFamilies {
             self.show_all_library_families();
         } else if recovery.action == EmptyLibraryAction::ShowViewOnly {
-            // This is a scope change, not an edit. The same Hero input keeps
+            // This is a scope change, not an edit. The same search input keeps
             // its exact query and character selection.
             self.library_show_all = true;
         } else if !self.library_search.replace_if_current(
             &recovery.original,
             &recovery.replacement,
+            window,
             cx,
         ) {
             return false;
@@ -614,7 +616,7 @@ impl Studio {
                         && s.locale == locale
                         && search == s.library_search.focus_handle(c)
                         && search.is_rendered(w)
-                        && s.library_search.replace_if_current(&original, "", c)
+                        && s.library_search.replace_if_current(&original, "", w, c)
                     {
                         s.library_scroll.set_offset(point(px(0.), px(0.)));
                         w.focus(&search, c);
@@ -691,7 +693,7 @@ impl Studio {
         if !origin_is_current {
             return false;
         }
-        // Keep the live Hero Input and its selection; a result's quick
+        // Keep the live search input and its selection; a result's quick
         // return changes only focus, never the query or the scroll offset.
         window.focus(&search, cx);
         cx.notify();
@@ -719,7 +721,7 @@ impl Studio {
             .clone()
             .any(|row| row.is_focused(window) && row.is_rendered(window))
         {
-            // Leave the live Hero Search input's Home/End and caret alone.
+            // Leave the live Search input's Home/End and caret alone.
             return false;
         }
         let target = if last { rows.next_back() } else { rows.next() };
@@ -922,17 +924,22 @@ impl Studio {
         );
         if entry.compares_tables() {
             self.begin_compare(window, cx);
-            self.retain_refused_library_action(entry, cx);
+            self.retain_refused_library_action(entry, window, cx);
         } else if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
-            self.retain_refused_library_action(entry, cx);
+            self.retain_refused_library_action(entry, window, cx);
         } else if entry.is_control() {
             self.configure_control(entry, window, cx);
-            self.retain_refused_library_action(entry, cx);
+            self.retain_refused_library_action(entry, window, cx);
         }
     }
 
-    fn retain_refused_library_action(&self, entry: &'static Entry, cx: &mut Context<Self>) {
+    fn retain_refused_library_action(
+        &self,
+        entry: &'static Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(picker) = self.picker.as_ref().filter(|picker| picker.error.is_some()) else {
             return;
         };
@@ -944,7 +951,7 @@ impl Studio {
         // Keep the Factory's actual message and the separate Library input.
         let matches = picker.filter.results(entry.id);
         if matches!(matches.as_slice(), [candidate] if std::ptr::eq(*candidate, entry))
-            && search.replace_if_current("", entry.id, cx)
+            && search.replace_if_current("", entry.id, window, cx)
         {
             cx.notify();
         }
@@ -1011,7 +1018,7 @@ impl Studio {
             draft: DraftPin::current(self)?,
             target: draft.target_after_selection(),
             search: self.library_search.focus_handle(cx),
-            query: query.to_owned(),
+            query: query.to_string(),
             locale: self.locale,
             runs_only: self.library_runs_only(),
         }))
@@ -1029,7 +1036,7 @@ impl Studio {
             || offer.runs_only != self.library_runs_only()
             || offer.search != self.library_search.focus_handle(cx)
             || !offer.search.is_rendered(window)
-            || offer.query.as_str() != self.library_search.value(cx)
+            || self.library_search.value(cx) != offer.query.as_str()
             || self
                 .document
                 .editable()

@@ -208,11 +208,12 @@ impl Home {
         rows: usize,
         compare: &FocusHandle,
         locale: Locale,
+        window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Self {
         Self {
             page: Page::Workflows,
-            search: ActionSearch::new(cx),
+            search: ActionSearch::new(window, cx),
             focus: cx.focus_handle(),
             back,
             places: std::array::from_fn(|_| cx.focus_handle()),
@@ -401,7 +402,14 @@ impl Studio {
         cx.stop_active_drag(window);
         let back = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let rows = workflow_manager::RECENT_LIMIT + 1;
-        let mut home = Home::new(back, rows, &self.compare_files_focus, self.locale, cx);
+        let mut home = Home::new(
+            back,
+            rows,
+            &self.compare_files_focus,
+            self.locale,
+            window,
+            cx,
+        );
         home.facts = std::mem::take(&mut self.home_facts);
         home.told = self.notice_epoch;
         window.focus(&home.focus, cx);
@@ -874,7 +882,7 @@ impl Studio {
         }
         let words = home.search.value(cx).to_owned();
         if !words.is_empty() {
-            home.search.replace_if_current(&words, "", cx);
+            home.search.replace_if_current(&words, "", window, cx);
             // The row that had the keyboard may be gone with the words.
             window.focus(&home.search.focus_handle(cx), cx);
             cx.notify();

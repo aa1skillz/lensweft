@@ -5,8 +5,6 @@ use super::*;
 use crate::studio::palette::Command as Cmd;
 use gpui::canvas;
 
-const BAR: f32 = 8.;
-
 // Reflow a straight lane in world coordinates so paint, hit testing and the
 // overview agree. Zoom and pan still belong to the user. Keep the original
 // geometry for forks, loops and framed blocks with independent horizontal axes.
@@ -119,7 +117,7 @@ impl Studio {
         }
     }
 
-    pub(in super::super) fn sideways_bar(&self, theme: Theme, cx: &Context<Self>) -> gpui::Div {
+    pub(in super::super) fn sideways_bar(&self, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.scroll.clone();
         let held = self.navigation.held.get().is_some();
         let wide = !held && scroll.max_offset().x >= px(1.);
@@ -130,7 +128,7 @@ impl Studio {
             .left_0()
             .right(px(self.navigation.edges.get().0))
             .bottom_0()
-            .h(px(BAR))
+            .h(px(ui::SCROLLBAR_GUTTER))
             .when(wide, |bar| {
                 bar.child(
                     div()
@@ -140,14 +138,11 @@ impl Studio {
                         .block_mouse_except_scroll()
                         // The steps keep the keyboard while the bar is dragged.
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .child(
-                            herogpui_components::scrollbar::Scrollbar::new("sideways-bar", scroll)
-                                .orientation(herogpui_components::Orientation::Horizontal)
-                                .track(px(BAR))
-                                .inset(px(1.))
-                                .thumb_color(rgb(theme.muted))
-                                .auto_hide(false),
-                        ),
+                        .child(ui::scrollbar(
+                            "sideways-bar",
+                            gpui_component::scroll::ScrollbarAxis::Horizontal,
+                            &scroll,
+                        )),
                 )
             })
             .child(
@@ -155,7 +150,7 @@ impl Studio {
                 // once more when that changes whether the bar is needed.
                 canvas(
                     move |_, w, _| {
-                        if (after_layout.max_offset().x >= px(1.)) != wide {
+                        if !held && (after_layout.max_offset().x >= px(1.)) != wide {
                             w.on_next_frame(move |_, app| {
                                 let _ = owner.update(app, |_, cx| cx.notify());
                             });

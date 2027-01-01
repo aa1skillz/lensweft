@@ -563,15 +563,6 @@ fn tabular() -> FontFeatures {
 }
 
 impl Parts<'_> {
-    /// Uses the same scroll handle as the list, including keyboard reveals.
-    pub fn scrollbar(self, id: ElementId, scroll: gpui::ScrollHandle) -> impl IntoElement + use<> {
-        herogpui_components::scrollbar::Scrollbar::new(id, scroll)
-            .track(px(8.))
-            .inset(px(1.))
-            .thumb_color(rgb(self.theme.muted))
-            .auto_hide(false)
-    }
-
     pub fn splitter(
         self,
         id: impl Into<ElementId>,

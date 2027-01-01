@@ -520,7 +520,8 @@ impl Studio {
             return None;
         }
         let locale = picker.filter.locale;
-        let query = picker.value(cx).trim();
+        let value = picker.value(cx);
+        let query = value.trim();
         if fold_search(query).is_empty() || !OFFERED.iter().any(|step| step.found_by(query, locale))
         {
             return None;
@@ -604,7 +605,7 @@ impl Studio {
             table: table.clone(),
             slot: picker.target.slot.clone(),
             search: picker.phase.focus_handle(cx),
-            query: picker.value(cx).to_owned(),
+            query: picker.value(cx).to_string(),
             group: picker.filter.group,
             locale: picker.filter.locale,
             issue,
@@ -804,7 +805,7 @@ impl Studio {
             step,
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
-            query: picker.value(cx).to_owned(),
+            query: picker.value(cx).to_string(),
             group: picker.filter.group,
             locale: picker.filter.locale,
         }))
@@ -902,7 +903,8 @@ impl Studio {
     ) -> Option<Stateful<Div>> {
         let step = Offered::Compare;
         let locale = picker.filter.locale;
-        let query = picker.value(cx).trim();
+        let value = picker.value(cx);
+        let query = value.trim();
         if query.is_empty()
             || picker.saved_table.is_some()
             || !self.predicate_search_available(picker, cx)

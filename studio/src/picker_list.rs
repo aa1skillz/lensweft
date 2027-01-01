@@ -21,14 +21,14 @@ const AIR: f32 = 12.;
 impl Picker {
     pub(super) fn search_results(&self, cx: &App) -> Vec<&'static Entry> {
         let query = self.value(cx);
-        let mut entries = self.filter.results(query);
+        let mut entries = self.filter.results(&query);
         // This profile is shown with the two-table offers, with live scope.
         entries.retain(|entry| !entry.compares_tables());
         library::listed(
             entries,
             self.show_all,
             self.filter.group.is_none(),
-            query,
+            &query,
             self.filter.locale,
         )
     }

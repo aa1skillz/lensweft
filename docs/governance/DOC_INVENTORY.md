@@ -52,7 +52,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | [`docs/decisions/G2-FOUNDATION.md`](../decisions/G2-FOUNDATION.md) | CURRENT | Accepted ADRs G2-A, B, B.1, C; unchanged. |
 | [`docs/architecture/ARCHITECTURE.md`](../architecture/ARCHITECTURE.md) | CURRENT | Architecture V2.1 map, crate dependency graph, Studio module map, boundaries, PROPOSED direction. |
 | [`docs/architecture/ACTION_FACTORY.md`](../architecture/ACTION_FACTORY.md) | CURRENT | Action Factory SDK contract, real consumers, PROPOSED V2.1 additions. |
-| [`docs/architecture/STUDIO_UI.md`](../architecture/STUDIO_UI.md) | CURRENT | UI V2.1, actual GPUI Kit / HeroGPUI / Lensweft reuse and pins; future adoption marked PROPOSED. |
+| [`docs/architecture/STUDIO_UI.md`](../architecture/STUDIO_UI.md) | CURRENT | UI V2.1, actual GPUI Kit and Lensweft reuse and pins; future adoption marked PROPOSED. |
 | [`docs/architecture/UX_REDESIGN.md`](../architecture/UX_REDESIGN.md) | PROPOSED | Verdict for every Studio screen, main journeys, ranked functions and work packages. Nothing in it is built or accepted. |
 | [`docs/guides/ACTION_RECIPES.md`](../guides/ACTION_RECIPES.md) | CURRENT | Action development recipes. |
 | [`docs/guides/BUILD_TEST.md`](../guides/BUILD_TEST.md) | CURRENT | Build, test and integration guide for contributors. |
@@ -99,7 +99,6 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 |---|---|---|
 | [`studio/README.md`](../../studio/README.md) | CURRENT | Studio build, preview procedures and samples. Lags the newest merges (typed destinations); not edited here because open PRs touch it. |
 | [`studio/BRAND.md`](../../studio/BRAND.md) | CURRENT | Logo, program icon and where the drawings come from. |
-| [`studio/hero/README.md`](../../studio/hero/README.md) | CURRENT | HeroGPUI pin, preparation and bounded Windows check. |
 | [`studio/kit/README.md`](../../studio/kit/README.md) | CURRENT | GPUI Kit pin, preparation and inspection/authoring fixtures. |
 | [`studio/kit/license.patch`](../../studio/kit/license.patch) | CURRENT | Kit license patch (legal/provenance data). |
 | [`studio/GPUI-LICENSE-APACHE`](../../studio/GPUI-LICENSE-APACHE) | CURRENT | GPUI Apache-2.0 text. |

@@ -28,6 +28,7 @@ use crate::portable_date::{
     },
     Error as DateError,
 };
+use crate::portable_format::{FormatTextV1, Template, TextRecord};
 use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
 use lensweft_editor::{
     scalar_ops::ScalarOperation, Action, Date, Id, Input, MessagePart, Scalar, Variable,
@@ -296,6 +297,7 @@ pub(super) enum Operation<'a> {
     Set(SetScalarV2<'a>),
     Extract(ExtractJsonV2<'a>),
     Join(JoinTextV1<'a>),
+    FormatText(FormatTextV1<'a>),
     ListText(ListTextV1<'a>),
     ParseDate(DateParseV1<'a>),
     FormatDate(DateFormatV1<'a>),
@@ -387,6 +389,7 @@ impl<'a> Operation<'a> {
             Family::SetScalar => Self::Set(SetScalarV2::admit(action, variables)?),
             Family::Extract => Self::Extract(ExtractJsonV2::admit(action)?),
             Family::Join => Self::Join(JoinTextV1::admit(action)?),
+            Family::FormatText => Self::FormatText(FormatTextV1::admit_run(action, variables)?),
             Family::List => Self::ListText(ListTextV1::admit(action)?),
             Family::Recipe => Self::Recipe(RecipeStep::admit(action, today)?),
             Family::Formula => Self::Formula(FormulaStep::admit(node, today)?),
@@ -496,6 +499,7 @@ impl<'a> Operation<'a> {
             self,
             Self::Table(_)
                 | Self::Read(_)
+                | Self::FormatText(_)
                 | Self::Confirm(_)
                 | Self::Web(_)
                 | Self::Formula(_)
@@ -578,6 +582,12 @@ impl<'a> Operation<'a> {
                 refs.push((a.parts_id(), Scalar::List));
                 refs.extend(a.delimiter_id().map(|id| (id, Scalar::Text)));
             }
+            Self::FormatText(a) => {
+                refs.push((a.record_input(), Scalar::Record));
+                if let Template::Reference(id) = a.template() {
+                    refs.push((id, Scalar::Text));
+                }
+            }
             Self::ListText(a) => {
                 refs.push((a.parts_id(), Scalar::List));
                 refs.extend(a.scalar_refs());
@@ -618,6 +628,7 @@ impl<'a> Operation<'a> {
             Self::Set(a) => (a.destination(), a.kind()),
             Self::Extract(a) => (a.destination(), Scalar::Json),
             Self::Join(a) => (a.destination(), Scalar::Text),
+            Self::FormatText(a) => (a.destination(), Scalar::Text),
             Self::ListText(a) => (a.destination(), a.output_type()),
             Self::Recipe(a) => a.output(),
             Self::Formula(a) => a.output(),
@@ -724,6 +735,22 @@ impl<'a> Operation<'a> {
                     })
                     .transpose()?;
                 Value::Json(a.execute(source, text_check)?)
+            }
+            Self::FormatText(a) => {
+                let Some(Value::Record(fields)) = values.get(a.record_input()) else {
+                    return Err(Failure::MissingValue);
+                };
+                // The existing formatter can only substitute genuine Text fields.
+                let text_fields = fields.iter().filter_map(|(key, value)| match value {
+                    Value::Text(text) => Some(((*key).to_owned(), text.clone())),
+                    _ => None,
+                });
+                let record = TextRecord::from_text_fields(text_fields, text_check)?;
+                let template = |id: &Id| match host.get(id) {
+                    Some(Value::Text(text)) => Ok(text.as_str()),
+                    _ => Err(TextError::InvalidBinding),
+                };
+                Value::Text(a.evaluate(template, &record, text_check)?)
             }
             Self::Join(a) => {
                 let Some(Value::ListText(parts)) = values.get(a.parts_id()) else {

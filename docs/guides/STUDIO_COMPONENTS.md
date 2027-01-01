@@ -55,8 +55,10 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `check.rs` | `check.rs` | Check panel, Run, marks on steps | what has to change before a run; the only list of problems, built from `runtime_v1::check` plus what only Studio knows |
 | `editor_body_above` | `studio.rs` | run view, questions, Results sheet | reserves room below the Canvas |
 
-GPUI Kit is mounted through `ui/mod.rs` (`init_studio_kit`), HeroGPUI supplies `Chip` and search input.
-Check both before writing a control. Extract a piece only when a second real consumer exists.
+GPUI Kit is initialized in `ui/mod.rs` (`init_studio_kit`). KIT-2 projects
+Studio's light and dark tokens there and shares search fields, menus and
+scrollbars through `ui/`. Check the shared controls before writing a control.
+Extract a piece only when a second real consumer exists.
 
 ## Rules that are easy to break
 

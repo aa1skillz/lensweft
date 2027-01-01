@@ -2,7 +2,6 @@
 use super::*;
 use crate::ui::parts::{Button, Density, Parts, State, Surface};
 use gpui::{AccessibleAction, ContentMask, PromptButton, PromptLevel};
-use herogpui_components::extend;
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
@@ -793,16 +792,6 @@ impl Studio {
             .min_w_0()
             .flex()
             .flex_col()
-            // Keep the type field's focus ring in sync with keyboard modality.
-            .capture_any_mouse_down(|_, _, cx| extend::set_focus_visible(false, cx))
-            .capture_key_down(|event, _, cx| {
-                if matches!(
-                    event.keystroke.key.as_str(),
-                    "enter" | "space" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
-                ) {
-                    extend::set_focus_visible(true, cx);
-                }
-            })
             .on_action(cx.listener(move |s, _: &Submit, w, c| {
                 if !kind_focus.is_focused(w) {
                     s.commit_add_port(w, c);
@@ -1054,13 +1043,14 @@ impl Studio {
                                             .right_0()
                                             .top_1()
                                             .bottom_1()
-                                            .w(px(8.))
+                                            .w(px(crate::ui::SCROLLBAR_GUTTER))
                                             .on_mouse_down(MouseButton::Left, |_, w, _| {
                                                 w.prevent_default();
                                             })
-                                            .child(Parts::new(theme, Density::Compact).scrollbar(
-                                                "data-port-type-scrollbar".into(),
-                                                options,
+                                            .child(crate::ui::scrollbar(
+                                                "data-port-type-scrollbar",
+                                                gpui_component::scroll::ScrollbarAxis::Vertical,
+                                                &options,
                                             )),
                                     )
                                 })

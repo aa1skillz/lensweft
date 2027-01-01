@@ -1,8 +1,8 @@
 //! Direct category discovery for the existing Picker Search phase.
-use super::library::{EVERY_ACTION, FilterView, check};
+use super::library::{EVERY_ACTION, FilterView};
 use super::*;
 use crate::catalog::Group;
-use herogpui_components::{Dropdown, DropdownPlacement, SelectionMode};
+use crate::ui::menu;
 
 pub(super) fn category_id(group: Option<Group>) -> &'static str {
     match group {
@@ -62,7 +62,7 @@ impl FamilyOrigin {
             group: picker.filter.group,
             show_all: picker.show_all,
             locale: picker.filter.locale,
-            query: input.value(cx).to_owned(),
+            query: input.value(cx).to_string(),
         })
     }
 
@@ -114,7 +114,7 @@ impl Picker {
             locale: self.filter.locale,
             group: None,
         }
-        .results(self.value(cx));
+        .results(&self.value(cx));
         shown.retain(|entry| self.show_all || library::runs(entry));
         view.families(&shown)
     }
@@ -131,7 +131,7 @@ impl Picker {
 
     /// The matches that can be added and cannot run yet.
     fn waiting_results(&self, cx: &App) -> impl Iterator<Item = &'static Entry> {
-        let matches = self.filter.results(self.value(cx)).into_iter();
+        let matches = self.filter.results(&self.value(cx)).into_iter();
         matches.filter(|entry| entry.can_insert() && !library::runs(entry))
     }
 
@@ -146,12 +146,12 @@ impl Picker {
         }
         let query = self.value(cx);
         !query.trim().is_empty()
-            && self.filter.results(query).is_empty()
+            && self.filter.results(&query).is_empty()
             && !Filter {
                 locale: self.filter.locale,
                 group: None,
             }
-            .results(query)
+            .results(&query)
             .is_empty()
     }
 }
@@ -304,11 +304,11 @@ impl Studio {
                 picker.filter.group = None;
             }
             EmptyPickerRecovery::ClearSearch => {
-                // Change only the text through the existing guarded Hero input.
+                // Change only the text through the existing composition guard.
                 let Phase::Search(input) = &picker.phase else {
                     return false;
                 };
-                if !input.replace_if_current(&origin.query, "", cx) {
+                if !input.replace_if_current(&origin.query, "", window, cx) {
                     return false;
                 }
             }
@@ -406,81 +406,81 @@ impl Studio {
         let toggle_studio = studio.clone();
         let selecting = Rc::new(Cell::new(false));
         let toggle_selecting = selecting.clone();
-        Dropdown::new(
-            ElementId::from(&picker.group),
-            trigger,
-            items,
-            picker.family_menu_open,
-        )
-        .placement(DropdownPlacement::BottomEnd)
-        .sx(|shell| shell.flex_none())
-        .selection_mode(SelectionMode::Multiple)
-        .indicator_content(move |_, on, _| check(theme, on))
-        .selected_keys(view.chosen())
-        .on_open_change(move |open, window, cx| {
-            let open = *open;
-            let _ = toggle_studio.update(cx, |studio, cx| {
-                if open_from.current(studio, window, cx) {
-                    studio.picker.as_mut().unwrap().family_menu_open = open;
-                    cx.notify();
-                }
-            });
-            if !open && !toggle_selecting.get() {
-                let from = open_from.clone();
-                let studio = toggle_studio.clone();
-                window.defer(cx, move |window, cx| {
-                    let _ = studio.update(cx, |studio, cx| {
-                        if from.current(studio, window, cx)
-                            && from.caller.is_rendered(window)
-                            && studio.picker.as_ref().is_some_and(|p| !p.family_menu_open)
-                        {
-                            window.focus(&from.caller, cx);
+        div()
+            .key_context(crate::ui::KIT_SURFACE)
+            .flex_none()
+            .child(menu::choices(
+                "picker-family-menu",
+                (trigger, view.focus),
+                gpui::Anchor::TopRight,
+                picker.family_menu_open,
+                items,
+                move |open, window, cx| {
+                    let open = *open;
+                    let _ = toggle_studio.update(cx, |studio, cx| {
+                        if open_from.current(studio, window, cx) {
+                            studio.picker.as_mut().unwrap().family_menu_open = open;
+                            cx.notify();
                         }
                     });
-                });
-            }
-        })
-        .on_action(move |key, window, cx| {
-            if !studio.upgrade().is_some_and(|handle| {
-                let studio = handle.read(cx);
-                origin.current(studio, window, cx)
-                    && studio.picker.as_ref().is_some_and(|p| p.family_menu_open)
-            }) {
-                return;
-            }
-            let toggle_filter = key.as_str() == EVERY_ACTION;
-            let category = families
-                .iter()
-                .copied()
-                .find(|group| category_id(*group) == key.as_str());
-            if !toggle_filter && category.is_none() {
-                return;
-            }
-            selecting.set(true);
-            let studio = studio.clone();
-            let from = origin.clone();
-            // The stock menu can return focus to its internal trigger during
-            // dismissal. Restore the same native Hero input afterwards.
-            window.defer(cx, move |window, cx| {
-                let _ = studio.update(cx, |studio, cx| {
-                    if !from.current(studio, window, cx) || !from.search.is_rendered(window) {
+                    if !open && !toggle_selecting.get() {
+                        let from = open_from.clone();
+                        let studio = toggle_studio.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = studio.update(cx, |studio, cx| {
+                                if from.current(studio, window, cx)
+                                    && from.caller.is_rendered(window)
+                                    && studio.picker.as_ref().is_some_and(|p| !p.family_menu_open)
+                                {
+                                    window.focus(&from.caller, cx);
+                                }
+                            });
+                        });
+                    }
+                },
+                move |key, window, cx| {
+                    if !studio.upgrade().is_some_and(|handle| {
+                        let studio = handle.read(cx);
+                        origin.current(studio, window, cx)
+                            && studio.picker.as_ref().is_some_and(|p| p.family_menu_open)
+                    }) {
                         return;
                     }
-                    let picker = studio.picker.as_mut().unwrap();
-                    picker.family_menu_open = false;
-                    if let Some(category) = category {
-                        picker.filter.group = category;
-                    } else if toggle_filter {
-                        picker.show_all = !from.show_all;
-                        studio.library_show_all = picker.show_all;
+                    let toggle_filter = key == EVERY_ACTION;
+                    let category = families
+                        .iter()
+                        .copied()
+                        .find(|group| category_id(*group) == key);
+                    if !toggle_filter && category.is_none() {
+                        return;
                     }
-                    picker.results_scroll.set_offset(point(px(0.), px(0.)));
-                    window.focus(&from.search, cx);
-                    cx.notify();
-                });
-            });
-        })
-        .into_any_element()
+                    selecting.set(true);
+                    let studio = studio.clone();
+                    let from = origin.clone();
+                    // The stock menu can return focus to its internal trigger during
+                    // dismissal. Restore the same native search input afterwards.
+                    window.defer(cx, move |window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            if !from.current(studio, window, cx) || !from.search.is_rendered(window)
+                            {
+                                return;
+                            }
+                            let picker = studio.picker.as_mut().unwrap();
+                            picker.family_menu_open = false;
+                            if let Some(category) = category {
+                                picker.filter.group = category;
+                            } else if toggle_filter {
+                                picker.show_all = !from.show_all;
+                                studio.library_show_all = picker.show_all;
+                            }
+                            picker.results_scroll.set_offset(point(px(0.), px(0.)));
+                            window.focus(&from.search, cx);
+                            cx.notify();
+                        });
+                    });
+                },
+            ))
+            .into_any_element()
     }
 }
 
@@ -733,6 +733,8 @@ mod tests {
 
     #[gpui::test]
     fn r3_picker_family_menu_keeps_search_and_targets_explicit_trim(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -764,6 +766,28 @@ mod tests {
             cx.simulate_accessibility_activation();
             frames(cx);
             press(cx, "a");
+            let composing_input = studio.read_with(cx, |s, _| {
+                let Phase::Search(search) = &s.picker.as_ref().unwrap().phase else {
+                    panic!("expected action search");
+                };
+                search.input_state()
+            });
+            composing_input.update_in(cx, |input, w, c| {
+                input.replace_and_mark_text_in_range(None, "text.trim", None, w, c);
+            });
+            press(cx, "enter");
+            press(cx, "escape");
+            cx.update(|w, c| {
+                assert!(composing_input.read(c).is_composing());
+                assert!(composing_input.focus_handle(c).is_focused(w));
+                assert!(matches!(
+                    studio.read(c).picker.as_ref().unwrap().phase,
+                    Phase::Search(_)
+                ));
+            });
+            composing_input.update_in(cx, |input, w, c| {
+                input.replace_text_in_range(None, "", w, c);
+            });
             cx.simulate_input("text.trim");
             press(cx, "home");
             press(cx, "shift-right");
@@ -820,7 +844,7 @@ mod tests {
             frames(cx);
             let menu = cx
                 .debug_bounds("dropdown-menu")
-                .expect("actual pinned Hero menu");
+                .expect("the mounted family menu");
             assert!(menu.origin.x >= px(0.) && menu.origin.y >= px(0.));
             assert!(menu.right() <= px(width) && menu.bottom() <= px(height));
             cx.update(|w, c| {
@@ -831,15 +855,22 @@ mod tests {
                 let offered = |group| {
                     let name = locale.label(Group::labels(group));
                     nodes.values().any(|row| {
-                        row["aria"]["role"] == "MenuItemCheckBox" && row["aria"]["label"] == name
+                        row["aria"]["role"] == "MenuItemRadio"
+                            && row["aria"]["label"] == name
+                            && row["aria"]["toggled"] == "False"
                     })
                 };
                 // Only a family with a match for the kept words is a choice.
                 assert!(offered(Group::Text) && !offered(Group::System));
             });
-            press(cx, "escape");
-            press(cx, "shift-tab");
-            choose(cx, &studio, Some(Some(Group::Text)));
+            if locale == Locale::En {
+                cx.simulate_input("t");
+                press(cx, "enter");
+            } else {
+                press(cx, "escape");
+                press(cx, "shift-tab");
+                choose(cx, &studio, Some(Some(Group::Text)));
+            }
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let p = s.picker.as_ref().unwrap();

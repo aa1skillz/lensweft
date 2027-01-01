@@ -1,7 +1,7 @@
 //! Editor-side Debugger; this pane is never a run or an observer endpoint.
 use super::*;
 use gpui::{EntityId, Modifiers, Subscription};
-use herogpui_components::{Input, InputState};
+use gpui_component::input::InputState;
 use lensweft_catalog::Role as FieldRole;
 use lensweft_editor::{Id, Input as AuthoredInput, TextField};
 use lensweft_runtime::live_observation::View as WaveKView;
@@ -317,8 +317,9 @@ struct DraftSearch {
 }
 
 impl DraftSearch {
-    fn new(c: &mut Context<Studio>) -> Self {
-        let input = c.new(|cx| InputState::new(cx));
+    fn new(w: &mut Window, c: &mut Context<Studio>) -> Self {
+        let input =
+            c.new(|cx| ui::search_input(w, cx).validate(|value, _| value.chars().count() <= 128));
         let watch = c.observe(&input, |studio, input, cx| {
             let Some(panel) = &mut studio.debugger else {
                 return;
@@ -330,9 +331,11 @@ impl DraftSearch {
                 return;
             }
             let value = input.read(cx);
-            if search.ime_escape.is_none() && !value.is_composing() && search.query != value.value()
+            if search.ime_escape.is_none()
+                && !value.is_composing()
+                && search.query != value.value().as_str()
             {
-                search.commit_query(value.value().to_owned());
+                search.commit_query(value.value().to_string());
                 // A committed query, even an A→B→A edit, retires this return.
                 panel.designer_search_return = None;
                 panel.scroll.scroll_to_item(0);
@@ -354,13 +357,12 @@ impl DraftSearch {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    fn set_input_query(&mut self, value: String, c: &mut Context<Studio>) {
+    fn set_input_query(&mut self, value: String, w: &mut Window, c: &mut Context<Studio>) {
         // The observer sees the synchronized value and does not commit a
         // second generation or override the caller's reveal.
         self.commit_query(value.clone());
         self.input.update(c, |input, cx| {
-            input.set_value(value);
-            cx.notify();
+            input.set_value(value, w, cx);
         });
     }
 
@@ -373,7 +375,7 @@ impl DraftSearch {
 
     fn ready(&self, cx: &App) -> bool {
         let input = self.input.read(cx);
-        !input.is_composing() && input.value() == self.query
+        !input.is_composing() && input.value().as_str() == self.query
     }
 
     fn matches(&self, pin: &SearchPin, cx: &App) -> bool {
@@ -1115,7 +1117,7 @@ impl Studio {
         } else {
             return None;
         };
-        let search = (draft.is_some() && from_live.is_none()).then(|| DraftSearch::new(c));
+        let search = (draft.is_some() && from_live.is_none()).then(|| DraftSearch::new(w, c));
         let panel = Panel {
             draft,
             from_live,
@@ -1689,8 +1691,8 @@ impl Studio {
             && panel.from_live.is_none()
             && let Some(search) = &mut panel.search
         {
-            // Hero clears marked text before the parent bubble handler sees
-            // Escape. Capture the pre-child state without blocking Hero.
+            // Retain the committed filter if the platform ends its preedit
+            // before this event returns through the search view.
             search.ime_escape = (event.keystroke.key == "escape"
                 && event.keystroke.modifiers == Modifiers::default()
                 && search.input.focus_handle(c).is_focused(w)
@@ -1699,7 +1701,11 @@ impl Studio {
         }
     }
 
-    fn cancel_debugger_search_composition(&mut self, c: &mut Context<Self>) -> bool {
+    fn cancel_debugger_search_composition(
+        &mut self,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> bool {
         let Some(panel) = &mut self.debugger else {
             return false;
         };
@@ -1710,12 +1716,10 @@ impl Studio {
             return false;
         };
         let input = search.input.read(c);
-        if !input.is_composing() && input.value() != before {
-            // Hero unmarks the text, but does not restore its old value.
+        if !input.is_composing() && input.value().as_str() != before {
             // A cancelled preedit must not become the new filter.
             search.input.update(c, |input, c| {
-                input.set_value(before);
-                c.notify();
+                input.set_value(before, w, c);
             });
         }
         true
@@ -1764,7 +1768,7 @@ impl Studio {
         }
         let panel = self.debugger.as_mut().expect("current Draft Review");
         let search = panel.search.as_mut().expect("current Draft search");
-        search.set_input_query(String::new(), c);
+        search.set_input_query(String::new(), w, c);
         let focus = search.input.focus_handle(c);
         panel.designer_search_return = None;
         panel
@@ -2681,7 +2685,7 @@ impl Studio {
             .map(|step| (panel.selected, step.id.clone()));
         let search = panel.search.as_mut().expect("current Draft search");
         let previous = search.query.clone();
-        search.set_input_query(id.as_str().to_owned(), c);
+        search.set_input_query(id.as_str().to_owned(), w, c);
         panel.designer_search_return = Some(DesignerSearchReturn {
             previous,
             cursor,
@@ -2723,7 +2727,7 @@ impl Studio {
             .take()
             .expect("fresh one-shot receipt");
         let search = panel.search.as_mut().expect("current Draft search");
-        search.set_input_query(receipt.previous, c);
+        search.set_input_query(receipt.previous, w, c);
         let search_focus = search.input.focus_handle(c);
         if let Some((raw, id)) = receipt.cursor
             && panel.steps.visible.get(raw).is_some_and(|row| row.id == id)
@@ -2742,7 +2746,7 @@ impl Studio {
     }
 
     fn debugger_keys(&mut self, event: &KeyDownEvent, w: &mut Window, c: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.cancel_debugger_search_composition(c) {
+        if event.keystroke.key == "escape" && self.cancel_debugger_search_composition(w, c) {
             w.prevent_default();
             c.stop_propagation();
             return;
@@ -4168,17 +4172,14 @@ impl Studio {
                                     .debug_selector(|| "debugger-search".into())
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        Input::new(&search.input)
-                                            .accessibility_id("lensweft.debugger.draft-search")
-                                            .aria_label(name)
-                                            .placeholder(hint)
-                                            .max_length(128)
-                                            .full_width()
-                                            .height(px(metrics::BUTTON))
-                                            .text_size(px(metrics::BODY))
-                                            .radius(px(metrics::CONTROL_RADIUS)),
-                                    ),
+                                    .child(ui::SearchField {
+                                        state: search.input.clone(),
+                                        id: "lensweft.debugger.draft-search",
+                                        label: name,
+                                        placeholder: hint,
+                                        icon: None,
+                                        quiet: false,
+                                    }),
                             )
                             .when(
                                 !search.query.is_empty()
@@ -5257,6 +5258,8 @@ mod search_tests {
     fn draft_review_search_rejects_retired_sessions_and_keeps_ime_escape_local(
         cx: &mut TestAppContext,
     ) {
+        use gpui::EntityInputHandler as _;
+
         let (studio, cx) = route_request(cx);
         open_review(cx);
         cx.simulate_keystrokes("shift-tab");
@@ -5264,6 +5267,41 @@ mod search_tests {
         let (old, origin) = studio.read_with(cx, |s, _| {
             let panel = s.debugger.as_ref().unwrap();
             (panel.search.as_ref().unwrap().pin(), panel.restore.clone())
+        });
+        let input = studio.read_with(cx, |s, _| {
+            s.debugger
+                .as_ref()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone()
+        });
+        input.update_in(cx, |input, w, c| {
+            input.replace_and_mark_text_in_range(Some(0..3), "Lô", None, w, c);
+        });
+        repaint(cx);
+        for key in ["enter", "ctrl-enter", "shift-enter", "escape"] {
+            cx.simulate_keystrokes(key);
+            repaint(cx);
+            cx.update(|w, c| {
+                let search = studio
+                    .read(c)
+                    .debugger
+                    .as_ref()
+                    .unwrap()
+                    .search
+                    .as_ref()
+                    .unwrap();
+                assert!(input.focus_handle(c).is_focused(w), "focus after {key}");
+                assert!(input.read(c).is_composing(), "composition after {key}");
+                assert_eq!(search.pin().input, old.input);
+                assert_eq!(search.pin().generation, old.generation);
+            });
+        }
+        input.update_in(cx, |input, w, c| {
+            input.replace_text_in_range(None, "log", w, c)
         });
         let id = Id::new("missing_attachment").unwrap();
         let escape = KeyDownEvent {
@@ -5273,13 +5311,11 @@ mod search_tests {
         };
         studio.update_in(cx, |s, w, c| {
             let search = s.debugger.as_mut().unwrap().search.as_mut().unwrap();
-            // This TestApp cannot inject marked text into Hero's private
-            // platform handler. Exercise the mounted parent phase using the
-            // receipt capture would retain, after the child unmarked a value.
+            // Exercise the mounted parent phase with the receipt captured
+            // before a cancelled preedit was unmarked by the platform.
             search.ime_escape = Some(search.query.clone());
             search.input.update(c, |input, c| {
-                input.set_value("cancelled preedit");
-                c.notify();
+                input.set_value("cancelled preedit", w, c);
             });
             s.debugger_keys(&escape, w, c);
             let p = s.debugger.as_ref().unwrap();
@@ -5503,7 +5539,7 @@ mod search_tests {
             // Synthetic negative controls, not native IME or queued-event evidence.
             s.debugger_page_key(&retired, &event, w, c);
             assert_eq!(s.debugger.as_ref().unwrap().selected, 0);
-            input.update(c, |input, _| input.set_value("still uncommitted"));
+            input.update(c, |input, c| input.set_value("still uncommitted", w, c));
             assert!(
                 !s.debugger
                     .as_ref()
@@ -5514,7 +5550,7 @@ mod search_tests {
             );
             s.debugger_page_key(&fresh, &event, w, c);
             assert_eq!(s.debugger.as_ref().unwrap().selected, 0);
-            input.update(c, |input, _| input.set_value(committed.clone()));
+            input.update(c, |input, c| input.set_value(committed.clone(), w, c));
             s.debugger
                 .as_mut()
                 .unwrap()
@@ -7757,10 +7793,10 @@ mod search_tests {
             assert!(s.debug_search_target(&stale, &id, c).is_none());
             assert!(s.debug_search_target(&fresh, &id, c).is_some());
             // A synthetic uncommitted input contrast, not native IME evidence.
-            input.update(c, |state, _| state.set_value("text.replac"));
+            input.update(c, |state, c| state.set_value("text.replac", w, c));
             assert!(s.debug_search_target(&fresh, &id, c).is_none());
             assert!(input.focus_handle(c).is_focused(w));
-            input.update(c, |state, _| state.set_value(committed));
+            input.update(c, |state, c| state.set_value(committed, w, c));
         });
         repaint(cx);
         cx.simulate_keystrokes("tab home b");
@@ -7963,9 +7999,9 @@ mod search_tests {
                 .replace(Id::new("ready_for_review").unwrap());
             s.filter_to_designer_step(&fresh, &wanted, w, c);
             s.document.editable_mut().unwrap().selected = original;
-            input.update(c, |state, _| state.set_value("uncommitted query"));
+            input.update(c, |state, c| state.set_value("uncommitted query", w, c));
             assert!(s.designer_filter_current(&fresh, &wanted, w, c).is_none());
-            input.update(c, |state, _| state.set_value(committed));
+            input.update(c, |state, c| state.set_value(committed, w, c));
             assert!(s.designer_filter_current(&fresh, &wanted, w, c).is_some());
         });
         let button = cx.debug_bounds("debugger-filter-designer").unwrap();
@@ -8181,11 +8217,11 @@ mod search_tests {
                 .unwrap()
                 .input
                 .clone();
-            // Synthetic pending text: never spend the return while Hero is
+            // Synthetic pending text: never spend the return while the input is
             // ahead of its committed query. This is not a native IME test.
-            input.update(c, |value, _| value.set_value("pending text"));
+            input.update(c, |value, c| value.set_value("pending text", w, c));
             s.back_to_designer_search(&retired, &wanted, w, c);
-            input.update(c, |value, _| value.set_value("missing_attachment"));
+            input.update(c, |value, c| value.set_value("missing_attachment", w, c));
             assert!(s.designer_back_current(&retired, &wanted, w, c));
         });
         cx.update(|w, _| {

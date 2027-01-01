@@ -1,4 +1,4 @@
-# Studio UI V2.1 and the GPUI Kit, Hero and Lensweft reuse
+# Studio UI V2.1 and GPUI Kit
 
 What the Studio interface is built from today, what it reuses, and which parts of the V2.1 UI direction are still a design reference. Labels (**MAIN**, **PRIVATE SOURCE**, **PROPOSED**) are defined in the [architecture map](ARCHITECTURE.md#status-vocabulary). Verified against `main` `9236017ab5a10a07ceeb9694996f8f8d47a33593`.
 
@@ -9,20 +9,23 @@ Studio is a native Rust/GPUI application, not a web shell. Pins live in `studio/
 | Layer | Pin | How it is supplied |
 |---|---|---|
 | `gpui`, `gpui_platform` | `=0.3.0` (crates.io; upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`) | Registry. The Linux build adds X11 for local engineering checks. |
-| GPUI Kit (`gpui-component`) | `=1.2.0` from upstream gpui-kit commit `418ca9386eed10fc33e1d2bf778fb987180366b5` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (verifies the pinned tree and applies `kit/license.patch`). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
-| HeroGPUI (`herogpui-components`, `herogpui-theme`) | `=0.16.0` | The theme uses the registry. The components use a path override into `studio/hero/herogpui-components-0.16.0/` prepared by `hero/prepare.py` from the official crates.io archive plus the tracked `hero/input.patch` (an optional accessibility ID and a read-only composition flag on the text input). See [hero/README.md](../../studio/hero/README.md). |
+| GPUI Kit (`gpui-component`) | `=1.2.0` from upstream gpui-kit commit `418ca9386eed10fc33e1d2bf778fb987180366b5` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (applies the license and menu accessibility patches and verifies the resulting tree). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
 | Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | Studio visual tokens ([design rules](#design-rules)), theme-specific focus rings, program icon and artwork. |
 
-Run both preparation scripts before Cargo reads the workspace. Distribution notices come from `cargo-about` 0.9.3 (`about.toml`, `about.hbs`).
+Run the Kit preparation script before Cargo reads the workspace. Distribution notices come from `cargo-about` 0.9.3 (`about.toml`, `about.hbs`).
 
 ## What is actually reused (MAIN)
 
 | Source | Where it is used | Boundary |
 |---|---|---|
 | GPUI core | The whole Studio shell, `studio/src/input.rs` (the native message and property input adapts GPUI's Apache-2.0 example input) and every view. | Official GPUI only. |
-| GPUI Kit (`gpui_component`) | `studio/src/ui/code_editor.rs` (JavaScript/Python code editor), `studio/src/ui/inspection.rs` (inspection table), `gpui_component::init` in `studio/src/main.rs`, and the standalone `lensweft-inspection` and `lensweft-authoring` binaries. | Used for the two specialized surfaces only. Studio does not launch the standalone binaries. No Kit umbrella crate or driver. |
-| HeroGPUI | `studio/src/ui/mod.rs`: the action-picker search field (`Input`, `InputState`) and the theme provider, kept in step with Studio's theme. | HeroGPUI edits the search query only. Studio owns picker commands, draft state, shortcuts, language, theme tokens and workflow history. The message form and property editor keep Studio's own input. |
+| GPUI Kit (`gpui_component`) | `studio/src/ui/code_editor.rs` (JavaScript/Python code editor), `studio/src/ui/inspection.rs` (inspection table), and the standalone `lensweft-inspection` and `lensweft-authoring` binaries. | The fixture binaries run separately. |
 | Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `shell_bar.rs`, `rail.rs` (tooltips), `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
+
+**PROPOSED** in KIT-2. Studio initializes Kit, projects the live light and dark
+theme, and shares the Kit search fields, popup menus and scrollbars through
+`studio/src/ui/`. The enclosing Studio surface continues to own commands, draft
+history and focus restoration.
 
 Reuse rule: reuse an existing component, token or command route before writing a new one; record the real consumer. A component that only appears in a mockup or lab is not reuse.
 

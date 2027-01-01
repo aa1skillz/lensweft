@@ -1791,6 +1791,10 @@ impl Action {
                 if matching.next().is_some() {
                     return Err(EditError::InvalidScope);
                 }
+                // The insertion slot will prove assignment for a produced table.
+                if field.key == "table" && only.ty == Scalar::DataTable {
+                    continue;
+                }
                 only.validate_reference(field)?;
             }
         }
@@ -2600,12 +2604,14 @@ impl Action {
                 // proves definite assignment before admitting a produced
                 // reference. Every other field retains the original scope rules.
                 let prior = crate::prior_text::flow_consumer_type(node.id, node.version, field.key);
+                let computed_file_path = variable.ty == Scalar::FilePath
+                    && crate::prior_text::file_read_path(node.id, node.version, field.key);
                 if let Some(expected) = prior.filter(|ty| {
                     matches!(field.role, Role::Input | Role::VariableInput)
                         && (ty.matches(&field.ty)
-                            // Computed Text can fill a path. Any other type
-                            // follows the ordinary FilePath rules below.
-                            || field.ty == FieldType::FilePath && variable.ty == *ty)
+                            // Computed Text and FilePath use the checked reader.
+                            || field.ty == FieldType::FilePath
+                                && (variable.ty == *ty || computed_file_path))
                         && (variable.scope != Scope::Input
                             || matches!(ty, Scalar::List | Scalar::Json))
                 }) {
@@ -2614,7 +2620,7 @@ impl Action {
                     {
                         return Err(EditError::InvalidScope);
                     }
-                    if variable.ty != expected {
+                    if variable.ty != expected && !computed_file_path {
                         return Err(InvalidBinding);
                     }
                 } else {
