@@ -100,17 +100,28 @@ fn is_named_after(name: &str, file: &str) -> bool {
         .is_some_and(|(stem, _)| stem.trim().to_lowercase() == name.trim().to_lowercase())
 }
 
-/// The same as [`named`], worked out once for a draft that has not changed: a
-/// canvas asks for every step in every frame.
-pub(super) fn known(draft: &Draft, node: &Node, locale: Locale) -> Option<Rc<Named>> {
-    struct Known {
+/// What the canvas asks of every step in every frame.
+#[derive(Default)]
+struct Known {
+    named: Option<Option<Rc<Named>>>,
+    words: Option<Rc<(String, Option<String>)>>,
+}
+
+/// Gives what is known of a step of this draft, as long as nothing changed.
+fn with_known<T>(
+    draft: &Draft,
+    node: &Node,
+    locale: Locale,
+    look: impl FnOnce(&mut Known) -> T,
+) -> T {
+    struct Steps {
         draft: Rc<()>,
         revision: u64,
         locale: Locale,
-        steps: HashMap<Id, Option<Rc<Named>>>,
+        steps: HashMap<Id, Known>,
     }
     thread_local! {
-        static LAST: RefCell<Option<Known>> = const { RefCell::new(None) };
+        static LAST: RefCell<Option<Steps>> = const { RefCell::new(None) };
     }
     let revision = draft.document().revision();
     LAST.with_borrow_mut(|last| {
@@ -118,19 +129,44 @@ pub(super) fn known(draft: &Draft, node: &Node, locale: Locale) -> Option<Rc<Nam
             Rc::ptr_eq(&known.draft, &draft.debugger_draft)
                 && (known.revision, known.locale) == (revision, locale)
         });
-        let known = last.insert(same.unwrap_or_else(|| Known {
+        let known = last.insert(same.unwrap_or_else(|| Steps {
             draft: draft.debugger_draft.clone(),
             revision,
             locale,
             steps: HashMap::new(),
         }));
-        if let Some(step) = known.steps.get(node.id()) {
-            return step.clone();
-        }
-        let step = named(draft, node, locale).map(Rc::new);
-        known.steps.insert(node.id().clone(), step.clone());
-        step
+        look(known.steps.entry(node.id().clone()).or_default())
     })
+}
+
+/// The same as [`named`], worked out once for a draft that has not changed: a
+/// canvas asks for every step in every frame.
+pub(super) fn known(draft: &Draft, node: &Node, locale: Locale) -> Option<Rc<Named>> {
+    if let Some(named) = with_known(draft, node, locale, |known| known.named.clone()) {
+        return named;
+    }
+    let named = named(draft, node, locale).map(Rc::new);
+    with_known(draft, node, locale, |known| {
+        known.named = Some(named.clone())
+    });
+    named
+}
+
+/// The line of a step that follows from the workflow alone, also only once.
+pub(super) fn known_words(
+    draft: &Draft,
+    node: &Node,
+    locale: Locale,
+    words: impl FnOnce() -> (String, Option<String>),
+) -> Rc<(String, Option<String>)> {
+    if let Some(words) = with_known(draft, node, locale, |known| known.words.clone()) {
+        return words;
+    }
+    let words = Rc::new(words());
+    with_known(draft, node, locale, |known| {
+        known.words = Some(words.clone())
+    });
+    words
 }
 
 pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named> {

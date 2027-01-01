@@ -432,7 +432,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.run_body(&shell, theme, c))
+                    .child(self.run_body(&shell, theme, window, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")

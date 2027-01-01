@@ -729,8 +729,14 @@ impl Studio {
 
     /// What the last run gave keeps its place while the next one is prepared
     /// and while it is on.
-    pub(super) fn run_body(&self, shell: &Shell, theme: Theme, c: &Context<Self>) -> Div {
-        self.workbench_body(shell, theme, c)
+    pub(super) fn run_body(
+        &self,
+        shell: &Shell,
+        theme: Theme,
+        w: &Window,
+        c: &Context<Self>,
+    ) -> Div {
+        self.workbench_body(shell, theme, w, c)
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
