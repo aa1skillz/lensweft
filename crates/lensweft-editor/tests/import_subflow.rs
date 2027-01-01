@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
-use lensweft_catalog::{HTTP_GET_VERSION, HTTP_REQUEST_ID};
+use lensweft_catalog::{Locale, HTTP_GET_VERSION, HTTP_REQUEST_ID};
 use lensweft_editor::{
     workflow::{
-        decode, preview_subflow_file, ImportEffect, ImportSubflowError, ImportSubflowTarget,
-        ImportValueKind, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
+        decode, preview_subflow_file, ImportBindingPreview, ImportEffect, ImportSubflowError,
+        ImportSubflowTarget, ImportValueKind, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH,
+        MAX_WORKFLOW_BYTES,
     },
     Branch, BranchStep, Command, Id, Input, InsertionSlot, Node, Scalar, Scope, MAX_CONTROL_DEPTH,
     MAX_SUBFLOWS,
@@ -426,8 +427,11 @@ fn reports_and_drops_nested_machine_connection_without_dropping_the_step() {
     assert_eq!(preview.setup()[0].field, "inputs.connection");
     assert_eq!(preview.setup()[0].step, id("request"));
     assert_eq!(
-        preview.setup()[0].display_sign_in.as_deref(),
-        Some("synthetic-connection")
+        preview.setup()[0].display_sign_in,
+        Some(ImportBindingPreview::Literal {
+            type_name: "Text".into(),
+            value: r#""synthetic-connection""#.into(),
+        })
     );
     let request = preview
         .steps()
@@ -435,14 +439,17 @@ fn reports_and_drops_nested_machine_connection_without_dropping_the_step() {
         .find(|step| step.step == id("request"))
         .unwrap();
     assert_eq!(request.effects, &[ImportEffect::CallWebServers]);
-    assert!(request
-        .inputs
-        .iter()
-        .any(|input| input.kind == ImportValueKind::Address && input.value == "synthetic"));
-    assert!(request
-        .inputs
-        .iter()
-        .any(|input| input.kind == ImportValueKind::Path && input.value == "/fixture"));
+    for (kind, value) in [
+        (ImportValueKind::Address, r#""synthetic""#),
+        (ImportValueKind::Path, r#""/fixture""#),
+    ] {
+        assert!(request.inputs.iter().any(|input| input.kind == kind
+            && input.binding
+                == ImportBindingPreview::Literal {
+                    type_name: "Text".into(),
+                    value: value.into(),
+                }));
+    }
 
     let mut draft = open(&flow());
     let imported = import(&mut draft, &source);
@@ -671,6 +678,101 @@ fn import_uses_the_snapshot_even_after_the_original_bytes_change() {
 }
 
 #[test]
+fn preview_distinguishes_literal_variable_and_expression_bindings() {
+    let mut source = flow();
+    let mut second = var("other-source", "Text", "input");
+    second["name"] = json!("source");
+    source["variables"] = json!([var("source", "Text", "input"), second]);
+    let mut inner = nested("helper");
+    inner["variables"] = json!([var("message", "Text", "input")]);
+    source["subflows"] = json!([inner]);
+
+    let expression = json!({"kind":"text_parts","parts":[{"kind":"text","id":"source"}]});
+    let bindings = [
+        literal("Text", "Variable source"),
+        from("source"),
+        from("other-source"),
+        literal("Text", ""),
+        literal("Text", "\"\""),
+        literal("Text", expression.to_string()),
+        expression,
+        json!({"kind":"text_parts","parts":[{"kind":"text","id":"other-source"}]}),
+        literal("Text", "a\u{202e}\n"),
+        literal("Text", r"a\u{202e}\n"),
+    ];
+    source["body"] = Value::Array(
+        bindings
+            .into_iter()
+            .enumerate()
+            .map(|(index, binding)| {
+                call(
+                    &format!("call-{index}"),
+                    "helper",
+                    json!({"message":binding}),
+                    json!({}),
+                )
+            })
+            .collect(),
+    );
+
+    let preview = preview_subflow_file(&bytes(&source)).unwrap();
+    let bindings: Vec<_> = preview
+        .steps()
+        .iter()
+        .map(|step| &step.inputs[0].binding)
+        .collect();
+    for locale in [Locale::En, Locale::Vi] {
+        let mut seen = HashSet::new();
+        for binding in &bindings {
+            let line = binding.accessible_name(locale);
+            assert!(
+                seen.insert(line.clone()),
+                "duplicate binding preview {line:?}"
+            );
+        }
+    }
+    assert_eq!(
+        bindings[0].accessible_name(Locale::En),
+        r#"Literal (Text) "Variable source""#
+    );
+    for (binding, variable) in [(&bindings[1], "source"), (&bindings[2], "other-source")] {
+        assert_eq!(
+            **binding,
+            ImportBindingPreview::Variable {
+                id: id(variable),
+                name: "source".into()
+            }
+        );
+        assert_eq!(
+            binding.accessible_name(Locale::Vi),
+            format!(r#"Biến "source" [{variable}]"#)
+        );
+    }
+    assert_eq!(
+        bindings[3].accessible_name(Locale::En),
+        r#"Literal (Text) """#
+    );
+    assert_eq!(
+        bindings[4].accessible_name(Locale::Vi),
+        r#"Giá trị cố định (Text) "\"\"""#
+    );
+    assert!(matches!(
+        bindings[6],
+        ImportBindingPreview::Expression { .. }
+    ));
+    assert!(bindings[6]
+        .accessible_name(Locale::En)
+        .starts_with("Expression "));
+    assert!(bindings[7]
+        .accessible_name(Locale::Vi)
+        .starts_with("Biểu thức "));
+    assert_eq!(
+        bindings[8].accessible_name(Locale::En),
+        r#"Literal (Text) "a\u{202e}\n""#
+    );
+}
+
+#[test]
 fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults() {
     let mut source = flow();
     let mut default = var("input", "Text", "input");
@@ -689,7 +791,10 @@ fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults()
 
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
     assert_eq!(preview.defaults()[0].input, id("input"));
-    assert_eq!(preview.defaults()[0].value, "a\\u{200f}\\t\\\\");
+    assert_eq!(
+        preview.defaults()[0].binding.accessible_name(Locale::En),
+        r#"Literal (Text) "a\u{200f}\t\\""#
+    );
     assert_eq!(preview.step_count(), 3);
     assert_eq!(preview.steps()[0].callee, Some(id("script-helper")));
     let python = &preview.steps()[1];
@@ -705,4 +810,502 @@ fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults()
         preview.steps()[2].effects[0].notice(lensweft_catalog::Locale::En),
         Some("Stop ends the calling workflow")
     );
+}
+
+#[test]
+fn preview_distinguishes_opposite_typed_if_conditions() {
+    let names = [false, true].map(|condition| {
+        let mut source = flow();
+        source["body"] = json!([{"kind":"if","version":2,"id":"choice",
+            "condition":literal("Boolean",condition),"then":[],"else":[]}]);
+        preview_subflow_file(&bytes(&source)).unwrap().steps()[0]
+            .inputs
+            .iter()
+            .map(|input| input.binding.accessible_name(Locale::En))
+            .collect::<Vec<_>>()
+    });
+    assert_ne!(names[0], names[1]);
+}
+
+#[test]
+fn preview_distinguishes_python_code_after_the_first_line() {
+    let names = ["# East", "# West"].map(|last_line| {
+        let mut source = flow();
+        let code = format!("# shared first line\n{last_line}");
+        source["body"] = json!([action(
+            "python",
+            "script.python",
+            2,
+            json!({"script":literal("JSON",json!({"code":code,
+                "inputs":[],"results":[],"seconds":10}))}),
+            json!({})
+        )]);
+        let preview = preview_subflow_file(&bytes(&source)).unwrap();
+        [Locale::En, Locale::Vi]
+            .map(|locale| preview.steps()[0].inputs[0].binding.accessible_name(locale))
+    });
+    for (east, west) in names[0].iter().zip(&names[1]) {
+        assert_ne!(east, west);
+        assert!(east.contains("# shared first line"), "{east}");
+        assert!(east.contains('2'), "{east}");
+    }
+}
+
+fn disclosure_fixture() -> Value {
+    let mut source = editable_source();
+    let variables = source["variables"].as_array_mut().unwrap();
+    variables.extend([
+        var("other-text", "Text", "input"),
+        var("other-ready", "Boolean", "input"),
+        var("other-out", "Text", "output"),
+        var("unused", "Text", "local"),
+        var("table", "DataTable", "input"),
+        var("index", "Text", "local"),
+        var("cell", "Text", "local"),
+        var("other-cell", "Text", "local"),
+        var("parts", "List", "local"),
+        var("parts-alt", "List", "local"),
+        var("word", "Text", "local"),
+        var("other-word", "Text", "local"),
+        var("response", "Text", "local"),
+    ]);
+    let subflows = source["subflows"].as_array_mut().unwrap();
+    subflows[0]["variables"].as_array_mut().unwrap().extend([
+        var("helper-alt-in", "Text", "input"),
+        var("helper-alt-out", "Text", "output"),
+    ]);
+    subflows.extend([nested("empty-first"), nested("empty-second")]);
+
+    let body = source["body"].as_array_mut().unwrap();
+    body.extend([
+        json!({"kind":"if","id":"legacy-if","disabled":false,"condition":literal("Boolean",true),
+            "then":[log("legacy-then")],"else":[action("legacy-else", "system.log", 1,
+                json!({"message":literal("Text","else")}), json!({}))]}),
+        json!({"kind":"if","id":"typed-if","version":2,"condition":from("ready"),
+            "then":[log("typed-then")],"else":[]}),
+        json!({"kind":"if","id":"rule-if","version":2,"condition":{
+            "kind":"rules","match":"all","rules":[
+                {"source":"given","compare":{"kind":"text","ignore_case":false},"op":"eq",
+                 "values":[{"kind":"literal","value":"demo"}]},
+                {"source":"other-text","compare":{"kind":"text","ignore_case":true},"op":"ne",
+                 "values":[from("given")]}
+            ]},"then":[],"else":[]}),
+        action(
+            "split",
+            "text.split",
+            1,
+            json!({"text":literal("Text","a,b"),"delimiter":literal("Text",",")}),
+            json!({"parts":"parts"}),
+        ),
+        action(
+            "split-alt",
+            "text.split",
+            1,
+            json!({"text":literal("Text","x-y"),"delimiter":literal("Text","-")}),
+            json!({"parts":"parts-alt"}),
+        ),
+        json!({"kind":"for_each","id":"list","items":"parts","item":"word","body":[
+            {"kind":"break","id":"break-list","version":1}]}),
+        json!({"kind":"for_each","id":"rows","version":2,"items":"table","item":"index",
+            "cells":[{"column":{"table_id":"table","provider_id":"p","schema_id":"s",
+                "schema_revision":"r","column_id":"Name"},"item":"cell"}],
+            "body":[{"kind":"continue","id":"continue-row","version":1}]}),
+        json!({"kind":"try","id":"try","version":1,"attempts":2,"wait_seconds":1,
+            "body":[log("attempt")],"catch":[log("recover")]}),
+        call(
+            "expression",
+            "helper",
+            json!({"helper-in":{"kind":"text_parts","parts":[
+            {"kind":"literal","value":"value: "},{"kind":"text","id":"given"}]}}),
+            json!({}),
+        ),
+        call("choose-helper", "empty-first", json!({}), json!({})),
+        action(
+            "python",
+            "script.python",
+            2,
+            json!({"script":literal("JSON",json!({"code":"# shared\n# first",
+                "inputs":[{"name":"word","id":"given","type":"Text"}],
+                "results":[{"name":"answer","type":"Text"}],"seconds":10}))}),
+            json!({"answer":"out"}),
+        ),
+        action(
+            "javascript",
+            "script.javascript",
+            2,
+            json!({"script":literal("JSON",json!({"code":"return {answer: 7};",
+                "inputs":[],"results":[{"name":"answer","type":"Integer"}],"seconds":10}))}),
+            json!({"answer":"result"}),
+        ),
+        action(
+            "request",
+            HTTP_REQUEST_ID,
+            HTTP_GET_VERSION,
+            json!({"host":literal("Text","synthetic"),"path":literal("Text","/fixture"),
+                "connection":literal("Text","synthetic-connection")}),
+            json!({"text":"response"}),
+        ),
+        json!({"kind":"stop","id":"finish","version":1}),
+    ]);
+    source["variables"].as_array_mut().unwrap().extend([
+        var("result", "Integer", "local"),
+        var("other-result", "Integer", "local"),
+    ]);
+    source
+}
+
+fn wire_leaves(value: &Value, path: &str, visit: &mut impl FnMut(&str, &Value)) {
+    match value {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                wire_leaves(item, &format!("{path}/{index}"), visit);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                wire_leaves(field, &format!("{path}/{name}"), visit);
+            }
+        }
+        leaf => visit(path, leaf),
+    }
+}
+
+#[test]
+fn changing_each_import_wire_leaf_changes_disclosure_or_is_refused() {
+    let source = disclosure_fixture();
+    use lensweft_editor::workflow::column_identity::saved::decode_for_run;
+
+    let preview = preview_subflow_file(&bytes(&source)).expect("fixture must be importable");
+    let original = [Locale::En, Locale::Vi].map(|locale| disclosure_text(&preview, locale));
+    for (jump, owner) in [("break-list", "list"), ("continue-row", "rows")] {
+        let step = preview
+            .steps()
+            .iter()
+            .find(|step| step.step == id(jump))
+            .unwrap();
+        assert_eq!(step.loop_target, Some(id(owner)));
+    }
+    let mut changed = 0;
+    let mut refused = 0;
+    let mut exceptions = 0;
+    let mut failures = Vec::new();
+    wire_leaves(&source, "", &mut |path, leaf| {
+        let key = path.rsplit('/').next().unwrap();
+        let replacement = match key {
+            "kind" if leaf == "break" => json!("continue"),
+            "kind" if leaf == "continue" => json!("break"),
+            "action" | "kind" => json!("unknown"),
+            "schema_version" => json!(2),
+            "version" => json!(99),
+            "type" if path.ends_with("/default/type") => json!("Integer"),
+            "type" => json!(if leaf == "Text" { "Boolean" } else { "Text" }),
+            "scope" => json!(if leaf == "local" { "output" } else { "local" }),
+            "id" if leaf == "given" && !path.starts_with("/variables/") => json!("other-text"),
+            "id" if leaf == "ready" && !path.starts_with("/variables/") => json!("other-ready"),
+            "id" | "workflow_id" => json!("renamed"),
+            "subflow" if leaf == "empty-first" => json!("empty-second"),
+            "source" if leaf == "given" => json!("other-text"),
+            "source" => json!("given"),
+            "table_id" => json!("other-table"),
+            "match" => json!("any"),
+            "op" if leaf == "eq" => json!("ne"),
+            "op" => json!("eq"),
+            "orientation" => json!("vertical"),
+            "code" if leaf == "# shared\n# first" => json!("# shared\n# second"),
+            _ => match leaf {
+                Value::Bool(flag) => json!(!flag),
+                Value::Number(number) => json!(number.as_u64().unwrap() + 1),
+                Value::String(text) => match text.as_str() {
+                    "out" => json!("other-out"),
+                    "parts" if key == "items" => json!("parts-alt"),
+                    "result" => json!("other-result"),
+                    "word" if key == "item" => json!("other-word"),
+                    "cell" => json!("other-cell"),
+                    _ => json!(format!("{text}x")),
+                },
+                _ => panic!("unhandled fixture leaf {path}"),
+            },
+        };
+        assert_ne!(*leaf, replacement, "{path}");
+        let mut edited = source.clone();
+        *edited.pointer_mut(path).unwrap() = replacement;
+
+        let structural_metadata = path.contains("/layout/")
+            || path == "/revision"
+            || path == "/workflow_id"
+            // Occurrence IDs are remapped on import. References to variables,
+            // columns and callees are exercised independently below.
+            || key == "id" && path.contains("/body/")
+                && !path.contains("/inputs/") && !path.contains("/condition/");
+        if structural_metadata {
+            exceptions += 1;
+            return;
+        }
+
+        let edited = bytes(&edited);
+        let preview = preview_subflow_file(&edited);
+        if !matches!(decode_for_run(&edited), Ok(OpenedWorkflow::Editable(_))) {
+            // Changing one leaf of a closed tag or cross-reference can make
+            // the wire inadmissible. Verify the import also refuses it.
+            assert!(preview.is_err(), "{path} bypassed wire validation");
+            refused += 1;
+            return;
+        }
+        let preview = preview.unwrap_or_else(|error| panic!("{path} should import: {error:?}"));
+        for (index, locale) in [Locale::En, Locale::Vi].into_iter().enumerate() {
+            if original[index] == disclosure_text(&preview, locale) {
+                failures.push(format!("{path} is missing from {locale:?} disclosure"));
+            }
+        }
+        changed += 1;
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(
+        changed >= 60 && refused > 0 && exceptions > 0,
+        "{changed}/{refused}/{exceptions}"
+    );
+
+    // Layout positions, groups and orientation are authoring metadata.
+    // Revision is an edit counter. The workflow and node occurrence IDs are
+    // replaced on import. An import can only admit absent or false "disabled".
+    // Collection keys and moves are not scalar leaves. The parent and branch
+    // must be disclosed even if the same sequence of rows results.
+    let mut moved = source.clone();
+    let step = moved["body"][3]["then"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    moved["body"][3]["else"].as_array_mut().unwrap().push(step);
+    let mut swapped = source.clone();
+    swapped["body"][2]["then"] = source["body"][2]["else"].clone();
+    swapped["body"][2]["else"] = source["body"][2]["then"].clone();
+    let mut renamed_input = source.clone();
+    renamed_input["body"][0]["inputs"] = json!({"helper-alt-in":from("given")});
+    let mut renamed_output = source.clone();
+    renamed_output["body"][0]["outputs"] = json!({"helper-alt-out":"out"});
+    for edited in [moved, swapped, renamed_input, renamed_output] {
+        let preview = preview_subflow_file(&bytes(&edited)).expect("structural edit must import");
+        for (index, locale) in [Locale::En, Locale::Vi].into_iter().enumerate() {
+            assert_ne!(original[index], disclosure_text(&preview, locale));
+        }
+    }
+}
+
+fn disclosure_text(
+    preview: &lensweft_editor::workflow::SubflowFilePreview,
+    locale: Locale,
+) -> Vec<String> {
+    use lensweft_editor::workflow::ImportStepPreview;
+
+    let mut text = Vec::new();
+    for (id, name, variables) in preview.documents() {
+        text.push(format!("{} {name:?}", id.as_str()));
+        text.extend(variables.iter().map(|var| {
+            format!(
+                "{} {:?} {:?} {:?}",
+                var.id.as_str(),
+                var.name,
+                var.ty,
+                var.scope
+            )
+        }));
+    }
+    for default in preview.defaults() {
+        text.push(format!(
+            "{} {}",
+            default.input.as_str(),
+            default.binding.accessible_name(locale)
+        ));
+    }
+    for step in preview.steps() {
+        // Branch, step identity and position in this sequence let a screen
+        // put the row under the right parent arm.
+        text.push(format!(
+            "{} {} {} {:?} {:?} {:?} {:?}",
+            step.name,
+            step.action,
+            step.version,
+            step.parent,
+            step.callee,
+            step.loop_target,
+            step.source,
+        ));
+        for (direction, bindings) in [("input", &step.inputs), ("output", &step.outputs)] {
+            text.extend(bindings.iter().map(|arg| {
+                format!(
+                    "{direction} {} {}",
+                    arg.field,
+                    arg.binding.accessible_name(locale)
+                )
+            }));
+        }
+        text.extend(step.row_cells.iter().map(ImportStepPreview::row_cell_text));
+    }
+    for setup in preview.setup() {
+        if let Some(binding) = &setup.display_sign_in {
+            text.push(format!(
+                "{} {}",
+                setup.field,
+                binding.accessible_name(locale)
+            ));
+        }
+    }
+    text
+}
+
+#[test]
+fn large_literals_and_scripts_disclose_every_page_including_a_changed_tail() {
+    let prefix = "đ".repeat(4096);
+    let cases = ["east", "west"].map(|tail| {
+        let mut source = flow();
+        let value = format!("{prefix}{tail}");
+        source["body"] = json!([
+            action(
+                "log",
+                "system.log",
+                1,
+                json!({"message":literal("Text",value.clone())}),
+                json!({})
+            ),
+            action(
+                "python",
+                "script.python",
+                2,
+                json!({"script":literal("JSON",json!({"code":format!("# {value}"),
+                    "inputs":[],"results":[],"seconds":10}))}),
+                json!({})
+            ),
+        ]);
+        let preview = preview_subflow_file(&bytes(&source)).unwrap();
+        let script = &preview.steps()[1];
+        (
+            preview.steps()[0].inputs[0]
+                .binding
+                .accessible_name(Locale::En),
+            script.inputs[0].binding.accessible_name(Locale::En),
+            script.source.clone().unwrap(),
+        )
+    });
+    for (east, west) in [
+        (&cases[0].0, &cases[1].0),
+        (&cases[0].1, &cases[1].1),
+        (&cases[0].2, &cases[1].2),
+    ] {
+        assert_ne!(east, west);
+        assert!(east.starts_with("Literal (Text) \"đ") || east.contains("# đ"));
+        for (text, tail) in [(east, "east"), (west, "west")] {
+            let pages = lensweft_editor::workflow::SubflowFilePreview::pages(text);
+            let pages: Vec<_> = pages.collect();
+            assert!(pages.len() > 1 && pages.iter().all(|p| p.len() <= 512));
+            assert_eq!(pages.concat(), *text);
+            assert!(pages.last().unwrap().contains(tail));
+        }
+    }
+}
+
+#[test]
+fn invisible_changes_remain_visible_in_both_languages_and_across_page_boundaries() {
+    use lensweft_editor::workflow::SubflowFilePreview;
+    let prefix = "Đơn hàng ".repeat(90);
+    for mark in [
+        "\u{200b}",
+        "\u{200c}",
+        "\u{200d}",
+        "\u{feff}",
+        "\u{2060}",
+        "\u{202e}",
+        "\u{061c}",
+        "\u{200f}",
+        "\u{ad}",
+        "\u{a0}",
+        "\u{202f}",
+        "\u{2007}",
+        "\u{3000}",
+        "\u{e0061}",
+        "\u{fe0f}",
+        "\u{34f}",
+        "\u{115f}",
+        "\u{3164}",
+        "\u{1b}",
+        "\n",
+        "\t",
+        "\r",
+        "\u{301}",
+    ] {
+        let cases = [
+            "",
+            mark,
+            &format!("\\u{{{:x}}}", mark.chars().next().unwrap() as u32),
+        ]
+        .map(|suffix| {
+            let mut source = flow();
+            let word = format!("{prefix}{suffix}Shop");
+            source["body"] = json!([
+                action(
+                    "log",
+                    "system.log",
+                    1,
+                    json!({"message":literal("Text",word.clone())}),
+                    json!({})
+                ),
+                action(
+                    "code",
+                    "script.python",
+                    2,
+                    json!({"script":literal("JSON",json!({
+                        "code":format!("# head\n# {word}"),"inputs":[],"results":[],"seconds":10
+                    }))}),
+                    json!({})
+                )
+            ]);
+            preview_subflow_file(&bytes(&source)).unwrap()
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            for index in 0..2 {
+                let mut seen = HashSet::new();
+                for case in &cases {
+                    let line = case.steps()[index].inputs[0]
+                        .binding
+                        .accessible_name(locale);
+                    let visible = SubflowFilePreview::pages(&line)
+                        .collect::<String>()
+                        .replace(mark, "");
+                    assert!(visible.contains(&prefix));
+                    assert!(seen.insert(visible), "{mark:?} in {index} ({locale:?})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn names_in_every_preview_surface_distinguish_composition_and_invisible_spaces() {
+    let mut names = HashSet::new();
+    for name in ["Lá", "La\u{301}", "L\u{200b}á", "L\\u{200b}á"] {
+        let mut source = flow();
+        source["name"] = json!(name);
+        let mut input = var("shop", "Text", "input");
+        input["name"] = json!(name);
+        source["variables"] = json!([input]);
+        let mut step = action(
+            "log",
+            "system.log",
+            1,
+            json!({"message":from("shop")}),
+            json!({}),
+        );
+        step["label"] = json!(name);
+        source["body"] = json!([step]);
+        let preview = preview_subflow_file(&bytes(&source)).unwrap();
+        let shown = preview.name();
+        assert_eq!(preview.documents().next().unwrap().2[0].name, shown);
+        assert_eq!(preview.inputs()[0].name, shown);
+        assert_eq!(preview.steps()[0].name, shown);
+        assert!(!shown.contains('\u{200b}'));
+        assert!(names.insert(shown.to_owned()));
+        if name.contains('\u{301}') {
+            assert!(shown.contains("301"));
+        }
+    }
 }

@@ -167,8 +167,9 @@ fn destinations(draft: &Draft, source: &Id) -> Option<[Vec<(Id, String)>; 2]> {
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
     let choices = [retained, duplicates].map(|field| {
-        variables
-            .iter()
+        draft
+            .document()
+            .destinations()
             .filter(|v| &v.id != source && v.validate_reference(field).is_ok())
             .map(|v| (v.id.clone(), file_form::variable_label(v, &names)))
             .collect::<Vec<_>>()

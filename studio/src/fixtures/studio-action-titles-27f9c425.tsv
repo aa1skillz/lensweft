@@ -1,0 +1,107 @@
+boolean.and	1	Boolean AND	Luận lý VÀ
+boolean.not	1	Boolean NOT	Luận lý PHỦ ĐỊNH
+boolean.or	1	Boolean OR	Luận lý HOẶC
+browser.back	1	Go back	Quay lại trang
+browser.close	1	Close browser	Đóng trình duyệt
+browser.extract_table	1	Extract web table	Trích xuất bảng web
+browser.forward	1	Go forward	Tiến tới trang
+browser.get_text	1	Read web element text	Đọc văn bản web
+browser.launch	1	Launch browser	Mở trình duyệt
+browser.navigate	1	Navigate to URL	Đi đến URL
+browser.reload	1	Reload page	Tải lại trang
+browser.wait	1	Wait for web element	Chờ đối tượng web
+clipboard.read	1	Read clipboard	Đọc clipboard
+clipboard.write	1	Write clipboard	Ghi clipboard
+control.break	1	Break	Thoát vòng lặp
+control.continue	1	Continue	Lần lặp tiếp theo
+control.for_each	1	For each item	Lặp từng phần tử
+control.if	1	If / Else	Nếu / Ngược lại
+control.stop	1	Stop workflow	Dừng quy trình
+control.try	1	Try, and catch errors	Thử, và bắt lỗi
+csv.read	1	Read CSV	Đọc CSV
+csv.write	1	Write CSV	Ghi CSV
+data.extract_json	1	Extract JSON value	Trích xuất giá trị JSON
+data.extract_json	2	Extract JSON · JSON Pointer	Trích xuất JSON · Con trỏ JSON
+data.join	3	Compare tables	So sánh bảng
+data.lookup	1	Lookup value	Tra cứu giá trị
+data.map_columns	1	Map columns	Ánh xạ cột
+data.parse_json	1	Parse JSON	Phân tích JSON
+date.add	1	Calculate date	Tính ngày
+date.boundary	1	Get start/end of month	Lấy đầu hoặc cuối tháng
+date.compare	1	Compare dates	So sánh ngày
+date.components	1	Date components	Thành phần ngày
+date.difference	1	Date difference	Chênh lệch ngày
+date.format	1	Format date	Định dạng ngày
+date.now	2	Get today's date	Lấy ngày hôm nay
+date.parse	1	Parse date	Phân tích ngày
+date.weekday	1	ISO weekday	Ngày trong tuần ISO
+desktop.wait	1	Wait for UI element	Chờ đối tượng UI
+excel.close	1	Close workbook	Đóng sổ làm việc
+excel.create	1	Create workbook in Office	Tạo sổ làm việc Excel
+excel.create_file	1	Create Excel file	Tạo tệp Excel
+excel.read_file	1	Read Excel file	Đọc tệp Excel
+excel.read_range	1	Read Excel range	Đọc vùng Excel
+file.checksum	1	Calculate file checksum	Tính mã kiểm tra tệp
+file.copy	1	Copy file	Sao chép tệp
+file.exists	1	Check if file exists	Kiểm tra tệp tồn tại
+file.info	1	Get file information	Đọc thông tin tệp
+file.list	1	List files	Liệt kê tệp
+file.mkdir	1	Create folder	Tạo thư mục
+file.move	1	Move file	Di chuyển tệp
+file.read_text	1	Read text file	Đọc văn bản
+file.rename	2	Rename file	Đổi tên tệp
+file.unzip	1	Extract archive	Giải nén tệp
+file.write_text	1	Write text file	Ghi văn bản
+file.zip	1	Create archive	Nén tệp
+http.request	2	Send HTTP request	Gửi yêu cầu HTTP
+http.request	3	Get a table over HTTP	Lấy bảng qua HTTP
+list.contains	1	List contains text	Danh sách chứa văn bản
+list.get	1	Get list item	Lấy mục danh sách
+list.length	1	List length	Độ dài danh sách
+list.reverse	1	Reverse list	Đảo thứ tự danh sách
+list.slice	1	Slice list	Cắt đoạn danh sách
+number.abs	1	Absolute integer	Giá trị tuyệt đối
+number.add	1	Add integers	Cộng số nguyên
+number.clamp	1	Clamp integer	Giới hạn số nguyên
+number.compare	1	Compare integers	So sánh số nguyên
+number.divide	1	Divide integers	Chia số nguyên
+number.max	1	Maximum integer	Số nguyên lớn nhất
+number.min	1	Minimum integer	Số nguyên nhỏ nhất
+number.multiply	1	Multiply integers	Nhân số nguyên
+number.negate	1	Negate integer	Đổi dấu số nguyên
+number.remainder	1	Integer remainder	Số dư phép chia
+number.subtract	1	Subtract integers	Trừ số nguyên
+pdf.extract_pages	1	Extract PDF pages	Trích xuất trang PDF
+pdf.merge	1	Merge PDF	Gộp PDF
+pdf.split	1	Split PDF	Tách PDF
+queue.raise_business	1	Raise business exception	Báo ngoại lệ nghiệp vụ
+script.javascript	2	Run JavaScript	Chạy JavaScript
+script.python	2	Python script	Mã Python
+system.choose_file	1	Choose file	Chọn tệp
+system.choose_folder	1	Choose folder	Chọn thư mục
+system.confirm	2	Request confirmation	Yêu cầu xác nhận
+system.environment	1	Read allowed environment	Đọc biến môi trường được phép
+system.log	1	Log message	Ghi nhật ký
+system.notify	1	Show notification	Hiện thông báo
+system.request_input	2	Request user input	Yêu cầu nhập liệu
+system.session	1	Get Windows session status	Kiểm tra phiên Windows
+system.wait	2	Wait for duration	Chờ
+text.case	1	Change text case	Đổi kiểu chữ
+text.compare	1	Compare text	So sánh văn bản
+text.count	1	Count text matches	Đếm lần khớp văn bản
+text.format	1	Format text	Định dạng văn bản
+text.format	2	Put text together	Ghép văn bản
+text.index_of	1	Find text position	Tìm vị trí văn bản
+text.join	1	Join text	Nối văn bản
+text.length	1	Text length	Độ dài văn bản
+text.pad	1	Pad text	Đệm văn bản
+text.regex	1	Extract regex	Trích xuất bằng regex
+text.repeat	1	Repeat text	Lặp văn bản
+text.replace	1	Replace text	Thay thế văn bản
+text.sanitize_filename	1	Sanitize filename	Chuẩn hóa tên tệp
+text.split	1	Split text	Tách văn bản
+text.substring	1	Substring	Cắt đoạn văn bản
+text.trim	1	Trim text	Cắt khoảng trắng
+var.set	1	Set variable	Gán biến
+var.set	2	Set data item · Text, Boolean or Integer	Đặt mục dữ liệu · Text, Boolean hoặc Integer
+var.set	3	Calculate a value	Tính một giá trị

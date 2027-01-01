@@ -4,8 +4,8 @@ mod preview;
 
 pub use effects::ImportEffect;
 pub use preview::{
-    preview_subflow_file, ImportDefaultPreview, ImportStepPreview, ImportValueKind,
-    ImportValuePreview, SubflowFileCapabilities, SubflowFilePreview,
+    preview_subflow_file, ImportBindingPreview, ImportDefaultPreview, ImportStepPreview,
+    ImportValueKind, ImportValuePreview, SubflowFileCapabilities, SubflowFilePreview,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -146,8 +146,8 @@ pub struct ImportSetup {
     pub action: &'static str,
     /// Exact wire field removed from that step.
     pub field: String,
-    /// The escaped sign-in name for review. Only the preview includes it.
-    pub display_sign_in: Option<String>,
+    /// The saved sign-in binding for review. Only the preview includes it.
+    pub display_sign_in: Option<ImportBindingPreview>,
 }
 
 impl ImportSetup {

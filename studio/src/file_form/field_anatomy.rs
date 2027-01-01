@@ -153,11 +153,18 @@ pub(in crate::studio) fn held(
 
 const CHIP: f32 = 22.;
 
-/// The name in a chip, without the marks that tell a name from a text.
-pub(in crate::studio) fn bare(name: &str) -> &str {
-    name.strip_prefix('{')
-        .and_then(|name| name.strip_suffix('}'))
-        .unwrap_or(name)
+/// The caption may already have braces for speech. A chip always shows the
+/// declaration itself, including any braces authored as part of its name.
+pub(super) fn binding_chip(
+    fallback: String,
+    declared: Option<&Variable>,
+    names: &HashMap<&str, usize>,
+    theme: Theme,
+) -> Div {
+    match declared {
+        Some(variable) => held(variable_label(variable, names), Some(variable.ty), theme),
+        None => held(fallback, None, theme),
+    }
 }
 
 pub(super) fn property_control(theme: Theme, index: usize) -> Stateful<Div> {

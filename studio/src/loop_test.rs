@@ -554,22 +554,22 @@ fn loop_item_is_a_source_inside_its_body_only(app: &mut TestAppContext) {
         offered
     };
     for action in ["text.trim", "text.length"] {
-        let has = |rows: &[String], name: &str| rows.iter().any(|row| row.starts_with(name));
+        // A name stands alone in the menu; where a list adds its origin, it follows the name.
+        let has = |rows: &[String], name: &str| {
+            rows.iter().any(|row| row.split(" · ").next() == Some(name))
+        };
         let (inner, output) = sources(cx, "trim_line", action);
         assert!(
-            has(&inner, "Line ") && has(&inner, "File "),
+            has(&inner, "Line") && has(&inner, "File"),
             "{action}: {inner:?}"
         );
         // The loop alone writes its item.
-        assert!(
-            !has(&output, "Line ") && !has(&output, "File "),
-            "{output:?}"
-        );
+        assert!(!has(&output, "Line") && !has(&output, "File"), "{output:?}");
         let (outer, _) = sources(cx, "trim_file", action);
-        assert!(has(&outer, "File ") && !has(&outer, "Line "), "{outer:?}");
+        assert!(has(&outer, "File") && !has(&outer, "Line"), "{outer:?}");
         let (outside, _) = sources(cx, "tail", action);
         assert!(
-            !has(&outside, "File ") && !has(&outside, "Line "),
+            !has(&outside, "File") && !has(&outside, "Line"),
             "{outside:?}"
         );
     }
@@ -643,7 +643,7 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
             Phase::Bindings(form) => form.test_choice(0),
             _ => None,
         });
-        assert!(opened.is_some_and(|label| label.starts_with("Line ")));
+        assert!(opened.is_some_and(|label| label.split(" · ").next() == Some("Line")));
         tab_to(&studio, cx, "file data picker", |s, _| {
             match &s.picker.as_ref()?.phase {
                 Phase::Bindings(form) => form.test_row_focus(0, false),
