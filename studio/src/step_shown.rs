@@ -445,6 +445,9 @@ impl Studio {
             return false;
         };
         window.focus(next, cx);
+        if let Phase::Bindings(form) = &picker.phase {
+            form.navigated(window, cx);
+        }
         picker.reveal_focus(window, cx);
         if let Some(form) = &picker.table_form {
             form.navigated(window, cx);
@@ -455,7 +458,10 @@ impl Studio {
 
     /// The buttons in the head of the form, before its first field.
     pub(super) fn stops_in_head(&self, window: &Window) -> Vec<FocusHandle> {
-        let mut stops = vec![self.open_subflow_focus.clone()];
+        let mut stops = vec![
+            self.properties_menu.clone(),
+            self.open_subflow_focus.clone(),
+        ];
         stops.extend(self.binding_scroll.ways_back());
         stops.retain(|stop| stop.is_rendered(window));
         stops
