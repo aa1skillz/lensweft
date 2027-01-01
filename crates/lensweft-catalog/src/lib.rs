@@ -17,6 +17,8 @@ pub use v37::{
 };
 
 #[rustfmt::skip]
+mod form_choices;
+#[rustfmt::skip]
 mod generated;
 use generated::{
     DATE_BOUNDARY_END_OF_MONTH, DATE_BOUNDARY_START_OF_MONTH, SYSTEM_WAIT_MILLISECONDS_ENTRY,
@@ -970,6 +972,26 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
         return Err(Availability::UnknownVersion);
     }
     Ok(entry)
+}
+
+/// Closed literal choices for an input in one exact form. This read-only
+/// projection preserves the original descriptor and binding grammar, including
+/// unconfirmed adapter choices for editor-only actions. It grants no execution.
+pub fn form_input_choices(id: &str, version: u32, key: &str) -> Option<&'static [&'static str]> {
+    let Kind::Action(action) = &resolve(id, Some(version)).ok()?.kind else {
+        return None;
+    };
+    let field = action
+        .fields
+        .iter()
+        .find(|field| field.key == key && field.role == Role::Input)?;
+    if let Choices::Known(values) = field.choices {
+        return Some(values);
+    }
+    let index = form_choices::FORM_CHOICES
+        .binary_search_by_key(&(id, version, key), |&(name, v, input, _)| (name, v, input))
+        .ok()?;
+    Some(form_choices::FORM_CHOICES[index].3)
 }
 
 pub fn availability(id: &str, version: Option<u32>) -> Availability {

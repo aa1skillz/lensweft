@@ -637,6 +637,14 @@ pub(crate) fn validate_descriptor(id: &str, version: u32) -> Result<Operation, E
 
 // Produce a suggested component only. Keep the reserved stems aligned with
 // local/windows.rs, but never use this transform for path admission.
+/// Pure filename projection of a bounded literal. No paths are opened.
+pub fn preview_filename(text: &str) -> Result<String, Error> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(Error::TooLarge);
+    }
+    sanitize_filename(text)
+}
+
 fn sanitize_filename(text: &str) -> Result<String, Error> {
     let mut name: String = text
         .trim_end_matches(['.', ' '])

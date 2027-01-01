@@ -33,6 +33,12 @@ Reuse rule: reuse an existing component, token or command route before writing a
 
 Studio is a tool people keep open all day. It should read as calm and finished: the work is prominent, the chrome is quiet, and every sentence is one a person would say. Tokens live in `studio/src/style.rs` (`metrics`, `Theme`); use them instead of new numbers or colours. The earlier R3 and R4 drawings no longer bind the look. Their behaviour rules (shared model, typed commands, stable IDs, one undo per change, previews that change nothing) still do.
 
+**Binding instruments (PROPOSED).** Select the stage by action ID and version. A stage that mounts a field owns its control, focus and inline refusal. Skip that directed input in the shared row loop only when the stage exists. Preserve outputs even when they share an input key. Keep the result name in a compact “Save as” field using the output kind.
+
+Mark source spans in the editor itself and suspend marks during IME composition. Ctrl+Z in that editor stays local. Show the transformed text below, or the first five parts and the remaining count for Split. Use a left-aligned equation for arithmetic and Boolean operations, stacking long operands. An unresolved reference keeps its name. An unset Boolean stays unchosen. Never infer a preview value from a name. A preview only reads the draft and grants no permission to execute.
+
+New Request Input v2 questions edit the schema through its existing typed literal. Only Text and Boolean are offered. Keep the generated key editable under More. Saved schema edits retain the exact literal editor. Confirmation choices illustrate the prompt and have no handlers. An If branch shows its first saved step or an empty state.
+
 **Type.** Segoe UI Variable Text and Display use Windows fallback fonts for each script. The app ships no fonts. Allow a longer label to wrap at the same line height before reducing its size. Keep shortcuts in menus, tooltips and accessible descriptions.
 
 | Use | Token | Weight |
@@ -226,3 +232,12 @@ A design reference can suggest interactions. Only evidence on the actual mounted
 ## Reproduce and verify
 
 See the [build and test guide](../guides/BUILD_TEST.md) for the exact `studio/` commands and the Studio hosted job. The UI surfaces have their own procedures: [Studio README](../../studio/README.md), the [inspection and authoring candidates](../../studio/kit/README.md) and the [Windows Studio lab](../../test-lab/windows/STUDIO.md) for an approved interactive session.
+
+## Step forms by task (PROPOSED)
+
+The standard form uses a 340 px panel where space permits. Choose the layout by action ID and version in `ui::form_controls::stage_for`. A stage groups related bindings and keeps the existing form responsible for drafts, eligible earlier results, validation and the command that commits a change. If the current binding profile lacks a required control, keep its ordinary rows.
+
+- Add days pairs the start and result above the intervening weeks. Beyond six weeks, show the first two weeks and the last with a count of omitted weeks. A selected earlier date keeps its identity and suppresses the calculated date.
+- Wait groups the amount, display unit and common durations. A preset sets both number and unit. Changing only the unit keeps the displayed number.
+- Compare integers evaluates valid literal operands with the editor's scalar operation. A missing or unresolved operand has no preview.
+- Compact forms keep short settings alongside their names. Use the catalog's directed field mapping for short choices and preserve the engine's order. A new result name is editable in its Save as row.

@@ -3515,6 +3515,7 @@ dependencies = [
  "gpui_platform",
  "icu_normalizer",
  "jiff 0.2.46",
+ "jiff 1.1.1",
  "lensweft-catalog",
  "lensweft-connections",
  "lensweft-editor",

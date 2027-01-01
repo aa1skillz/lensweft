@@ -2,7 +2,7 @@
 //! and one line says so; a value that is there already is the exception.
 use super::*;
 
-const TITLE: Msg = Msg::Source("Save the result as", "Lưu kết quả với tên");
+const TITLE: Msg = Msg::Source("Save as", "Lưu với tên");
 
 /// What the result of an action is called when nobody says otherwise.
 pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
@@ -126,6 +126,15 @@ impl NewLocal {
         let input = cx.new(|cx| {
             let hint = locale.label(Msg::Source("Name of the new value", "Tên giá trị mới"));
             TextInput::single_line(theme, "", hint, cx)
+                .result_name(match field.ty {
+                    FieldType::Boolean => crate::style::Family::Logic,
+                    FieldType::Integer | FieldType::Decimal => crate::style::Family::Number,
+                    FieldType::DataTable | FieldType::Date | FieldType::DateTime => {
+                        crate::style::Family::Table
+                    }
+                    FieldType::FilePath | FieldType::FolderPath => crate::style::Family::File,
+                    _ => crate::style::Family::Text,
+                })
                 .with_offered_value(&name)
                 .with_accessible_name(locale.label(TITLE).into())
         });
@@ -241,22 +250,66 @@ impl Studio {
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
             },
         };
+        use crate::style::{Family, Icon};
+        let (family, icon) = match form.rows[index].field.ty {
+            FieldType::Boolean => (Family::Logic, Icon::Toggle),
+            FieldType::Integer | FieldType::Decimal => (Family::Number, Icon::Calculator),
+            FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
+            FieldType::DataTable => (Family::Table, Icon::Table),
+            FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
+            _ => (Family::Text, Icon::FormatText),
+        };
+        let tone = ui.0.tone(family);
+        let name = own.name.read(cx).value().to_owned();
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
                 .child(
                     div()
-                        .debug_selector(move || format!("own-result-title-{index}"))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                        .debug_selector(move || format!("r4-config-local-name-{index}"))
-                        .child(own.name.clone()),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_color(rgb(ui.0.muted))
+                                .debug_selector(move || format!("own-result-title-{index}"))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .rounded_md()
+                                .bg(rgb(tone.fill))
+                                .pl_2()
+                                .child(icon.glyph(tone.ink))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .min_w(px(46.))
+                                        .max_w(px(178.))
+                                        .h(px(28.))
+                                        .children(
+                                            form.exact_control_reveal(&own.name.focus_handle(cx)),
+                                        )
+                                        .debug_selector(move || {
+                                            format!("r4-config-local-name-{index}")
+                                        })
+                                        .child(
+                                            div()
+                                                .opacity(0.)
+                                                .px(px(11.))
+                                                .whitespace_nowrap()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name),
+                                        )
+                                        .child(div().absolute().inset_0().child(own.name.clone())),
+                                ),
+                        ),
                 )
                 .children(self.result_switch(index, form, ui, cx)),
         )
