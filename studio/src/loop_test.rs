@@ -644,7 +644,22 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
             _ => None,
         });
         assert!(opened.is_some_and(|label| label.starts_with("Line ")));
-        choose_row(&studio, cx, 0, "File ");
+        tab_to(&studio, cx, "file data picker", |s, _| {
+            match &s.picker.as_ref()?.phase {
+                Phase::Bindings(form) => form.test_row_focus(0, false),
+                _ => None,
+            }
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| {
+            matches!(&s.picker.as_ref().unwrap().phase, Phase::Bindings(form) if form.list_open())
+        }));
+        cx.simulate_keystrokes("f enter");
+        draw(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        draw(cx);
         keys(cx, "tab");
         assert_eq!(source(cx), json!({"kind":"variable","id":"file"}));
         assert_eq!(undo_depth(&studio, cx), 2);
