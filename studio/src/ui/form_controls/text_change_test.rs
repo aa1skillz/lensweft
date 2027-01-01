@@ -76,6 +76,24 @@ fn mounted_text_change(app: &mut TestAppContext) {
             }
             c.notify();
         });
+        settle(cx);
+        cx.simulate_input("Đ");
+        settle(cx);
+        let source = |s: &Studio, c: &App| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!()
+            };
+            form.rows[0]
+                .shown_input()
+                .unwrap()
+                .read(c)
+                .value()
+                .to_owned()
+        };
+        assert_ne!(studio.read_with(cx, source), text);
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        assert_eq!(studio.read_with(cx, source), text);
         for dark in [false, true] {
             studio.update(cx, |s, c| {
                 s.apply_theme(dark, c);
@@ -206,34 +224,49 @@ fn mounted_wave(app: &mut TestAppContext) {
             c.notify();
         });
         settle(cx);
-        studio.update_in(cx,|s,w,c|{
-            match &mut s.picker.as_mut().unwrap().phase{
-                Phase::Bindings(form)=>{
-                    assert_eq!(form.entry.id,id);
-                    for row in &mut form.rows{
-                        if row.field.role!=FieldRole::Input {continue}
-                        let value=match row.field.key {
-                            "text"|"title"|"value"|"left"=>a,
-                            "right"|"delimiter"|"mode"=>b,
-                            "operator"=>"starts_with","min"=>"0","max"=>"100",
-                            "from"=>"open","to"=>"closed",
-                            "message" if id=="system.notify"=>b,
-                            "message"=>a,"timeout"=>"60000",
-                            "schema"=>r#"{"schema_version":1,"fields":[{"key":"note","label":"Delivery note","type":"Text","required":true},{"key":"gift","label":"Gift wrap?","type":"Boolean","required":false}]}"#,
-                            _=>continue
+        studio.update_in(cx, |s, w, c| {
+            match &mut s.picker.as_mut().unwrap().phase {
+                Phase::Bindings(form) => {
+                    assert_eq!(form.entry.id, id);
+                    if let Some(q) = &form.questions {
+                        q.inputs()
+                            .next()
+                            .unwrap()
+                            .update(c, |i, c| i.restore_value("Delivery note", w, c));
+                    }
+                    for row in &mut form.rows {
+                        if row.field.role != FieldRole::Input {
+                            continue;
+                        }
+                        let value = match row.field.key {
+                            "text" | "title" | "value" | "left" => a,
+                            "right" | "delimiter" | "mode" => b,
+                            "operator" => "starts_with",
+                            "min" => "0",
+                            "max" => "100",
+                            "from" => "open",
+                            "to" => "closed",
+                            "message" if id == "system.notify" => b,
+                            "message" => a,
+                            "timeout" => "60000",
+                            _ => continue,
                         };
-                        if value=="@" {
-                            let index=row.choices.iter().position(|(id,_)|id.as_str()=="n").unwrap();
+                        if value == "@" {
+                            let index = row
+                                .choices
+                                .iter()
+                                .position(|(id, _)| id.as_str() == "n")
+                                .unwrap();
                             row.pick(one_field::Picked::Data(index));
-                        } else if let Some(input)=row.shown_input(){
-                            input.update(c,|i,c|i.restore_value(value,w,c));
-                        } else if let Some(i)=row.options.iter().position(|&s|s==value){
-                            row.pick(one_field::Picked::Fixed(i+1));
+                        } else if let Some(input) = row.shown_input() {
+                            input.update(c, |i, c| i.restore_value(value, w, c));
+                        } else if let Some(i) = row.options.iter().position(|&s| s == value) {
+                            row.pick(one_field::Picked::Fixed(i + 1));
                         }
                     }
                 }
-                Phase::Configure(_,form)=>form.input.update(c,|i,c|i.restore_value(a,w,c)),
-                _=>{}
+                Phase::Configure(_, form) => form.input.update(c, |i, c| i.restore_value(a, w, c)),
+                _ => {}
             }
             c.notify();
         });

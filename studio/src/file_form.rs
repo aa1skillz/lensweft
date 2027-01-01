@@ -8085,6 +8085,9 @@ impl Studio {
             }
             picker.error = None;
             window.focus(&focus, cx);
+            if matches!(form.entry.id, "text.replace" | "text.split") {
+                stages::prepare(form, cx);
+            }
             form.reveal_focus(window, cx);
             cx.notify();
             return;

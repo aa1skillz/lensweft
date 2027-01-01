@@ -31,9 +31,8 @@ pub(in crate::studio::file_form) fn prepare(form: &BindingForm, cx: &mut Context
         form.rows
             .iter()
             .find(|r| r.field.key == key && r.field.role == FieldRole::Input)?
-            .input
-            .as_ref()
-            .map(|input| StageInk::Pattern(input.entity().downgrade()))
+            .literal()
+            .map(|input| StageInk::Pattern(input.downgrade()))
     };
     for row in form.rows.iter().filter(|r| fields.mounts(r.field)) {
         let Some(input) = &row.input else { continue };

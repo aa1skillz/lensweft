@@ -18,6 +18,7 @@ use crate::style::{Theme, metrics};
 actions!(
     text_input,
     [
+        UndoStageEdit,
         NewLine,
         AcceptTextPart,
         PreviousLine,
@@ -121,6 +122,7 @@ pub struct TextInput {
     inline_slot: bool,
     result_name: Option<crate::style::Family>,
     stage: Option<StageInk>,
+    history: Vec<(SharedString, Range<usize>, bool)>,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -142,6 +144,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("ctrl-z", UndoStageEdit, Some("StageInput")),
         KeyBinding::new("ctrl-a", SelectAll, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-c", Copy, context),
@@ -182,6 +185,7 @@ impl TextInput {
             inline_slot: false,
             result_name: None,
             stage: None,
+            history: Vec::new(),
             field: None,
             lead: 12.,
             align_start_at_rest: false,
@@ -497,6 +501,7 @@ impl TextInput {
         if self.is_composing() || self.value() == value {
             return;
         }
+        self.history.clear();
         self.content = value.to_owned().into();
         self.retire_diagnostic_caret();
         self.selected_range = value.len()..value.len();
@@ -701,6 +706,38 @@ impl TextInput {
 
     pub(crate) fn dismiss_query(&mut self) {
         self.typed_brace = None;
+    }
+
+    fn remember_stage_edit(&mut self) {
+        if self.stage.is_none() || self.is_composing() {
+            return;
+        }
+        if self.content.len() > lensweft_runtime::portable_text::MAX_TEXT_BYTES {
+            self.history.clear();
+            return;
+        }
+        if self.history.len() == 32 {
+            self.history.remove(0);
+        }
+        self.history.push((
+            self.content.clone(),
+            self.selected_range.clone(),
+            self.selection_reversed,
+        ));
+    }
+    fn undo_stage_edit(&mut self, _: &UndoStageEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        if let Some((text, selection, reversed)) = self.history.pop() {
+            self.content = text;
+            self.selected_range = selection;
+            self.selection_reversed = reversed;
+            self.typed_brace = None;
+            self.retire_diagnostic_caret();
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.notify();
+        }
     }
 
     pub(crate) fn stage_ink(&mut self, ink: StageInk) {
@@ -953,6 +990,7 @@ impl EntityInputHandler for TextInput {
                 .then_some(query.start..range.start + new_text.len())
             })
         };
+        self.remember_stage_edit();
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()
             + &self.content[range.end..])
@@ -981,6 +1019,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
+        self.remember_stage_edit();
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()
             + &self.content[range.end..])
@@ -1369,7 +1408,13 @@ impl Render for TextInput {
             .w_full()
             .px_2()
             .overflow_hidden()
-            .key_context(if self.logical_line_navigation {
+            .key_context(if self.stage.is_some() && self.logical_line_navigation {
+                "PickerInput StageInput MultilineInput LogicalLineTextInput"
+            } else if self.stage.is_some() && self.multiline {
+                "PickerInput StageInput MultilineInput"
+            } else if self.stage.is_some() {
+                "PickerInput StageInput"
+            } else if self.logical_line_navigation {
                 "PickerInput MultilineInput LogicalLineTextInput"
             } else if self.multiline {
                 "PickerInput MultilineInput"
@@ -1378,6 +1423,7 @@ impl Render for TextInput {
             })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::undo_stage_edit))
             .on_action(cx.listener(Self::new_line))
             .on_action(
                 cx.listener(|this, _: &PreviousLine, window, cx| this.move_line(false, window, cx)),
