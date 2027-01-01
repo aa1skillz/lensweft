@@ -843,18 +843,14 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let target = draft.target_after_selection();
-        self.configure_library_entry(entry, revision, target, window, cx);
+        self.configure_library_entry(entry, revision, None, window, cx);
     }
 
     pub(super) fn configure_library_entry(
         &mut self,
         entry: &'static Entry,
         revision: u64,
-        target: Target,
+        named: Option<Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -870,6 +866,8 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
+        let explicitly_named = named.is_some();
+        let target = named.unwrap_or_else(|| draft.target_after_selection());
         if &target.slot.workflow != draft.document().id() {
             return;
         }
@@ -880,13 +878,10 @@ impl Studio {
         if self.form_is_open() {
             // A press in the list names no place: the new step goes where the
             // one that is filled in would go. A drop names its place.
-            let named = target.slot != draft.target_after_selection().slot;
             let picker = self.picker.as_ref().filter(|picker| picker.adds());
-            let place = match picker {
-                Some(picker) if !named => Some(picker.target.clone()),
-                _ if !named => None,
-                _ => Some(target),
-            };
+            let place = explicitly_named
+                .then_some(target)
+                .or_else(|| picker.map(|picker| picker.target.clone()));
             let place = place.map(Box::new);
             self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
             return;
@@ -987,7 +982,7 @@ impl Studio {
                     this.configure_library_entry(
                         drag.entry,
                         drag.revision,
-                        target.clone(),
+                        Some(target.clone()),
                         window,
                         cx,
                     );
