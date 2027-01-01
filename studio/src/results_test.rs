@@ -1904,3 +1904,40 @@ fn scalar_source_follows_the_completed_writer(app: &mut TestAppContext) {
         assert_eq!(result.output_title(0, Locale::En), "6,640");
     });
 }
+
+#[gpui::test]
+fn usual_answers_keep_their_full_width_at_1280(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1280., 720.));
+    let date = Value::Date(lensweft_editor::Date::new(2027, 2, 14).unwrap());
+    for (value, title) in [(table(6, 4), "6 outstanding orders"), (date, "14 Feb 2027")] {
+        give(&studio, cx, vec![("first", value)]);
+        studio.update(cx, |s, c| {
+            let results = s.results.as_mut().unwrap();
+            results
+                .names
+                .insert(id("first"), "outstanding orders".into());
+            assert_eq!(results.output_title(0, Locale::En), title);
+            c.notify();
+        });
+        let mut full = None;
+        for width in [1800., 1366., 1280.] {
+            cx.simulate_resize(size(px(width), px(720.)));
+            settle(cx);
+            let answer = cx.debug_bounds("run-answer").unwrap();
+            let menu = cx.debug_bounds("results-view-menu").unwrap();
+            assert!(answer.right() <= menu.left());
+            // Only the table title changes from 20 to 17 px on the smallest screen.
+            let scale = if width < 1366. && title.starts_with('6') {
+                17. / 20.
+            } else {
+                1.
+            };
+            let shown = f32::from(answer.size.width);
+            let natural = *full.get_or_insert(shown);
+            assert!(
+                shown + 3. >= natural * scale,
+                "{title} at {width}: {shown} of {natural}"
+            );
+        }
+    }
+}

@@ -18,6 +18,8 @@ const COMPACT_ITEM: f32 = 28.;
 pub(in crate::studio) const INSET: f32 = 24.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 0.;
+/// Leave room for the answer before labelling Copy and Save.
+pub(super) const NAMED_ACTIONS: f32 = 600.;
 const WIDE_STEPS: f32 = 900.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
@@ -422,6 +424,7 @@ impl Studio {
         &self,
         results: &Results,
         open: bool,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -553,9 +556,10 @@ impl Studio {
                 })
                 .debug_selector(|| "run-answer".into())
                 .flex_initial()
-                .when(self.last_width >= 1260 && scalar.is_some(), |title| {
-                    title.flex_none()
-                })
+                .when(
+                    primary && width >= 540. && text.chars().count() <= 20,
+                    |title| title.flex_none(),
+                )
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -615,19 +619,34 @@ impl Studio {
                     _ => Family::Neutral,
                 };
                 let tone = theme.tone(family);
+                let compact = width < 640.
+                    || (width < 710. && (scalar.is_some() || title.chars().count() > 14));
+                let icon =
+                    selected.map_or(Icon::Table, |i| value_icon(&results.report.outputs[i].1));
                 let button = div()
                     .id("result-source")
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .cursor_pointer()
-                    .child(crate::ui::form_controls::field::result_tag(
-                        Theme {
-                            selection: tone.fill,
-                            accent: tone.ink,
-                            ..theme
-                        },
-                        title.into(),
-                    ))
+                    .when(compact, |button| {
+                        button
+                            .flex_none()
+                            .p_1()
+                            .rounded_md()
+                            .bg(rgb(tone.fill))
+                            .tooltip(rail::status_tip(theme, &title))
+                            .child(icon.glyph(tone.ink))
+                    })
+                    .when(!compact, |button| {
+                        button.child(crate::ui::form_controls::field::result_tag(
+                            Theme {
+                                selection: tone.fill,
+                                accent: tone.ink,
+                                ..theme
+                            },
+                            title.into(),
+                        ))
+                    })
                     .debug_selector(|| "result-source".into())
                     .max_w(px(180.))
                     .track_focus(&handle);
@@ -714,12 +733,16 @@ impl Studio {
                         .then(|| {
                             let identity = results.identity;
                             let item = results.item;
-                            let button = Parts::new(theme, Density::Compact).button(
-                                "copy-result",
-                                Button::Quiet,
-                                locale.label(Msg::Source("Copy", "Sao chép")),
-                                None,
-                            );
+                            let copy = locale.label(Msg::Source("Copy", "Sao chép"));
+                            let parts = Parts::new(theme, Density::Compact);
+                            let button = if width >= NAMED_ACTIONS {
+                                parts.button("copy-result", Button::Quiet, copy, None)
+                            } else {
+                                parts
+                                    .action("copy-result", Button::Icon, copy)
+                                    .tooltip(rail::status_tip(theme, copy))
+                                    .child(Icon::ClipboardWrite.glyph(theme.muted))
+                            };
                             in_memory_run::pressed(button.px_1(), cx, move |s, _, c| {
                                 if s.results.as_ref().is_some_and(|r| {
                                     r.identity == identity
@@ -790,8 +813,8 @@ impl Studio {
                 let identity = results.identity;
 
                 let label = match locale {
-                    Locale::En => format!("Check {} input rows", counts[0]),
-                    Locale::Vi => format!("Xem {} hàng đầu vào", counts[0]),
+                    Locale::En => format!("{} left out", locale.quantity(counts[2])),
+                    Locale::Vi => format!("Đã bỏ {} hàng", locale.quantity(counts[2])),
                 };
                 in_memory_run::pressed(
                     Parts::new(theme, Density::Compact)

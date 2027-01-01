@@ -121,7 +121,7 @@ impl Studio {
                 },
             );
             let on = output && !matches!(results.item, Some(Item::Rows(_)));
-            entries.push(entry.icon(Icon::File).on(on));
+            entries.push(entry.icon(Icon::ViewMenu).on(on));
         }
         let steps = Entry::new(
             "results-tab-steps",
@@ -282,19 +282,27 @@ impl Studio {
         &self,
         results: &Results,
         menu: SheetMenu,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let locale = self.locale;
+        let copy = menu == SheetMenu::Export
+            && results.export_source().is_none()
+            && self.result_export.active.is_none();
         let (id, icon, words) = match menu {
             SheetMenu::View => (
                 "results-view-menu",
-                Icon::ViewMenu,
+                Icon::More,
                 Msg::Source("What to show", "Phần hiển thị"),
             ),
             SheetMenu::Export => (
                 "results-export-menu",
-                Icon::Save,
+                if copy {
+                    Icon::ClipboardWrite
+                } else {
+                    Icon::Save
+                },
                 Msg::Source("Save or copy", "Lưu hoặc sao chép"),
             ),
         };
@@ -312,16 +320,12 @@ impl Studio {
             )),
             false => parts,
         };
-        let label = match menu {
-            SheetMenu::View => locale.label(Msg::Source("Run views", "Xem lượt chạy")),
-            SheetMenu::Export
-                if results.export_source().is_none() && self.result_export.active.is_none() =>
-            {
-                locale.label(Msg::Source("Copy", "Sao chép"))
-            }
-            SheetMenu::Export => locale.label(Msg::Source("Save", "Lưu")),
+        let label = if copy {
+            locale.label(Msg::Source("Copy", "Sao chép"))
+        } else {
+            locale.label(Msg::Source("Save", "Lưu"))
         };
-        let named = self.last_width >= 1260;
+        let named = menu == SheetMenu::Export && width >= super::view::NAMED_ACTIONS;
         let button = parts
             .action(id, if named { Button::Quiet } else { Button::Icon }, words)
             .debug_selector(move || id.into())
