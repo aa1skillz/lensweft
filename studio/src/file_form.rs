@@ -813,6 +813,10 @@ pub(super) fn describes_action(draft: &Draft) -> bool {
     support_details(draft, Locale::En).is_some()
 }
 
+fn has_details(draft: &Draft) -> bool {
+    describes_action(draft) || super::binding_lens::fields_with_uses(draft).next().is_some()
+}
+
 /// Which step shows what its action does. Never grants any execution or authoring.
 pub(super) type StepDetails = Option<(Rc<DraftPin>, Id)>;
 
@@ -861,7 +865,7 @@ impl Studio {
         }
         if let Some(draft) = self.document.editable()
             && let Some(node) = draft.selected.clone()
-            && describes_action(draft)
+            && has_details(draft)
         {
             let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
             self.step_details = Some((pin, node));
@@ -918,7 +922,7 @@ impl Studio {
                             })),
                     ),
             );
-        for (axis, text) in support_details(draft, self.locale)? {
+        for (axis, text) in support_details(draft, self.locale).into_iter().flatten() {
             details = details.child(
                 div()
                     .id(axis)
@@ -928,6 +932,28 @@ impl Studio {
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(text),
+            );
+        }
+        for field in super::binding_lens::fields_with_uses(draft) {
+            let used = super::palette::Command::WhereUsed(field);
+            let Some(words) = self.step_menu_words(used) else {
+                continue;
+            };
+            details = details.child(
+                button(theme, ("step-where-used", field))
+                    .debug_selector(move || format!("binding-lens-{field}"))
+                    .key_context("ActivateChoice")
+                    .px_0()
+                    .justify_start()
+                    .border_color(gpui::transparent_black())
+                    .bg(gpui::transparent_black())
+                    .text_color(rgb(theme.accent))
+                    .aria_label(words.clone())
+                    .child(div().min_w_0().truncate().child(words))
+                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                        this.step_command(used, w, c);
+                    }))
+                    .on_click(cx.listener(move |this, _, w, c| this.step_command(used, w, c))),
             );
         }
         Some(details)

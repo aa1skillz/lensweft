@@ -1,6 +1,7 @@
-//! What the selected step offers beyond its own fields, behind one button at its
-//! name in Properties: all fields at once, where its variables are used, and
-//! what the action does.
+//! What there is to know about the selected step beyond its own fields, behind
+//! one button at its name in Properties: what the action does, and where its
+//! data is used. It opens under the name and moves the form down. Nothing lies
+//! over the form.
 use super::*;
 use crate::catalog::Msg;
 use palette::Command as Cmd;
@@ -71,14 +72,17 @@ impl Studio {
         if Self::step_menu_entries(draft).is_empty() {
             return None;
         }
-        let label = self
-            .locale
-            .label(Msg::Source("More for this step", "Thêm cho bước này"));
+        let menu = Self::has_the_old_sheet();
+        let label = self.locale.label(match menu {
+            true => Msg::Source("More for this step", "Thêm cho bước này"),
+            false => file_form::ABOUT_ACTION,
+        });
         let bounds = Rc::clone(&self.properties_menu_bounds);
-        let open = |this: &mut Self, w: &mut Window, c: &mut Context<Self>| {
-            this.open_menu(Menu::Step, w, c);
+        let open = move |this: &mut Self, w: &mut Window, c: &mut Context<Self>| match menu {
+            true => this.open_menu(Menu::Step, w, c),
+            false => this.toggle_step_details(w, c),
         };
-        let shown = self.menu == Some(Menu::Step);
+        let shown = self.menu == Some(Menu::Step) || !menu && self.step_details_open();
         let button = button(theme, "properties-menu")
             .debug_selector(|| "properties-menu".into())
             .track_focus(&self.properties_menu)
@@ -103,7 +107,10 @@ impl Studio {
                 .absolute()
                 .inset_0(),
             )
-            .child(Icon::More.glyph(theme.ink))
+            .child(match menu {
+                true => Icon::More.glyph(theme.ink),
+                false => Icon::Info.glyph(theme.muted),
+            })
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
             .on_action(cx.listener(|this, _: &Dismiss, w, c| {
                 if this.properties_menu.is_focused(w) && this.close_step_details(c) {
@@ -166,6 +173,10 @@ pub(super) mod test_presses {
         cx: &mut VisualTestContext,
         entry: &'static str,
     ) -> Bounds<Pixels> {
+        if entry == Cmd::AboutStep.id() && !Studio::has_the_old_sheet() {
+            // The button itself.
+            return cx.debug_bounds("properties-menu").unwrap();
+        }
         let button = center(cx, "properties-menu");
         cx.simulate_click(button, Modifiers::default());
         draw(cx);

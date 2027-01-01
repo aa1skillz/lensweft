@@ -113,13 +113,6 @@ fn run_about(menu: Menu, cmd: Cmd) -> Option<(Icon, Msg)> {
     })
 }
 
-fn is_fold(cmd: Cmd) -> bool {
-    matches!(
-        cmd,
-        Cmd::Fold | Cmd::Unfold | Cmd::FoldOthers | Cmd::UnfoldAll
-    )
-}
-
 /// The workflow menu names what opens, not the command behind it.
 fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
     (menu == Menu::File).then_some(())?;
@@ -264,7 +257,14 @@ impl Studio {
         };
         let controls = self.canvas_controls.borrow();
         let (node, anchor) = if let Some((id, position)) = pointer {
-            (id.clone(), Bounds::new(position, Default::default()))
+            // A card has room beside it. A row goes from side to side.
+            let card = controls.get(&format!("node-{}", id.as_str()));
+            let card = card.filter(|_| draft.view == View::Flowchart);
+            let pointer = || Bounds::new(position, Default::default());
+            (
+                id.clone(),
+                card.map_or_else(pointer, |card| card.bounds.get()),
+            )
         } else {
             let id = match controls
                 .iter()
@@ -466,10 +466,7 @@ impl Studio {
         self.menu = Some(menu);
         self.menu_scroll = gpui::ScrollHandle::new();
         let selected = match menu {
-            Menu::Node => usize::from(
-                self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
-            ),
-            Menu::File | Menu::Zoom | Menu::Step | Menu::Place | Menu::Run => 0,
+            Menu::Node | Menu::File | Menu::Zoom | Menu::Step | Menu::Place | Menu::Run => 0,
             Menu::Layout => match self.flow_shape() {
                 Some(Cmd::Horizontal) => 1,
                 Some(Cmd::OneLine) => 2,
@@ -690,6 +687,7 @@ impl Studio {
         let height = metrics::BUTTON.max(shell.line + 4.);
         let at_shapes = menu == Menu::Layout;
         let zoom = menu == Menu::Zoom;
+        let one_line = matches!(menu, Menu::Node | Menu::Place | Menu::Step | Menu::File);
         let content = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -711,6 +709,12 @@ impl Studio {
                 _ => shell.menu_width,
             })
             .min(shell.menu_max_size.width))
+            .when(one_line, |menu| {
+                // As wide as its longest line, so that none wraps.
+                menu.w_auto()
+                    .min_w(px(shell.menu_width).min(shell.menu_max_size.width))
+                    .max_w(shell.menu_max_size.width)
+            })
             .max_h(if menu == Menu::File {
                 // It opens below its button and scrolls rather than cover the bar.
                 shell.menu_max_size.height - px(shell.layout.chrome.tabs as f32)
@@ -777,8 +781,7 @@ impl Studio {
                         matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings)
                     }
                     Menu::Node => {
-                        matches!(cmd, Cmd::RunUpTo | Cmd::CopySteps | Cmd::Earlier | Cmd::Delete)
-                            || i > 0 && is_fold(cmd) && !is_fold(entries[i - 1])
+                        i > 0 && matches!(cmd, Cmd::CopySteps | Cmd::Delete)
                     }
                     Menu::Place => cmd == Cmd::SelectAll,
                     Menu::Layout => matches!(
@@ -942,7 +945,10 @@ impl Studio {
                     })
                     .when(!shape && !zoom, |d| {
                         let ink = if reason.is_none() { theme.ink } else { theme.muted };
-                        let words = div().flex_1().min_w_0();
+                        let words = match one_line {
+                            true => div().flex_auto().whitespace_nowrap(),
+                            false => div().flex_1().min_w_0(),
+                        };
                         d.child(
                             div()
                                 .flex_none()
@@ -951,6 +957,7 @@ impl Studio {
                                 .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
                         )
                         .child(match about {
+                            None if one_line => words.child(label),
                             None => words.line_clamp(2).child(label),
                             // Why it cannot be chosen says more than what it does.
                             Some((_, about)) => words.child(div().truncate().child(label)).child(
@@ -1015,7 +1022,24 @@ impl Studio {
             Menu::Place => self.place_menu.as_ref().map(|menu| menu.at),
             _ => None,
         };
-        let surface = if let Some(anchor) = below {
+        let card = { below.as_ref() }
+            .filter(|_| menu == Menu::Node && self.flow_shape().is_some())
+            .copied();
+        let surface = if let Some(card) = card {
+            let canvas = shell.layout.canvas;
+            let room = Bounds::new(
+                point(px(canvas.x as f32), px(canvas.y as f32)),
+                size(px(canvas.w as f32), px(canvas.h as f32)),
+            );
+            let lines = n as f32 * height.max(shell.line + 8.);
+            let tall = px(lines + 2. * 9. + 10.).min(shell.menu_max_size.height);
+            let wide = px(shell.menu_width);
+            div()
+                .absolute()
+                .inset_0()
+                .child(placement::beside(card, room, size(wide, tall)).child(content))
+                .into_any_element()
+        } else if let Some(anchor) = below {
             div()
                 .absolute()
                 .inset_0()

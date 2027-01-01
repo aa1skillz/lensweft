@@ -167,35 +167,37 @@ impl Studio {
         }
     }
 
+    /// What most people want from a step, and only what does something for the
+    /// steps that are chosen. Everything else is on a key, on a button beside
+    /// what it changes, and in the command window.
     pub(super) fn node_menu_entries(&self) -> Vec<Cmd> {
-        let folds = self.document.editable().map(Draft::fold_commands);
-        let own = [
-            Cmd::EditStep,
-            Cmd::RenameStep,
-            Cmd::ShowData,
-            Cmd::RunUpTo,
-            Cmd::CopySteps,
-            Cmd::CutSteps,
-            Cmd::PasteSteps,
-            Cmd::Duplicate,
-            Cmd::Earlier,
-            Cmd::Later,
-            Cmd::Delete,
-            Cmd::Undo,
-        ];
-        let blocks = [Cmd::MakeBlock, Cmd::TakeApart];
-        let blocks = blocks
-            .into_iter()
-            .filter(|cmd| self.block_reason(*cmd).is_none());
-        let subflow = self.subflow_reason().is_none().then_some(Cmd::MakeSubflow);
-        let stop = [Cmd::StopBefore, Cmd::NoStopBefore];
-        let stop = stop
-            .into_iter()
-            .filter(|cmd| self.can_mark(*cmd == Cmd::StopBefore));
-        let blocks = blocks.chain(subflow).chain(stop);
+        let several = self.has_step_group();
         let block = { self.document.editable() }.is_some_and(|d| d.chosen_block().is_some());
-        let folds = folds.into_iter().flatten();
-        let folds = folds.filter(|_| block || !self.has_step_group());
-        own.into_iter().chain(blocks).chain(folds).collect()
+        let useful = |cmd: &Cmd| match cmd {
+            Cmd::EditStep => self.can_edit_step(),
+            Cmd::RenameStep => self.can_rename(),
+            Cmd::MakeBlock => several && self.block_reason(*cmd).is_none(),
+            Cmd::TakeApart => block && self.block_reason(*cmd).is_none(),
+            Cmd::RunUpTo => !several,
+            Cmd::MakeSubflow => self.subflow_reason().is_none(),
+            Cmd::StopBefore | Cmd::NoStopBefore => self.can_mark(*cmd == Cmd::StopBefore),
+            _ => true,
+        };
+        STEP_MENU.into_iter().filter(useful).collect()
     }
 }
+
+/// In this order, in three parts: this step, more of it, and away with it.
+const STEP_MENU: [Cmd; 11] = [
+    Cmd::EditStep,
+    Cmd::RenameStep,
+    Cmd::MakeBlock,
+    Cmd::TakeApart,
+    Cmd::RunUpTo,
+    Cmd::StopBefore,
+    Cmd::NoStopBefore,
+    Cmd::CopySteps,
+    Cmd::Duplicate,
+    Cmd::MakeSubflow,
+    Cmd::Delete,
+];

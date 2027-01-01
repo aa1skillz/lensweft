@@ -257,7 +257,14 @@ impl Studio {
             FORM
         };
         let top = bar + px(metrics::SPACE_12);
-        spot(viewport, top, place, rows || across, width)
+        // The form of the chosen step stays in sight while there is room.
+        let clear = self.clear_view();
+        let enough = clear.size.width >= px(WIDTH + 2. * metrics::SPACE_12);
+        let free = match place.is_some() && enough {
+            true => size(clear.right().min(viewport.width), viewport.height),
+            false => viewport,
+        };
+        spot(free, top, place, rows || across, width)
     }
 
     /// The canvas may have moved the place in the very frame that drew the popup

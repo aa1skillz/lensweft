@@ -26,6 +26,21 @@ pub(super) fn node_menu(anchor: Bounds<Pixels>) -> gpui::Anchored {
     }
 }
 
+/// Beside a card, on the right where there is room, and never over the bar at
+/// the top, which shows what the workflow is and how it is seen.
+pub(super) fn beside(card: Bounds<Pixels>, room: Bounds<Pixels>, menu: Size<Pixels>) -> gpui::Anchored {
+    let gap = px(MARGIN);
+    let lowest = (room.bottom() - gap - menu.height).max(room.top() + gap);
+    let top = card.top().clamp(room.top() + gap, lowest);
+    let fits = |left: Pixels| left >= room.left() + gap && left + menu.width <= room.right() - gap;
+    let (right, left) = (card.right() + gap, card.left() - gap);
+    if !fits(right) && fits(left - menu.width) {
+        window_menu(Anchor::TopRight).position(point(left, top))
+    } else {
+        window_menu(Anchor::TopLeft).position(point(right, top))
+    }
+}
+
 #[cfg(test)]
 #[path = "menu_test.rs"]
 mod menu_test;
