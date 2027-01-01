@@ -622,7 +622,7 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().flex_1().min_w_0().child(card.subject))
+                        .child(div().w(px(86.)).flex_none().child(card.subject))
                         .child(div().flex_1().min_w_0().child(list(
                             operator,
                             operator_focus,

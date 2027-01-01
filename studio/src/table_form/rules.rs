@@ -489,6 +489,7 @@ impl RuleRow {
         for value in &self.values {
             value.input.update(cx, |input, _| {
                 input.stage_ink(crate::input::StageInk::Plain);
+                input.leave_room(0.);
             });
         }
     }

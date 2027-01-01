@@ -43,7 +43,7 @@ pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
                         .truncate()
                         .text_size(px(19.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(shorten(name, 24)),
+                        .child(shorten(name, 15)),
                 )
                 .child(
                     div()

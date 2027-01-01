@@ -707,7 +707,7 @@ impl Studio {
             return div()
                 .id("table-form-source")
                 .role(Role::Group)
-                .aria_label(label.clone())
+                .aria_label(label)
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -882,9 +882,10 @@ impl Studio {
             };
             window.focus(&next, cx);
         });
-        let compact_result = matches!(
+        let beside_input = matches!(
             (&form.kind, place),
             (Kind::Read(_) | Kind::Filter(_), Open::Result(_))
+                | (Kind::Filter(_), Open::Rule(_, Part::Value(_)))
         );
         let has_choices = !choices.items.is_empty();
         let button = has_choices.then(|| {
@@ -922,7 +923,7 @@ impl Studio {
                 .aria_label(label)
                 .debug_selector(move || selector)
                 .relative();
-            return if compact_result {
+            return if beside_input {
                 frame
                     .flex()
                     .items_center()

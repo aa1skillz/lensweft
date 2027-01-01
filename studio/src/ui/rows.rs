@@ -363,6 +363,11 @@ impl TableDelegate for Grid {
             .w_full()
             .min_w_0()
             .when(number, Styled::text_right)
+            .when(column == 0, |header| {
+                header
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(cx.theme().muted_foreground)
+            })
             .child(div().truncate().child(name))
             .children(origin.map(|origin| {
                 div()

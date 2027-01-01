@@ -1112,11 +1112,7 @@ A-10,90
     cx.executor().advance_clock(Duration::from_secs(7));
     settle(cx);
     assert_eq!(count(&studio, cx), [Some(10), Some(6), Some(4), None]);
-    let graph = cx.debug_bounds("filter-distribution").unwrap();
-    cx.simulate_click(
-        point(graph.left() - px(5.), graph.center().y),
-        Modifiers::default(),
-    );
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
     crate::ui::form_controls::field::gallery::w2_frame(cx, "filter-rows", |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         crate::ui::form_controls::field::gallery::draw(cx);
