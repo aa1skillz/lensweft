@@ -20,7 +20,7 @@ use gpui_component::{
     switch::Switch,
     tag::Tag,
 };
-use jiff::civil::{self, Weekday};
+use kit_jiff::civil::{self, Weekday};
 
 #[derive(Clone)]
 pub(crate) struct Item {

@@ -176,6 +176,7 @@ impl Gallery {
                     .when_some(error, |row, error| {
                         row.child(
                             div()
+                                .id(("gallery-error", index))
                                 .role(Role::Alert)
                                 .text_color(rgb(t.danger))
                                 .child(error),
@@ -348,7 +349,7 @@ fn capture(cx: &mut VisualTestContext, name: &str) {
     let _ = name;
 }
 
-fn keys(cx: &mut VisualTestContext, strokes: &str) {
+fn keys(cx: &mut VisualTestContext, strokes: &'static str) {
     for stroke in strokes.split_whitespace() {
         cx.simulate_keystrokes(stroke);
         cx.simulate_event(KeyUpEvent {
