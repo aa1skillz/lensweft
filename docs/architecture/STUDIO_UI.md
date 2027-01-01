@@ -226,3 +226,12 @@ A design reference can suggest interactions. Only evidence on the actual mounted
 ## Reproduce and verify
 
 See the [build and test guide](../guides/BUILD_TEST.md) for the exact `studio/` commands and the Studio hosted job. The UI surfaces have their own procedures: [Studio README](../../studio/README.md), the [inspection and authoring candidates](../../studio/kit/README.md) and the [Windows Studio lab](../../test-lab/windows/STUDIO.md) for an approved interactive session.
+
+## Step forms by task (PROPOSED)
+
+The standard form uses a 340 px panel where space permits. Choose the layout by action ID and version in `ui::form_controls::stage_for`. A stage groups related bindings and keeps the existing form responsible for drafts, eligible earlier results, validation and the command that commits a change. If the current binding profile lacks a required control, keep its ordinary rows.
+
+- Add days pairs the start and result above the intervening weeks. Beyond six weeks, show the first two weeks and the last with a count of omitted weeks. A selected earlier date keeps its identity and suppresses the calculated date.
+- Wait groups the amount, display unit and common durations. A preset sets both number and unit. Changing only the unit keeps the displayed number.
+- Compare integers evaluates valid literal operands with the editor's scalar operation. A missing or unresolved operand has no preview.
+- Compact forms keep short settings alongside their names. Use the catalog's directed field mapping for short choices and preserve the engine's order. A new result name is editable in its Save as row.

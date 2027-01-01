@@ -1,7 +1,7 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
-use crate::ui::form_controls::{Stage, stage_for};
+use crate::ui::form_controls::{Control, Stage, control_for, stage_for};
 
 pub(super) fn render(
     studio: &Studio,
@@ -163,12 +163,17 @@ impl DateStage {
         let row = &form.rows[0];
         let typed = row.is_typed();
         let offered = studio.offered(form, 0, locale);
-        let mut source=(!offered.is_empty()).then(||{
-            let name=offered.iter().find(|(pick,_)|matches!(pick,one_field::Picked::Data(at) if row.selected()==row.choices.get(*at))).unwrap_or(&offered[0]).1.clone();
-            let title=locale.label(Msg::Source("Start from","Bắt đầu từ"));
-            let trigger=button(theme,&row.focus).track_focus(&row.focus).h(px(27.)).px_2().max_w(px(136.)).border_0()
-                .bg(rgb(theme.selection)).text_color(rgb(theme.accent)).aria_label(format!("{title} {name}")).child(div().truncate().child(name));
-            studio.field_list(form,0,trigger,offered,cx)
+        let mut source = (!offered.is_empty()).then(|| {
+            let chosen = offered.iter().find(|(pick, _)| {
+                matches!(pick, one_field::Picked::Data(at) if row.selected() == row.choices.get(*at))
+            });
+            let name = chosen.unwrap_or(&offered[0]).1.clone();
+            let title = locale.label(Msg::Source("Start from", "Bắt đầu từ"));
+            let trigger = button(theme, &row.focus)
+                .track_focus(&row.focus).h(px(27.)).px_2().max_w(px(136.)).border_0()
+                .bg(rgb(theme.selection)).text_color(rgb(theme.accent))
+                .aria_label(format!("{title} {name}")).child(div().truncate().child(name));
+            studio.field_list(form, 0, trigger, offered, cx)
         });
         let day = typed
             .then(|| Day::from_wire(self.day.read(cx).value()))
@@ -465,6 +470,136 @@ fn date_pair(day: Option<Day>, result: bool, locale: Locale, t: Theme) -> Div {
                 .children(caption),
         )
 }
+fn sign(key: &str) -> &'static str {
+    match key {
+        "eq" => "=",
+        "ne" => "≠",
+        "lt" => "<",
+        "le" => "≤",
+        "gt" => ">",
+        "ge" => "≥",
+        _ => "—",
+    }
+}
+
+/// Use exactly the options already admitted for this row, in wire order.
+/// The form owns the focus stop and the Kit group owns its pointer actions.
+pub(super) fn segments(
+    form: &BindingForm,
+    at: usize,
+    locale: Locale,
+    t: Theme,
+    cx: &Context<Studio>,
+) -> Option<AnyElement> {
+    use gpui_component::button::{Toggle, ToggleGroup};
+    let op = form.rows.get(at)?;
+    let control = control_for(
+        form.entry.id,
+        form.entry.version,
+        &op.field.role,
+        op.field.key,
+    )?;
+    let signs = control == Control::Comparison;
+    if !matches!(
+        control,
+        Control::Switch | Control::Segments | Control::Comparison
+    ) || !op.field.required
+        || !op.choices.is_empty()
+        || !(2..=6).contains(&op.fixed_choices())
+        || (signs && op.options != lensweft_catalog::NUMBER_COMPARE_OPERATORS)
+    {
+        return None;
+    }
+    let titles: Vec<_> = (1..=op.fixed_choices())
+        .map(|i| op.fixed_title(form.entry.id, i, locale))
+        .collect();
+    if !signs
+        && titles
+            .iter()
+            .map(|title| title.chars().count())
+            .sum::<usize>()
+            > 26
+    {
+        return None;
+    }
+    let focus = op.focus.clone();
+    let group = ToggleGroup::new(("binding-segments", at))
+        .single()
+        .segmented()
+        .small()
+        .w_full()
+        .accessibility_label(form_label(form.entry, op.field, locale))
+        .children(titles.iter().enumerate().map(|(i, title)| {
+            let selected = op.index == i + 1;
+            Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
+                .flex_1()
+                .px_1()
+                .checked(selected)
+                .map(|toggle| {
+                    if signs {
+                        toggle.tooltip(title.clone()).child(sign(op.options[i]))
+                    } else {
+                        toggle.label(title.clone())
+                    }
+                })
+                .when(selected, |el| {
+                    el.bg(rgb(t.accent)).text_color(rgb(t.accent_on))
+                })
+        }))
+        .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
+            if let Some(i) = checks.iter().position(|v| *v) {
+                s.stage_binding_choice(
+                    at,
+                    &focus,
+                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
+                    w,
+                    c,
+                );
+            }
+        }));
+    Some(
+        div()
+            .id(("binding-signs", at))
+            .track_focus(&op.focus)
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |el| el.border_color(rgb(t.focus)))
+            .key_context(ui::KIT_SURFACE)
+            .on_key_down(cx.listener({
+                let focus = op.focus.clone();
+                let current = op.index.saturating_sub(1);
+                let count = titles.len();
+                move |s, event: &gpui::KeyDownEvent, w, c| {
+                    if !focus.is_focused(w)
+                        || event.keystroke.modifiers != gpui::Modifiers::default()
+                    {
+                        return;
+                    }
+                    let index = match event.keystroke.key.as_str() {
+                        "left" | "up" => (current + count - 1) % count,
+                        "right" | "down" => (current + 1) % count,
+                        "space" => current,
+                        "home" => 0,
+                        "end" => count - 1,
+                        _ => return,
+                    };
+                    c.stop_propagation();
+                    w.prevent_default();
+                    s.stage_binding_choice(
+                        at,
+                        &focus,
+                        BindingChoiceIntent::Pick(one_field::Picked::Fixed(index + 1)),
+                        w,
+                        c,
+                    );
+                }
+            }))
+            .child(group)
+            .into_any_element(),
+    )
+}
+
 fn compare(
     studio: &Studio,
     form: &BindingForm,
@@ -472,7 +607,6 @@ fn compare(
     t: Theme,
     cx: &Context<Studio>,
 ) -> Option<AnyElement> {
-    use gpui_component::button::{Toggle, ToggleGroup};
     use lensweft_editor::scalar_ops::ScalarOperation;
     let [left, right, op, ..] = form.rows.as_slice() else {
         return None;
@@ -531,45 +665,6 @@ fn compare(
     let result = number(left)
         .zip(number(right))
         .and_then(|(l, r)| ScalarOperation::Compare.compare(l, r, op.option()?));
-    let symbol = |key: &str| match key {
-        "eq" => "=",
-        "ne" => "≠",
-        "lt" => "<",
-        "le" => "≤",
-        "gt" => ">",
-        "ge" => "≥",
-        _ => "—",
-    };
-    let focus = op.focus.clone();
-    let group = ToggleGroup::new("compare-signs")
-        .single()
-        .segmented()
-        .small()
-        .w_full()
-        .accessibility_label(form_label(form.entry, op.field, locale))
-        .children(op.options.iter().enumerate().map(|(i, key)| {
-            let selected = op.index == i + 1;
-            Toggle::new(("compare-sign", i))
-                .flex_1()
-                .px_1()
-                .checked(selected)
-                .tooltip(op.fixed_title(form.entry.id, i + 1, locale))
-                .child(symbol(key))
-                .when(selected, |el| {
-                    el.bg(rgb(t.accent)).text_color(rgb(t.accent_on))
-                })
-        }))
-        .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
-            if let Some(i) = checks.iter().position(|v| *v) {
-                s.stage_binding_choice(
-                    2,
-                    &focus,
-                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
-                    w,
-                    c,
-                );
-            }
-        }));
     Some(
         div()
             .id("compare-stage")
@@ -592,45 +687,11 @@ fn compare(
                             .text_size(px(24.))
                             .px_3()
                             .py_2()
-                            .child(symbol(op.option().unwrap_or_default())),
+                            .child(sign(op.option().unwrap_or_default())),
                     )
                     .child(operand(1, right)),
             )
-            .child(
-                div()
-                    .id("compare-operator")
-                    .track_focus(&op.focus)
-                    .key_context(ui::KIT_SURFACE)
-                    .on_key_down(cx.listener({
-                        let focus = op.focus.clone();
-                        let current = op.index.saturating_sub(1);
-                        let count = op.options.len();
-                        move |s, event: &gpui::KeyDownEvent, w, c| {
-                            if !focus.is_focused(w)
-                                || event.keystroke.modifiers != gpui::Modifiers::default()
-                            {
-                                return;
-                            }
-                            let index = match event.keystroke.key.as_str() {
-                                "left" | "up" => (current + count - 1) % count,
-                                "right" | "down" => (current + 1) % count,
-                                "home" => 0,
-                                "end" => count - 1,
-                                _ => return,
-                            };
-                            c.stop_propagation();
-                            w.prevent_default();
-                            s.stage_binding_choice(
-                                2,
-                                &focus,
-                                BindingChoiceIntent::Pick(one_field::Picked::Fixed(index + 1)),
-                                w,
-                                c,
-                            );
-                        }
-                    }))
-                    .child(group),
-            )
+            .child(segments(form, 2, locale, t, cx)?)
             .when_some(result, |el, yes| {
                 el.child(
                     div().flex().gap_2().children(

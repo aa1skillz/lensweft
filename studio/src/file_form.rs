@@ -9433,7 +9433,13 @@ impl Studio {
             } else {
                 name
             };
-            let setting = lists
+            let segments = if lists && !batch && row.input.is_none() {
+                stages::segments(form, i, locale, theme, cx)
+            } else {
+                None
+            };
+            let setting = segments.is_none()
+                && lists
                 && !batch
                 && !grouped
                 && row.fixed_choices() > 1
@@ -9526,6 +9532,10 @@ impl Studio {
             }
             if row.only_answer(form.entry.id, locale).is_some() {
                 body = body.child(div().hidden());
+                continue;
+            }
+            if let Some(segments) = segments {
+                body = body.child(line.child(segments));
                 continue;
             }
             if let Some(files) = self.file_rows(form, i, theme, cx) {
