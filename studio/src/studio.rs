@@ -2620,6 +2620,7 @@ impl Studio {
                 let controls: Vec<_> = owned.iter().collect();
                 cycle(&controls, window, cx);
                 form.reveal_focus(window, cx);
+                form.navigated(window, cx);
                 cx.notify();
                 return;
             }

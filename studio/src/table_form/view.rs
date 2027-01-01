@@ -703,6 +703,25 @@ impl Studio {
         let news = known.is_some_and(|table| self.recalled_are_old(&[table]));
         let origin = self.recalled_note(known, locale, parts.theme);
         let (news, mark) = if news { (origin, None) } else { (None, origin) };
+        if matches!(form.kind, Kind::Filter(_)) {
+            return div()
+                .id("table-form-source")
+                .role(Role::Group)
+                .aria_label(label.clone())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(parts.caption(label).flex_none())
+                        .child(div().min_w_0().child(shown))
+                        .children(mark),
+                )
+                .children(news);
+        }
         let field = div()
             .flex()
             .flex_col()
@@ -962,6 +981,23 @@ impl Studio {
         let trigger = field
             .debug_selector(move || selector)
             .track_focus(focus)
+            .when(
+                !open
+                    && matches!(
+                        (&form.kind, choices.place),
+                        (
+                            Kind::Filter(_),
+                            Open::Rule(_, Part::Column | Part::Operator)
+                        )
+                    ),
+                |field| {
+                    field
+                        .bg(rgb(parts.theme.panel))
+                        .border_color(gpui::transparent_black())
+                        .px_2()
+                        .gap_1()
+                },
+            )
             .when(compact_pair, |field| field.gap_1().px_2())
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {
@@ -1070,6 +1106,13 @@ impl Studio {
                 studio.cancel_picker(window, cx);
             }
         };
+        let cancel_button = if matches!(&form.kind, Kind::Filter(_) | Kind::Read(_)) && !pending {
+            ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                .bg(rgb(theme.panel))
+                .border_color(gpui::transparent_black())
+        } else {
+            ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+        };
         let row =
             div()
                 .flex()
@@ -1087,7 +1130,7 @@ impl Studio {
                 )
                 .children(self.discard_button(picker, theme, cx))
                 .child(
-                    ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                    cancel_button
                         .debug_selector(move || {
                             if pending {
                                 "form-keep"

@@ -545,6 +545,21 @@ impl TableForm {
         }
     }
 
+    pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {
+        let values = self
+            .filter()
+            .into_iter()
+            .flat_map(|filter| filter.rules.iter().flat_map(|rule| &rule.values));
+        if let Some(field) = self
+            .result
+            .iter()
+            .chain(values)
+            .find(|field| field.input.focus_handle(cx).is_focused(window))
+        {
+            field.input.update(cx, |input, cx| input.navigated(cx));
+        }
+    }
+
     /// Whether there is another table that the step can read.
     fn chooses_source(&self) -> bool {
         self.kind.one_table().is_some() && self.sources.len() > 1

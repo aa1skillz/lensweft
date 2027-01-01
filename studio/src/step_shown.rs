@@ -446,6 +446,9 @@ impl Studio {
         };
         window.focus(next, cx);
         picker.reveal_focus(window, cx);
+        if let Some(form) = &picker.table_form {
+            form.navigated(window, cx);
+        }
         cx.notify();
         true
     }

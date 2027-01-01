@@ -54,6 +54,7 @@ fn headline(words: String, theme: Theme) -> Div {
 #[derive(IntoElement)]
 struct Distribution {
     input: Entity<TextInput>,
+    focus: FocusHandle,
     threshold: i32,
     values: Vec<i32>,
     total: usize,
@@ -119,6 +120,7 @@ impl Distribution {
         }
         Some(Self {
             input: value.input.clone(),
+            focus: filter.threshold_focus.clone(),
             threshold,
             total: values.len(),
             values,
@@ -133,7 +135,6 @@ impl Distribution {
 
 struct Limit {
     slider: Entity<SliderState>,
-    focus: FocusHandle,
     typed: i32,
     _subscription: Subscription,
 }
@@ -168,19 +169,19 @@ impl RenderOnce for Distribution {
             );
             Limit {
                 slider,
-                focus: cx.focus_handle().tab_stop(true),
                 typed,
                 _subscription: subscription,
             }
         });
-        let (slider, focus) = state.update(cx, |state, cx| {
+        let focus = self.focus;
+        let slider = state.update(cx, |state, cx| {
             if state.typed != typed {
                 state.typed = typed;
                 state
                     .slider
                     .update(cx, |slider, cx| slider.set_value(typed as f32, window, cx));
             }
-            (state.slider.clone(), state.focus.clone())
+            state.slider.clone()
         });
         let limit = slider.read(cx).value().start() as i32;
         let matches = match self.operator {
@@ -219,17 +220,16 @@ impl RenderOnce for Distribution {
         let bars = div()
             .flex()
             .items_end()
-            .gap_1()
+            .gap(px(1.))
             .w_full()
             .h(px(48.))
             .children(bins.into_iter().map(|(all, keep)| {
                 div()
                     .flex_1()
-                    .rounded_sm()
                     .flex()
                     .items_end()
                     .overflow_hidden()
-                    .h(px(all as f32 / height * 48.))
+                    .h(px((all as f32 / height * 48.).max(2.)))
                     .bg(rgb(tone.fill))
                     .child(
                         div()
@@ -246,6 +246,7 @@ impl RenderOnce for Distribution {
         let focus_pointer = focus.clone();
         let track = SliderTrack::new(&slider)
             .w_full()
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus_pointer, cx)
             })
@@ -253,15 +254,28 @@ impl RenderOnce for Distribution {
                 SliderIndicator::new(&slider)
                     .relative()
                     .w_full()
+                    .pt(px(19.))
                     .child(bars)
                     .child(
                         div()
                             .absolute()
                             .left(relative(where_at))
-                            .top_0()
+                            .top(px(16.))
                             .bottom_0()
                             .w(px(2.))
                             .bg(rgb(tone.ink)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(where_at.min(0.77)))
+                            .top_0()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(tone.ink))
+                            .text_color(rgb(self.theme.workspace))
+                            .text_size(px(metrics::CAPTION))
+                            .child(limit.to_string()),
                     ),
             );
         div()
@@ -274,7 +288,7 @@ impl RenderOnce for Distribution {
             .flex()
             .flex_col()
             .gap_2()
-            .child(headline(caption, self.theme))
+            .child(headline(caption, self.theme).pt_2())
             .child(
                 div()
                     .id("filter-threshold")

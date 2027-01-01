@@ -1277,16 +1277,16 @@ fn mounted_w2_csv(app: &mut TestAppContext) {
     std::fs::write(
         &path,
         "Order,City,Amount,State
-1024,Hue,750,Paid
-1025,Hanoi,320,Open
-1026,Da Nang,880,Paid
-1027,Hue,410,Open
-1028,Hanoi,900,Paid
-1029,Hue,760,Paid
-1030,Hue,110,Open
-1031,Hanoi,520,Paid
-1032,Hue,680,Open
-1033,Hanoi,90,Open
+A-1024,Hue,750,Paid
+A-1025,Hanoi,320,Open
+A-1026,Da Nang,880,Paid
+A-1027,Hue,410,Open
+A-1028,Hanoi,900,Paid
+A-1029,Hue,760,Paid
+A-1030,Hue,110,Open
+A-1031,Hanoi,520,Paid
+A-1032,Hue,680,Open
+A-1033,Hanoi,90,Open
 ",
     )
     .unwrap();
@@ -1308,10 +1308,11 @@ fn mounted_w2_csv(app: &mut TestAppContext) {
     cx.executor().allow_parking();
     wait(cx);
     assert_eq!(total(&studio, cx), "10 rows, 4 columns");
-    let browse = form(&studio, cx, |form, cx| {
-        form.blocks(cx)[0].last().unwrap().clone()
-    });
-    cx.update(|window, cx| window.focus(&browse, cx));
+    let tile = cx.debug_bounds("read-file-tile").unwrap();
+    cx.simulate_click(
+        point(tile.left() - px(5.), tile.center().y),
+        Modifiers::default(),
+    );
     settle(cx);
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     crate::ui::form_controls::field::gallery::w2_frame(cx, "read-csv", |dark, cx| {

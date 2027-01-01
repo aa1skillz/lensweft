@@ -1038,6 +1038,7 @@ impl Studio {
                             }))
                     }))
             });
+        let has_file_tile = file_tile.is_some();
         let browse = parts
             .button(
                 "read-browse",
@@ -1104,7 +1105,15 @@ impl Studio {
                     .map(|rows| rows.sample(theme, cx)),
             )
             .children(problem.map(|problem| problem_line("read-problem", problem.words, theme)));
-        let file = parts.field_group("read-file", say("File", "Tệp"), file, None);
+        let file = if has_file_tile {
+            div()
+                .id("read-file")
+                .role(Role::Group)
+                .aria_label(say("File", "Tệp"))
+                .child(file)
+        } else {
+            parts.field_group("read-file", say("File", "Tệp"), file, None)
+        };
         let compact = Self::compact(window);
         let mut options = div().flex().flex_none().gap_2().when_else(
             compact,

@@ -19,9 +19,6 @@ use rules::{RuleRow, readings};
 use std::sync::Arc;
 use view::{Choices, Named, Pick, item_card, problem_line};
 
-/// The blocks of the settings above the first rule.
-const BEFORE_RULES: usize = 2;
-
 pub(super) const GIVES: [Gives; 1] = [Gives {
     label: Msg::Source("Name for the result", "Tên của kết quả"),
     name: Msg::Source("Filtered rows", "Hàng đã lọc"),
@@ -34,6 +31,7 @@ pub(super) struct Filter {
     pub(super) rules: Vec<RuleRow>,
     next_key: usize,
     pub(super) graph_source: Option<(u64, Arc<DataTable>)>,
+    pub(super) threshold_focus: FocusHandle,
     /// All, Any, Add a rule, Keep, Remove.
     pub(super) focus: [FocusHandle; 5],
 }
@@ -47,6 +45,7 @@ impl Filter {
             rules: Vec::new(),
             next_key: 0,
             graph_source: None,
+            threshold_focus: cx.focus_handle().tab_stop(true),
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
@@ -72,8 +71,9 @@ impl Filter {
     pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         let [all, any, add, keep, remove] = self.focus.clone();
         let rules = self.rules.iter().map(|rule| rule.stops(cx));
-        [Vec::new(), vec![all, any]]
+        [vec![self.threshold_focus.clone()]]
             .into_iter()
+            .chain((self.rules.len() > 1).then_some(vec![all, any]))
             .chain(rules)
             .chain([vec![add], vec![keep, remove]])
             .collect()
@@ -107,7 +107,8 @@ impl Filter {
     }
 
     fn add_rule(&mut self, locale: Locale, cx: &mut Context<Studio>) -> FocusHandle {
-        let rule = RuleRow::new(self.next_key, locale, cx);
+        let mut rule = RuleRow::new(self.next_key, locale, cx);
+        rule.quiet_values(cx);
         let first = rule.focus[0].clone();
         self.next_key += 1;
         self.rules.push(rule);
@@ -339,6 +340,7 @@ impl Studio {
         let columns = self.saved_choices(&filter.table, columns, locale);
         for (rule, chosen) in rules.into_iter().zip(columns) {
             let mut row = RuleRow::saved(filter.next_key, rule, locale, cx);
+            row.quiet_values(cx);
             row.chosen = chosen;
             filter.next_key += 1;
             filter.rules.push(row);
@@ -435,7 +437,7 @@ impl Studio {
                 let first = filter.add_rule(locale, cx);
                 let last = filter.rules.len() - 1;
                 window.focus(&first, cx);
-                form.scroll.scroll_to_item(BEFORE_RULES + last);
+                form.scroll.scroll_to_item(1 + usize::from(last > 0) + last);
             },
             cx,
         );
@@ -462,8 +464,17 @@ impl Studio {
             parts.theme,
         );
         let graph = distribution::graph(form, filter, parts, cx);
-        let source = source.children(graph);
-        let mut blocks = vec![source.into_any_element(), head.into_any_element()];
+        let mut blocks = vec![
+            div()
+                .flex()
+                .flex_col()
+                .child(source)
+                .children(graph)
+                .into_any_element(),
+        ];
+        if filter.rules.len() > 1 {
+            blocks.push(head.into_any_element());
+        }
         blocks.extend(cards);
         blocks.extend([more.into_any_element(), matched.into_any_element()]);
         blocks
@@ -557,11 +568,6 @@ impl Studio {
             )
         });
 
-        let (reading_beside, reading_below) = if matches!(&form.kind, Kind::Filter(_)) {
-            (None, reading)
-        } else {
-            (reading, None)
-        };
         let questions = rules::operators(rule.compare, rule.operator);
         let compare = rule.compare;
         let words = |operator| SharedString::from(operator_words(operator, compare, locale));
@@ -605,37 +611,65 @@ impl Studio {
         let several = rule.values.len() > 1;
         let beside = (!several).then(|| values.next()).flatten();
         let below: Vec<_> = values.collect();
+        let is_filter = matches!(&form.kind, Kind::Filter(_));
+        let fields = if is_filter {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(card.subject))
+                        .child(div().flex_1().min_w_0().child(list(
+                            operator,
+                            operator_focus,
+                            choose_operator,
+                        )))
+                        .children(beside.map(|value| div().w(px(68.)).flex_none().child(value)))
+                        .children(remove),
+                )
+                .children(reading)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(card.subject)
+                        .children(reading)
+                        .children(remove),
+                )
+                .children(compares.then(|| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .map(|field| match beside {
+                                    Some(_) => field.w(px(150.)).flex_none(),
+                                    None => field.flex_1().min_w_0(),
+                                })
+                                .child(list(operator, operator_focus, choose_operator)),
+                        )
+                        .children(beside.map(|value| div().flex_1().min_w_0().child(value)))
+                }))
+        };
         item_card(
             format!("rule-{key}"),
             name.clone(),
             problem.is_some(),
             theme,
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(card.subject)
-                .children(reading_beside)
-                .children(remove),
-        )
-        .children(compares.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .map(|field| match beside {
-                            Some(_) => field.w(px(150.)).flex_none(),
-                            None => field.flex_1().min_w_0(),
-                        })
-                        .child(list(operator, operator_focus, choose_operator)),
-                )
-                .children(beside.map(|value| div().flex_1().min_w_0().child(value)))
-        }))
-        .children(reading_below)
+        .when(is_filter, |card| card.border_0().p_0())
+        .child(fields)
         .children(below)
         .when(compares && rule.takes_more_values(), |card| {
             let words = say("Add a value", "Thêm giá trị");

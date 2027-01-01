@@ -500,6 +500,7 @@ impl RowsView {
         div()
             .flex()
             .flex_col()
+            .mt_2()
             .rounded_md()
             .overflow_hidden()
             .text_size(px(metrics::CAPTION))

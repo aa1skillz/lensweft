@@ -423,6 +423,7 @@ pub(super) struct RuleRow {
     pub(super) values: Vec<ValueField>,
     /// The column, the reading, the operator, Remove and Add a value.
     pub(super) focus: [FocusHandle; 5],
+    quiet_values: bool,
 }
 
 impl RuleRow {
@@ -434,6 +435,7 @@ impl RuleRow {
             operator: RuleOperator::Is,
             values: Vec::new(),
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            quiet_values: false,
         };
         row.fit_values(Vec::new(), locale, cx);
         row
@@ -477,6 +479,18 @@ impl RuleRow {
         self.values = (0..count)
             .map(|_| ValueField::new(values.next(), hint, name, cx))
             .collect();
+        if self.quiet_values {
+            self.quiet_values(cx);
+        }
+    }
+
+    pub(super) fn quiet_values(&mut self, cx: &mut Context<Studio>) {
+        self.quiet_values = true;
+        for value in &self.values {
+            value.input.update(cx, |input, _| {
+                input.stage_ink(crate::input::StageInk::Plain);
+            });
+        }
     }
 
     /// How a value is typed, whatever the column looks like.
@@ -550,6 +564,9 @@ impl RuleRow {
             let hint = self.hint(locale);
             let name = locale.label(Msg::Source("Value", "Giá trị"));
             self.values.push(ValueField::new(None, hint, name, cx));
+            if self.quiet_values {
+                self.quiet_values(cx);
+            }
         }
         more
     }
@@ -619,6 +636,14 @@ impl RuleRow {
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let values = self.values.iter().flat_map(|value| value.stops(cx));
         let [column, reading, operator, remove, add] = self.focus.clone();
+        if self.quiet_values {
+            return [column, operator]
+                .into_iter()
+                .chain(values)
+                .chain([remove, reading])
+                .chain(self.takes_more_values().then_some(add))
+                .collect();
+        }
         [column, reading, remove, operator]
             .into_iter()
             .chain(values)

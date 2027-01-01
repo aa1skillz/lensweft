@@ -129,6 +129,13 @@ fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
         write(&studio, cx, 1, 0, "2026-12-01");
         write(&studio, cx, 1, 1, "2026-12-31");
         click(cx, "filter-any");
+        cx.update(|window, app| {
+            let studio = studio.read(app);
+            let form = studio.table_form().unwrap();
+            window.focus(&form.filter().unwrap().focus[4], app);
+            form.reveal_focus(window, app);
+        });
+        settle(cx);
         click(cx, "filter-remove");
         assert_eq!(
             studio.read_with(cx, |s, _| snapshot(s)),
@@ -1104,6 +1111,11 @@ A-10,90
     write(&studio, cx, 0, 0, "500");
     wait(cx);
     assert_eq!(count(&studio, cx), [Some(10), Some(6), Some(4), None]);
+    let graph = cx.debug_bounds("filter-distribution").unwrap();
+    cx.simulate_click(
+        point(graph.left() - px(5.), graph.center().y),
+        Modifiers::default(),
+    );
     crate::ui::form_controls::field::gallery::w2_frame(cx, "filter-rows", |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         crate::ui::form_controls::field::gallery::draw(cx);
