@@ -155,11 +155,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
     let mut equation = line();
     let mut inline = false;
     if op == Op::Clamp {
-        layout = layout.child(
-            line()
-                .child(say("Value", "Giá trị"))
-                .child(ui.field("value")?.flex_1()),
-        );
+        let mut scale = None;
         if let [
             Some(Input::Integer(v)),
             Some(Input::Integer(lo)),
@@ -232,6 +228,24 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                     });
                     c.notify();
                 }));
+            let compact_limits = keys
+                .iter()
+                .all(|key| ui.text(key).is_some_and(|s| s.len() <= 4));
+            if compact_limits {
+                scale = Some((pos(*lo), pos(*hi)));
+                let mark = pos(*v).clamp(0.16, 0.84);
+                layout = layout.gap(px(5.)).child(
+                    div().relative().h(px(38.)).child(
+                        ui.field("value")?
+                            .absolute()
+                            .w(px(88.))
+                            .left(gpui::relative(mark))
+                            .ml(px(-44.)),
+                    ),
+                );
+            } else {
+                layout = layout.child(ui.field("value")?);
+            }
             layout = layout.child(
                 strip.child(
                     div()
@@ -263,20 +277,66 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                 ),
             );
         }
-        let mut bounds = line().items_start();
-        for (key, name) in [
-            ("min", say("Minimum", "Nhỏ nhất")),
-            ("max", say("Maximum", "Lớn nhất")),
-        ] {
-            bounds = bounds.child(
-                column()
-                    .flex_1()
-                    .gap_1()
-                    .child(div().text_color(rgb(t.muted)).child(name))
-                    .child(ui.field(key)?),
-            );
+        if let Some((left, right)) = scale {
+            let a = left.clamp(0.16, 0.48);
+            let b = right.clamp(0.52, 0.84).max(a + 0.34);
+            let mut bounds = div().relative().h(px(63.));
+            for (key, caption, x) in [
+                ("min", say("Minimum", "Nhỏ nhất"), a),
+                ("max", say("Maximum", "Lớn nhất"), b),
+            ] {
+                bounds = bounds.child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(x))
+                        .ml(px(-44.))
+                        .w(px(88.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(ui.field(key)?)
+                        .child(div().text_center().text_color(rgb(t.muted)).child(caption)),
+                );
+            }
+            layout = layout.child(bounds);
+            if let Some(Input::Integer(n)) = &values[0] {
+                return Some(
+                    layout
+                        .child(
+                            line()
+                                .mt(px(12.))
+                                .child(say("Keep", "Giữ"))
+                                .child(grouped(*n, locale))
+                                .child("→")
+                                .child(instrument::answer().child(label)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        } else {
+            if !matches!(values.as_slice(),[Some(Input::Integer(_)),Some(Input::Integer(lo)),Some(Input::Integer(hi))] if lo<=hi)
+            {
+                layout = layout.child(
+                    line()
+                        .child(say("Value", "Giá trị"))
+                        .child(ui.field("value")?.flex_1()),
+                );
+            }
+            let mut bounds = line().items_start();
+            for (key, name) in [
+                ("min", say("Minimum", "Nhỏ nhất")),
+                ("max", say("Maximum", "Lớn nhất")),
+            ] {
+                bounds = bounds.child(
+                    column()
+                        .flex_1()
+                        .gap_1()
+                        .child(div().text_color(rgb(t.muted)).child(name))
+                        .child(ui.field(key)?),
+                );
+            }
+            layout = layout.child(bounds);
         }
-        layout = layout.child(bounds);
     } else if compact {
         inline = true;
         for (i, &key) in keys.iter().enumerate() {

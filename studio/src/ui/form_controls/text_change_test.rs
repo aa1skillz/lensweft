@@ -189,6 +189,14 @@ fn mounted_wave(app: &mut TestAppContext) {
         .into_iter()
         .take(if out.is_some() { cases.len() } else { 4 })
     {
+        if std::env::var_os("LENSWEFT_W1_REVIEW").is_some()
+            && !matches!(
+                name,
+                "compose" | "if" | "ask" | "confirm" | "log" | "clamp" | "trim" | "replace" | "add"
+            )
+        {
+            continue;
+        }
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_scale_factor_change(1.);
         cx.simulate_resize(size(px(1366.), px(720.)));
