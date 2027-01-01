@@ -161,6 +161,7 @@ pub(super) struct Results {
 struct ResultsFocus {
     pages: [FocusHandle; 3],
     reading: FocusHandle,
+    source: FocusHandle,
     show: FocusHandle,
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
@@ -530,6 +531,7 @@ impl Results {
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
                 reading: stop(),
+                source: stop(),
                 show: stop(),
                 caught,
                 save: stop(),
@@ -848,26 +850,34 @@ impl Results {
             return (results_differences::height_of(0), 0);
         }
         let lines = |rows: usize| (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
-        let rows = self.items.iter().map(|(item, _)| match *item {
-            Item::Output(at) => match &self.report.outputs[at].1 {
-                Value::Table(table) => match self.comparisons.contains_key(&at) {
-                    true => results_differences::height_of(table.rows().len()),
-                    false => lines(table.rows().len()),
+        let rows = self
+            .items
+            .iter()
+            .filter(|(item, _)| self.shows_item_list() || Some(*item) == self.item)
+            .map(|(item, _)| match *item {
+                Item::Output(at) => match &self.report.outputs[at].1 {
+                    Value::Table(table) => match self.comparisons.contains_key(&at) {
+                        true => results_differences::height_of(table.rows().len()),
+                        false => lines(table.rows().len()),
+                    },
+                    Value::ListText(texts) => lines(texts.len()),
+                    Value::Boolean(_) | Value::Integer(_) | Value::Date(_) => 60.,
+                    Value::Text(text) if text.len() > 70 || text.contains('\n') => lines(6),
+                    Value::Json(_) | Value::Record(_) => lines(6),
+                    _ => lines(1),
                 },
-                Value::ListText(texts) => lines(texts.len()),
-                _ => lines(1),
-            },
-            Item::Rows(at) => {
-                let table = &self.report.tables[at];
-                let kept = self.report.first_rows.get(&table.node, &table.output);
-                lines(kept.map_or(0, |kept| kept.rows.len()))
-            }
-            // Words, which have no height of their own here.
-            Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
-            Item::Log => lines(self.report.log.entries.len()),
-            Item::Answers => lines(self.sent_inputs.len()),
-        });
+                Item::Rows(at) => {
+                    let table = &self.report.tables[at];
+                    let kept = self.report.first_rows.get(&table.node, &table.output);
+                    lines(kept.map_or(0, |kept| kept.rows.len()))
+                }
+                // Words, which have no height of their own here.
+                Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
+                Item::Log => lines(self.report.log.entries.len()),
+                Item::Answers => lines(self.sent_inputs.len()),
+            });
         let list = match self.items.len() {
+            _ if !self.shows_item_list() => 0,
             1 => 0,
             items => items,
         };

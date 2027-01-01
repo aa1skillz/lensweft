@@ -125,7 +125,7 @@ impl Studio {
         }
         let steps = Entry::new(
             "results-tab-steps",
-            say("Step log", "Nhật ký bước"),
+            say("Activity", "Hoạt động"),
             |s, w, c| {
                 s.choose_results_page(Page::Steps, w, c);
             },

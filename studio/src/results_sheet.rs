@@ -90,13 +90,12 @@ impl Studio {
     }
 }
 
-/// `content` and `items` are the most that the results can show at once, so the
-/// height stays while the user looks from one table to the next.
+/// Fit the selected result and the activity tabs within the available space.
 fn natural(content: f32, items: usize, screen: f32) -> f32 {
     let most = (screen * 0.42).clamp(260., 440.);
     let list = 40. + items as f32 * (results::ITEM + 2.);
     let list = if items == 0 { 0. } else { list };
-    (HEAD + content.max(list)).clamp(148., most).floor()
+    (HEAD + 38. + content.max(list)).clamp(130., most).floor()
 }
 
 impl Studio {

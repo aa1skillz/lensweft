@@ -470,8 +470,12 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
+        let primary = open && results.page == Page::Results && self.last_width >= 900;
         let words = |text: String| {
             div()
+                .when(primary, |title| {
+                    title.text_size(px(20.)).line_height(px(26.))
+                })
                 .debug_selector(|| "run-answer".into())
                 .flex_initial()
                 .min_w_0()
@@ -479,7 +483,21 @@ impl Studio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
+        let title = results
+            .open_table()
+            .filter(|at| primary && !results.comparisons.contains_key(at))
+            .and_then(|at| {
+                let (id, Value::Table(table)) = &results.report.outputs[at] else {
+                    return None;
+                };
+                let count = locale.quantity(table.rows().len());
+                (!run_results::shared_table(&results.report.tables, id))
+                    .then(|| format!("{count} {}", results.name(id)))
+            });
         let answers = match (parts, other) {
+            (None, _) if title.is_some() => {
+                vec![words(title.unwrap_or_default()).into_any_element()]
+            }
             (Some(parts), _) => vec![
                 div()
                     .debug_selector(|| "run-answer".into())
@@ -497,6 +515,32 @@ impl Studio {
             }
             (None, None) => vec![words(answer).into_any_element()],
         };
+        let source = results
+            .shown_step()
+            .filter(|_| primary && !stale && self.in_memory.is_none())
+            .filter(|step| self.step_is_there(step))
+            .map(|step| {
+                let title = results.summary.title(step);
+                let step = step.clone();
+                let handle = results.focus.source.clone();
+                let identity = results.identity;
+                let button = Parts::new(theme, Density::Compact)
+                    .button("result-source", Button::Quiet, title, Some(Icon::Canvas))
+                    .debug_selector(|| "result-source".into())
+                    .max_w(px(180.))
+                    .track_focus(&handle);
+                in_memory_run::pressed(button, cx, move |s, w, c| {
+                    if s.in_memory.is_none()
+                        && s.results.as_ref().is_some_and(|r| {
+                            r.identity == identity
+                                && r.pin.same_steps(s)
+                                && r.shown_step() == Some(&step)
+                        })
+                    {
+                        s.show_run_step(&step, w, c);
+                    }
+                })
+            });
         let finished = div()
             .flex()
             .flex_1()
@@ -526,6 +570,7 @@ impl Studio {
                     .gap_3()
                     .min_w_0()
                     .children(answers)
+                    .children(source)
                     .children(old.map(|old| {
                         quiet(old)
                             .id("run-results-old")
@@ -545,6 +590,55 @@ impl Studio {
     }
 
     /// What is below the line with the answer.
+    fn result_tabs(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Div {
+        use gpui_component::{Sizable, tab::TabBar};
+        let locale = self.locale;
+        let labels = [
+            lower_panel::RESULTS,
+            Msg::Source("Activity", "Hoạt động"),
+            Msg::Source("Earlier", "Trước đây"),
+        ];
+        let pages = [Page::Results, Page::Steps, Page::Earlier];
+        let count = if self.has_run_list() { 3 } else { 2 };
+        let tabs = TabBar::new("result-pages")
+            .segmented()
+            .small()
+            .children(
+                labels
+                    .into_iter()
+                    .take(count)
+                    .map(|label| locale.label(label)),
+            )
+            .selected_index(results.page as usize)
+            .on_click(cx.listener(move |s, at: &usize, w, c| {
+                if let Some(page) = pages.get(*at) {
+                    s.choose_results_page(*page, w, c);
+                }
+            }));
+        let tone = if results.went_on() {
+            theme.warning
+        } else {
+            results.status().tone(theme)
+        };
+        div()
+            .debug_selector(|| "result-pages".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .h(px(38.))
+            .child(tabs)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(tone))
+                    .child(took_words(results.took, locale)),
+            )
+    }
+
     pub(in crate::studio) fn results_body(
         &self,
         width: f32,
@@ -592,7 +686,7 @@ impl Studio {
                 .results_and_viewer(results, width, theme, cx)
                 .into_any_element(),
         };
-        page.child(
+        let page = page.child(
             div()
                 .flex()
                 .flex_col()
@@ -601,6 +695,10 @@ impl Studio {
                 .min_w_0()
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
+        );
+        page.when(
+            width >= 400. && self.sheet.height.get() >= 130 && !self.run_goes_on(),
+            |page| page.child(self.result_tabs(results, theme, cx)),
         )
     }
 
@@ -972,6 +1070,12 @@ impl Studio {
                     }),
                 None => {
                     let text = results.text.clone();
+                    let scalar = results.held().is_some_and(|(report, at)| {
+                        matches!(
+                            report.outputs[at].1,
+                            Value::Integer(_) | Value::Date(_) | Value::Boolean(_)
+                        )
+                    });
                     self.reading(results, theme)
                         .when(room < COMPACT_RESULTS_WIDTH, |reading| {
                             reading.px_2().py_1()
@@ -979,6 +1083,11 @@ impl Studio {
                         .child(
                             div()
                                 .id("result-value")
+                                .when(scalar, |v| {
+                                    v.text_size(px(28.))
+                                        .line_height(px(34.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .debug_selector(|| "result-value".into())
                                 .role(Role::Label)
                                 .aria_label(text.clone())
