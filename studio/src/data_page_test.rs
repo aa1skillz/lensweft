@@ -71,10 +71,9 @@ pub(in crate::studio) fn in_sight(
     selector: &'static str,
 ) -> Point<Pixels> {
     // What stands above and below the part that scrolls.
-    const STILL: [&str; 11] = [
+    const STILL: [&str; 10] = [
         "data-tab",
         "data-find",
-        "data-new",
         "data-manage",
         "data-port-apply",
         "data-port-cancel",

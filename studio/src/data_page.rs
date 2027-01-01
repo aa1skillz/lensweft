@@ -387,7 +387,9 @@ fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
         .into_iter()
         .take_while(|group| *group <= selected)
         .filter(|group| {
-            group.port().is_some() || rows[..=index].iter().any(|(part, _)| part == group)
+            group.port().is_some()
+                || *group == Part::Variables
+                || rows[..=index].iter().any(|(part, _)| part == group)
         })
         .count();
     index + headings
@@ -456,9 +458,19 @@ impl Page {
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
     let label = locale.label(Msg::Source("Find data", "Tìm dữ liệu"));
     let field = cx.new(|cx| {
-        TextInput::single_line(theme, "", label, cx)
-            .with_value(text)
-            .for_a_search(36.)
+        let mut field = TextInput::single_line(
+            Theme {
+                panel: theme.hover,
+                ..theme
+            },
+            "",
+            label,
+            cx,
+        )
+        .with_value(text)
+        .for_a_search(36.);
+        field.stage_ink(crate::input::StageInk::Plain);
+        field
     });
     let watch = cx.observe(&field, |_, _, cx| cx.notify());
     (field, watch)

@@ -162,12 +162,13 @@ impl Studio {
         let all = found(draft, &page.find, cx);
         Some(
             root()
-                .child(self.data_head(page, theme, cx))
-                .child(self.data_list(page, draft, all, theme, cx)),
+                .child(self.data_head(page, theme))
+                .child(self.data_list(page, draft, all, theme, cx))
+                .child(self.data_footer(page, theme, cx)),
         )
     }
 
-    fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+    fn new_data_button(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "New value", "Thêm giá trị");
@@ -182,14 +183,34 @@ impl Studio {
             .tooltip(commands::tip(theme, words))
             .flex_none()
             .track_focus(&page.new);
-        let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
+        in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c))
+    }
+
+    fn data_footer(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+        let locale = self.locale;
+        let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "Manage data…", "Quản lý dữ liệu…");
         let manage = parts
-            .button("data-manage", Button::Icon, words, Some(Icon::Settings))
+            .button("data-manage", Button::Quiet, words, Some(Icon::Settings))
             .debug_selector(|| "data-manage".into())
             .tooltip(commands::tip(theme, words))
             .flex_none()
             .track_focus(&page.manage);
+        div()
+            .flex()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .when(page.naming.is_none(), |actions| {
+                actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                    if !s.saved_value_holds(w, c) {
+                        s.open_variables(w, c);
+                    }
+                }))
+            })
+    }
+
+    fn data_head(&self, page: &Page, theme: Theme) -> Div {
         // One line, like the one over the actions.
         div()
             .flex()
@@ -217,14 +238,6 @@ impl Studio {
                             .child(Icon::Search.glyph(theme.muted)),
                     ),
             )
-            .child(new)
-            .when(page.naming.is_none(), |actions| {
-                actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
-                    if !s.saved_value_holds(w, c) {
-                        s.open_variables(w, c);
-                    }
-                }))
-            })
     }
 
     fn data_list(
@@ -277,7 +290,7 @@ impl Studio {
                 .take_while(|(part, _)| *part == group)
                 .count();
             let port = group.port();
-            if count == 0 && port.is_none() {
+            if count == 0 && port.is_none() && group != Part::Variables {
                 continue;
             }
             let words = match group {
@@ -304,6 +317,9 @@ impl Studio {
                 .gap_2()
                 .min_h(px(metrics::ROW_COMPACT))
                 .child(label)
+                .when(group == Part::Variables, |row| {
+                    row.child(self.new_data_button(page, theme, cx))
+                })
                 .children(
                     port.filter(|_| page.naming.is_none())
                         .map(|port| self.add_port_button(page, port, theme, cx)),
@@ -350,7 +366,43 @@ impl Studio {
                                 .rounded(px(10.))
                                 .bg(rgb(theme.selection))
                         })
-                        .child(item)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(div().flex_1().min_w_0().child(item))
+                                .when(on, |row| {
+                                    let parts = Parts::new(theme, Density::Compact);
+                                    let rename = page.naming.is_none().then(|| {
+                                        let id = variable.id.clone();
+                                        let words = say(locale, "Rename", "Đổi tên");
+                                        let rename = parts
+                                            .button(
+                                                "data-rename",
+                                                Button::Icon,
+                                                words,
+                                                Some(Icon::Edit),
+                                            )
+                                            .debug_selector(|| "data-rename".into())
+                                            .flex_none()
+                                            .track_focus(&page.rename)
+                                            .opacity(0.)
+                                            .group_hover("chosen-data", |s| s.opacity(1.))
+                                            .focus_visible(|s| s.opacity(1.));
+                                        in_memory_run::pressed(rename, cx, move |s, w, c| {
+                                            s.start_data_name(Some(id.clone()), w, c);
+                                        })
+                                    });
+                                    let pin = page
+                                        .naming
+                                        .is_none()
+                                        .then(|| {
+                                            self.selection_pin(lower_panel::Tab::Data, theme, cx)
+                                        })
+                                        .flatten();
+                                    row.children(rename).children(pin)
+                                }),
+                        )
                         .children(detail)
                         .children(preview),
                 );
@@ -510,7 +562,7 @@ impl Studio {
         let root = div()
             .flex()
             .flex_col()
-            .ml(px(18.))
+            .ml(px(38.))
             .border_l_1()
             .border_color(rgb(theme.border))
             .pl_3();
@@ -530,7 +582,7 @@ impl Studio {
                             .min_w_0()
                             .w(px(80.))
                             .max_w(relative(0.48))
-                            .when(crate::ui::rows::is_number(&value), |v| v.text_right())
+                            .text_right()
                             .truncate()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
@@ -593,13 +645,16 @@ impl Studio {
         let focus = page.items.iter().find(|(item, _)| *item == id);
         let focus = focus.map(|(_, focus)| focus.clone().tab_stop(stop));
         let (order, click) = (order.clone(), id.clone());
+        let table = variable.ty == Scalar::DataTable;
+        let expanded =
+            opened || (table && role == Some(StepRole::Input) && self.kept_table(&id).is_some());
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
             .tooltip(rail::status_tip(theme, &read))
             .aria_label(read)
             .aria_selected(on)
-            .aria_expanded(opened)
+            .aria_expanded(expanded)
             .when_some(focus, |item, focus| item.track_focus(&focus))
             .hover(move |row| row.bg(rgb(if opened { theme.selection } else { theme.hover })))
             .h_auto()
@@ -608,6 +663,14 @@ impl Studio {
             .flex_none()
             .px_2()
             .gap_2()
+            .when(table, |row| {
+                let arrow = if expanded {
+                    Icon::Expanded
+                } else {
+                    Icon::Collapsed
+                };
+                row.child(arrow.glyph(theme.muted).size(px(12.)).flex_none())
+            })
             .when(role == Some(StepRole::Output) && !opened, |row| {
                 row.opacity(0.68)
             })
@@ -718,30 +781,11 @@ impl Studio {
             .data_rows(&variable.id)
             .map(|n| results::row_words(n, locale));
         let writes = self.data_rename(page, &variable.id, theme, cx);
-        let rename = writes.is_none().then(|| {
-            let id = variable.id.clone();
-            let words = say(locale, "Rename", "Đổi tên");
-            let rename = parts
-                .button("data-rename", Button::Icon, words, Some(Icon::Edit))
-                .debug_selector(|| "data-rename".into())
-                .flex_none()
-                .track_focus(&page.rename)
-                .opacity(0.)
-                .group_hover("chosen-data", |s| s.opacity(1.))
-                .focus_visible(|s| s.opacity(1.));
-            in_memory_run::pressed(rename, cx, move |s, w, c| {
-                s.start_data_name(Some(id.clone()), w, c);
-            })
-        });
-        let pin = writes
-            .is_none()
-            .then(|| self.selection_pin(lower_panel::Tab::Data, theme, cx))
-            .flatten();
         let rows = page.kept.then(|| {
             let id = variable.id.clone();
             let words = say(locale, "See rows", "Xem các hàng");
             let rows = parts
-                .button("data-rows", Button::Secondary, words, Some(Icon::Table))
+                .button("data-rows", Button::Quiet, words, None)
                 .debug_selector(|| "data-rows".into())
                 .flex_none()
                 .track_focus(&page.see_rows);
@@ -764,7 +808,8 @@ impl Studio {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
+                    .flex_wrap()
                     .gap_1()
                     .child(
                         div()
@@ -780,7 +825,8 @@ impl Studio {
                             .line_height(px(metrics::CAPTION_LINE))
                             .text_color(rgb(theme.muted))
                             .when_some(count.clone(), |v, count| {
-                                v.text_size(px(19.))
+                                v.min_w(px(86.))
+                                    .text_size(px(19.))
                                     .line_height(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.ink))
@@ -788,12 +834,10 @@ impl Studio {
                             })
                             .when(count.is_none(), |v| v.child(words)),
                     )
-                    .children(rename)
-                    .children(pin),
+                    .children(rows),
             )
             .children(self.saved_value_view(page, variable, theme, cx))
             .child(self.data_around(draft, all, variable, theme, cx))
-            .children(rows.map(|rows| div().flex().child(rows)))
             .children(self.data_body(page, variable, theme, cx))
             .children(
                 self.delete_port_button(page, variable, theme, cx)
@@ -1178,10 +1222,8 @@ impl Studio {
                 div()
                     .flex_none()
                     .max_w(relative(0.6))
-                    .when_some(cell, |v, value| {
-                        v.w(px(80.))
-                            .max_w(relative(0.48))
-                            .when(crate::ui::rows::is_number(value), |v| v.text_right())
+                    .when(cell.is_some(), |v| {
+                        v.w(px(80.)).max_w(relative(0.48)).text_right()
                     })
                     .truncate()
                     .text_size(px(metrics::CAPTION))
@@ -1241,7 +1283,7 @@ impl Studio {
         let mut around = div().flex().flex_col().min_w_0();
         let mut parts = [
             (
-                say(locale, "From", "Từ"),
+                say(locale, "Made by", "Tạo bởi"),
                 uses.map(|uses| &uses.writers),
                 "data-from",
             ),
