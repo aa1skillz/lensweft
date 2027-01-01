@@ -340,7 +340,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     draw(cx);
     if cx.debug_bounds("file-stage-collision-policy").is_some() {
         let policy = cx.debug_bounds("file-stage-collision-policy").unwrap();
-        cx.simulate_click(policy.center(), Modifiers::default());
+        cx.simulate_click(policy.center(), gpui::Modifiers::default());
         draw(cx);
     }
     studio.read_with(cx, |s, cx| {

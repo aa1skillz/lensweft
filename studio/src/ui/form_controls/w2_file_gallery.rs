@@ -1,7 +1,7 @@
 //! Exercise the staged file forms through Actions and the real picker callbacks.
 use super::*;
 use crate::ui::form_controls::field::gallery::{draw, w2_frame};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use std::{path::PathBuf, time::Duration};
 
 mod workbook {

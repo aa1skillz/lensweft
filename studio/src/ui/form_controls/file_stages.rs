@@ -150,7 +150,7 @@ fn local_count(locale: Locale, count: usize, one: &str, many: &str, vi: &str) ->
     format!("{} {noun}", locale.quantity(count))
 }
 
-fn sample(ui: &Instrument<'_, '_>) -> Option<Div> {
+fn sample(ui: &Instrument<'_, '_>) -> Option<Stateful<Div>> {
     let observed = ui.form.path_sample(ui.cx)?;
     let theme = ui.t;
     let body = match observed {
@@ -191,7 +191,8 @@ fn sample(ui: &Instrument<'_, '_>) -> Option<Div> {
         }
     };
     Some(
-        body.debug_selector(|| "file-stage-sample".into())
+        body.id("file-stage-sample")
+            .debug_selector(|| "file-stage-sample".into())
             .role(Role::Status)
             .min_w_0(),
     )
