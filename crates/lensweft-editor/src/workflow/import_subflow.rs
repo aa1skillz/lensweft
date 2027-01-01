@@ -14,8 +14,9 @@ use lensweft_catalog::{self as catalog, FieldType, Kind, Role};
 use serde_json::Value;
 
 use crate::{
-    all_nodes, body_at, loop_edit, subflow, Action, Callees, Command, EditError, EditorSession, Id,
-    Input, InsertionSlot, Node, SavedValue, Signature, Subflow, WorkflowDocument, MAX_SUBFLOWS,
+    all_nodes, body_at, loop_edit, subflow, Action, Callees, Command, DocumentScope, EditError,
+    EditorSession, Id, Input, InsertionSlot, Node, SavedValue, Signature, Subflow,
+    WorkflowDocument, MAX_SUBFLOWS,
 };
 
 use super::{
@@ -373,7 +374,10 @@ impl ImportEdit {
             return Err(ImportSubflowError::InvalidMerge);
         };
         let mut root = draft.editor.document().clone();
-        let mut wanted = std::mem::take(&mut root.subflows);
+        let DocumentScope::Workflow(subflows) = &mut root.scope else {
+            return Err(ImportSubflowError::Target);
+        };
+        let mut wanted = std::mem::take(subflows);
         let (caller, saved_look) = match &self.owner {
             Some(owner) => {
                 let caller = wanted
