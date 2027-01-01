@@ -1672,29 +1672,68 @@ impl Studio {
     fn run_steps(&self, results: &Results, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
         let stacked = width < 460.;
         let locale = self.locale;
-        let mut message_counts = std::collections::HashMap::new();
-        for entry in &results.report.log.entries {
-            *message_counts.entry(&entry.node).or_insert(0usize) += 1;
-        }
         let sizes = |step: &Id| {
-            let tables = results.report.tables.iter();
-            let tables = tables.filter(|table| table.node == *step);
-            let words = tables.map(|table| {
-                format!(
-                    "{} {}",
-                    results.name(&table.output),
-                    row_words(table.rows, locale)
-                )
+            let tables = results
+                .report
+                .tables
+                .iter()
+                .filter(|t| t.node == *step)
+                .map(|t| format!("{} {}", locale.quantity(t.rows), results.name(&t.output)));
+            let mut messages = results
+                .report
+                .log
+                .entries
+                .iter()
+                .filter(|entry| entry.node == *step);
+            let message = messages.next().map(|first| {
+                let more = messages.count();
+                if more == 0 {
+                    run_results::excerpt(&run_results::readable(&first.text), first.truncated)
+                } else {
+                    count(locale, more + 1, ["message", "messages", "thông báo"])
+                }
             });
-            let messages = message_counts
-                .get(step)
-                .map(|&total| count(locale, total, ["message", "messages", "thông báo"]));
-            words.chain(messages).collect::<Vec<_>>().join(", ")
+            let caught = results
+                .report
+                .caught
+                .iter()
+                .filter(|caught| caught.step == *step)
+                .map(|caught| {
+                    run_results::caught_outcome(results.report.terminal, caught, locale).to_string()
+                });
+            tables
+                .chain(message)
+                .chain(caught)
+                .collect::<Vec<_>>()
+                .join(" · ")
         };
         let open = results.peek.as_ref().map(|peek| &peek.step);
         let list = results
             .summary
             .view(open, sizes, &results.scroll[2], (locale, theme), cx);
+        let list = if results.sent_inputs.is_empty() {
+            list.into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .child(
+                    div()
+                        .max_h(px(84.))
+                        .id("activity-inputs")
+                        .overflow_y_scroll()
+                        .child(run_results::render_sent_inputs(
+                            &results.sent_inputs,
+                            true,
+                            locale,
+                            theme,
+                        )),
+                )
+                .child(div().flex_1().min_h_0().child(list))
+                .into_any_element()
+        };
         let peek = results.peek.as_ref().map(|peek| {
             let step = peek.step.clone();
             let there = self.step_is_there(&step);

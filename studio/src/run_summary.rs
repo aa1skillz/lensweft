@@ -335,6 +335,14 @@ impl Summary {
             visited: 0,
         };
         walk.nodes(draft.document().body(), false);
+        // One summary row per authored step, ordered by its first event. Steps
+        // without events stay in document order at the end.
+        let mut order = HashMap::new();
+        for (at, event) in report.events.iter().enumerate() {
+            order.entry(&event.node).or_insert(at);
+        }
+        walk.steps
+            .sort_by_key(|step| order.get(&step.id).copied().unwrap_or(usize::MAX));
         Self {
             steps: walk.steps,
             truncated: walk.visited > MAX_STEPS,
@@ -491,37 +499,30 @@ impl Summary {
                 .track_focus(&step.focus)
                 .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
                 .when(on, |row| row.bg(rgb(theme.selection)))
-                .h_auto()
-                .min_h(px(metrics::ROW_COMFORTABLE))
+                .h(px(32.))
                 .w_full()
                 .flex_none()
                 .px_2()
-                .py(px(5.))
-                .gap(px(10.))
+                .gap_2()
                 .child(icon.glyph(tone).flex_none())
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(18.))
-                        .text_color(rgb(theme.muted))
-                        .child(locale.quantity(step.ordinal)),
-                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(step.title.clone()))
-                        .when(!facts.is_empty(), |words| {
-                            words.child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(metrics::CAPTION))
-                                    .line_height(px(metrics::CAPTION_LINE))
-                                    .text_color(rgb(theme.muted))
-                                    .child(facts),
-                            )
-                        }),
+                        .truncate()
+                        .child(step.title.clone()),
                 )
+                .when(!facts.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_initial()
+                            .min_w_0()
+                            .max_w(gpui::relative(0.6))
+                            .truncate()
+                            .text_color(rgb(theme.muted))
+                            .child(facts),
+                    )
+                })
                 .on_action(
                     c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_step(&id, w, c)),
                 )
