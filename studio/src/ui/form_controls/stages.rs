@@ -1071,7 +1071,9 @@ fn mount(
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
     cx.simulate_input(first);
     if let Some(second) = second {
-        cx.simulate_keystrokes("tab");
+        // The date source chip is a separate stop before the offset.
+        cx.simulate_keystrokes(if stem == "date" { "tab tab" } else { "tab" });
+        draw(cx);
         cx.simulate_input(second);
     }
     let capture = |stem: &str, cx: &mut gpui::VisualTestContext| {
@@ -1092,9 +1094,23 @@ fn mount(
         }
     };
     if stem == "date" {
+        let check = |expected: &str, cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            studio.read_with(cx, |s, c| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                assert_eq!(
+                    form.date_stage.as_ref().unwrap().amount.read(c).value(),
+                    expected
+                );
+            });
+        };
+        check("-90", cx);
         capture("negative", cx);
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("300");
+        check("300", cx);
         capture("long", cx);
 
         draw(cx);
