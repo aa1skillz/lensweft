@@ -223,7 +223,9 @@ fn typing_and_cancelling_a_new_step_updates_the_ghost_without_a_workflow_edit(
 }
 
 #[gpui::test]
-fn a_run_repaints_the_failure_and_replacing_the_draft_clears_it(app: &mut TestAppContext) {
+fn a_run_repaints_progress_then_failure_and_replacing_the_draft_clears_it(
+    app: &mut TestAppContext,
+) {
     let draft = |to: &str| {
         let literal = |text: &str| {
             json!({
@@ -249,8 +251,19 @@ fn a_run_repaints_the_failure_and_replacing_the_draft_clears_it(app: &mut TestAp
     };
     let (studio, cx) = mount_draft(app, draft(&"x".repeat(4096)));
     let ended = "flowchart-ended-last";
+    let progress = "r4-run-node-mark-last";
+    assert!(cx.debug_bounds(progress).is_none());
     assert!(cx.debug_bounds(ended).is_none());
-    cx.simulate_keystrokes("ctrl-f5");
+    studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
+    for _ in 0..16 {
+        rest(cx);
+        if cx.debug_bounds(progress).is_some() {
+            break;
+        }
+    }
+    assert!(cx.debug_bounds(progress).is_some());
+    assert!(cx.debug_bounds(ended).is_none());
+    studio.update(cx, |s, _| s.let_run_end());
     for _ in 0..16 {
         rest(cx);
         if cx.debug_bounds("run-results-status").is_some() {
@@ -258,6 +271,7 @@ fn a_run_repaints_the_failure_and_replacing_the_draft_clears_it(app: &mut TestAp
         }
     }
     assert!(cx.debug_bounds("run-results-show-step").is_some());
+    assert!(cx.debug_bounds(progress).is_none());
     assert!(cx.debug_bounds(ended).is_some());
     studio.update_in(cx, |s, w, c| {
         s.replace_document(Document::Editable(Box::new(draft("x"))), "", w, c);
