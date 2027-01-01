@@ -125,7 +125,7 @@ impl PathBrowse {
                         let mut files = FileRows::default();
                         if one_field::lists()
                             && let Ok(paths) =
-                                serde_json::from_str::<Vec<String>>(input.read(cx).value())
+                                serde_json::from_str::<Vec<String>>(input.entity().read(cx).value())
                         {
                             files.resize(paths.len(), cx);
                         }
