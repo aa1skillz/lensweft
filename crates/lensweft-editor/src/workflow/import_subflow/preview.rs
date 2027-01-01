@@ -72,11 +72,59 @@ pub enum ImportValueKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ImportBindingPreview {
+    Literal {
+        type_name: String,
+        /// JSON display text with strings quoted and controls escaped.
+        value: String,
+    },
+    Variable {
+        id: Id,
+        name: String,
+    },
+    Expression {
+        /// Complete text-parts expression with controls escaped.
+        source: String,
+    },
+}
+
+impl ImportBindingPreview {
+    /// A plain-text preview and accessible name for a styled binding.
+    /// A variable chip should include its ID as well as its display name.
+    pub fn accessible_name(&self, locale: catalog::Locale) -> String {
+        use catalog::Locale::{En, Vi};
+
+        match self {
+            Self::Literal { type_name, value } => {
+                let label = match locale {
+                    En => "Literal",
+                    Vi => "Giá trị cố định",
+                };
+                format!("{label} ({type_name}) {value}")
+            }
+            Self::Variable { id, name } => {
+                let label = match locale {
+                    En => "Variable",
+                    Vi => "Biến",
+                };
+                format!("{label} {name:?} [{}]", id.as_str())
+            }
+            Self::Expression { source } => {
+                let label = match locale {
+                    En => "Expression",
+                    Vi => "Biểu thức",
+                };
+                format!("{label} {source}")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportValuePreview {
     pub field: String,
     pub kind: ImportValueKind,
-    /// Display text with control and bidirectional characters escaped.
-    pub value: String,
+    pub binding: ImportBindingPreview,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,7 +144,7 @@ pub struct ImportStepPreview {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportDefaultPreview {
     pub input: Id,
-    pub value: String,
+    pub binding: ImportBindingPreview,
 }
 
 /// Use this value for both display and import. There is no constructor from
@@ -194,7 +242,7 @@ impl SubflowFilePreview {
             if let Some(label) = label {
                 check_name(label)?;
             }
-            let step = disclose(document.id(), node, label, &mut self.setup)?;
+            let step = disclose(document, node, label, &mut self.setup)?;
             self.capabilities.include(step.effects);
             self.steps.push(step);
         }
@@ -219,7 +267,7 @@ pub fn preview_subflow_file(bytes: &[u8]) -> Result<SubflowFilePreview, ImportSu
             let binding = v1::encode_call_input(&default_input(value)).map_err(wire_error)?;
             Ok(ImportDefaultPreview {
                 input,
-                value: display_binding(&binding),
+                binding: preview_binding(&binding, root.variables())?,
             })
         })
         .collect::<Result<_, ImportSubflowError>>()?;
@@ -248,11 +296,13 @@ pub fn preview_subflow_file(bytes: &[u8]) -> Result<SubflowFilePreview, ImportSu
 }
 
 fn disclose(
-    workflow: &Id,
+    document: &WorkflowDocument,
     node: &Node,
     label: Option<&str>,
     setup: &mut Vec<ImportSetup>,
 ) -> Result<ImportStepPreview, ImportSubflowError> {
+    let workflow = document.id();
+    let variables = document.variables();
     let mut step = ImportStepPreview {
         workflow: workflow.clone(),
         step: node.id().clone(),
@@ -290,7 +340,7 @@ fn disclose(
                         step: step.step.clone(),
                         action: step.action,
                         field: format!("inputs.{field}"),
-                        display_sign_in: Some(display_binding(&binding)),
+                        display_sign_in: Some(preview_binding(&binding, variables)?),
                     });
                 }
             }
@@ -307,14 +357,15 @@ fn disclose(
                     code.as_str().ok_or(ImportSubflowError::InvalidFile)?,
                 ));
             }
-            step.inputs.extend(inputs.iter().map(|(field, binding)| {
+            for (field, binding) in inputs {
                 let ty = descriptor
                     .fields
                     .iter()
                     .find(|arg| arg.key == field)
                     .map(|arg| &arg.ty);
-                disclose_binding(field, binding, ty)
-            }));
+                step.inputs
+                    .push(disclose_binding(field, binding, ty, variables)?);
+            }
             entry.title.en
         }
         Node::Call {
@@ -325,7 +376,7 @@ fn disclose(
             for (id, input) in inputs {
                 let binding = v1::encode_call_input(input).map_err(wire_error)?;
                 step.inputs
-                    .push(disclose_binding(id.as_str(), &binding, None));
+                    .push(disclose_binding(id.as_str(), &binding, None, variables)?);
             }
             "Call"
         }
@@ -363,7 +414,12 @@ fn disclose(
     Ok(step)
 }
 
-fn disclose_binding(field: &str, binding: &Value, ty: Option<&FieldType>) -> ImportValuePreview {
+fn disclose_binding(
+    field: &str,
+    binding: &Value,
+    ty: Option<&FieldType>,
+    variables: &[Variable],
+) -> Result<ImportValuePreview, ImportSubflowError> {
     let kind = match (
         field,
         ty,
@@ -377,25 +433,43 @@ fn disclose_binding(field: &str, binding: &Value, ty: Option<&FieldType>) -> Imp
         | (_, _, Some("FilePath" | "FolderPath")) => ImportValueKind::Path,
         _ => ImportValueKind::Binding,
     };
-    ImportValuePreview {
+    Ok(ImportValuePreview {
         field: escape(field),
         kind,
-        value: display_binding(binding),
-    }
+        binding: preview_binding(binding, variables)?,
+    })
 }
 
-fn display_binding(binding: &Value) -> String {
-    match binding.get("kind").and_then(Value::as_str) {
+fn preview_binding(
+    binding: &Value,
+    variables: &[Variable],
+) -> Result<ImportBindingPreview, ImportSubflowError> {
+    let invalid = ImportSubflowError::InvalidFile;
+    Ok(match binding.get("kind").and_then(Value::as_str) {
         Some("literal") => {
-            let value = &binding["value"]["value"];
-            match value.as_str() {
-                Some(text) => escape(text),
-                None => escape_controls(&value.to_string(), false),
+            let typed = binding["value"].as_object().ok_or(invalid)?;
+            let type_name = typed.get("type").and_then(Value::as_str).ok_or(invalid)?;
+            let value = typed.get("value").ok_or(invalid)?;
+            ImportBindingPreview::Literal {
+                type_name: type_name.to_owned(),
+                value: escape_controls(&value.to_string(), false),
             }
         }
-        Some("variable") => format!("Variable {}", escape(binding["id"].as_str().unwrap_or(""))),
-        _ => escape_controls(&binding.to_string(), false),
-    }
+        Some("variable") => {
+            let saved_id = binding["id"].as_str().ok_or(invalid)?;
+            let id = Id::new(saved_id).map_err(|_| invalid)?;
+            let name = variables
+                .iter()
+                .find(|variable| variable.id == id)
+                .map_or(saved_id, |variable| variable.name.as_str())
+                .to_owned();
+            ImportBindingPreview::Variable { id, name }
+        }
+        Some("text_parts") => ImportBindingPreview::Expression {
+            source: escape_controls(&binding.to_string(), false),
+        },
+        _ => return Err(ImportSubflowError::UnsupportedContent),
+    })
 }
 
 fn unsafe_name_char(c: char) -> bool {

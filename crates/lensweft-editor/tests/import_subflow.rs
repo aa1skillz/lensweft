@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
-use lensweft_catalog::{HTTP_GET_VERSION, HTTP_REQUEST_ID};
+use lensweft_catalog::{Locale, HTTP_GET_VERSION, HTTP_REQUEST_ID};
 use lensweft_editor::{
     workflow::{
-        decode, preview_subflow_file, ImportEffect, ImportSubflowError, ImportSubflowTarget,
-        ImportValueKind, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
+        decode, preview_subflow_file, ImportBindingPreview, ImportEffect, ImportSubflowError,
+        ImportSubflowTarget, ImportValueKind, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH,
+        MAX_WORKFLOW_BYTES,
     },
     Branch, BranchStep, Command, Id, Input, InsertionSlot, Node, Scalar, Scope, MAX_CONTROL_DEPTH,
     MAX_SUBFLOWS,
@@ -426,8 +427,11 @@ fn reports_and_drops_nested_machine_connection_without_dropping_the_step() {
     assert_eq!(preview.setup()[0].field, "inputs.connection");
     assert_eq!(preview.setup()[0].step, id("request"));
     assert_eq!(
-        preview.setup()[0].display_sign_in.as_deref(),
-        Some("synthetic-connection")
+        preview.setup()[0].display_sign_in,
+        Some(ImportBindingPreview::Literal {
+            type_name: "Text".into(),
+            value: r#""synthetic-connection""#.into(),
+        })
     );
     let request = preview
         .steps()
@@ -435,14 +439,17 @@ fn reports_and_drops_nested_machine_connection_without_dropping_the_step() {
         .find(|step| step.step == id("request"))
         .unwrap();
     assert_eq!(request.effects, &[ImportEffect::CallWebServers]);
-    assert!(request
-        .inputs
-        .iter()
-        .any(|input| input.kind == ImportValueKind::Address && input.value == "synthetic"));
-    assert!(request
-        .inputs
-        .iter()
-        .any(|input| input.kind == ImportValueKind::Path && input.value == "/fixture"));
+    for (kind, value) in [
+        (ImportValueKind::Address, r#""synthetic""#),
+        (ImportValueKind::Path, r#""/fixture""#),
+    ] {
+        assert!(request.inputs.iter().any(|input| input.kind == kind
+            && input.binding
+                == ImportBindingPreview::Literal {
+                    type_name: "Text".into(),
+                    value: value.into(),
+                }));
+    }
 
     let mut draft = open(&flow());
     let imported = import(&mut draft, &source);
@@ -671,6 +678,101 @@ fn import_uses_the_snapshot_even_after_the_original_bytes_change() {
 }
 
 #[test]
+fn preview_distinguishes_literal_variable_and_expression_bindings() {
+    let mut source = flow();
+    let mut second = var("other-source", "Text", "input");
+    second["name"] = json!("source");
+    source["variables"] = json!([var("source", "Text", "input"), second]);
+    let mut inner = nested("helper");
+    inner["variables"] = json!([var("message", "Text", "input")]);
+    source["subflows"] = json!([inner]);
+
+    let expression = json!({"kind":"text_parts","parts":[{"kind":"text","id":"source"}]});
+    let bindings = [
+        literal("Text", "Variable source"),
+        from("source"),
+        from("other-source"),
+        literal("Text", ""),
+        literal("Text", "\"\""),
+        literal("Text", expression.to_string()),
+        expression,
+        json!({"kind":"text_parts","parts":[{"kind":"text","id":"other-source"}]}),
+        literal("Text", "a\u{202e}\n"),
+        literal("Text", r"a\u{202e}\n"),
+    ];
+    source["body"] = Value::Array(
+        bindings
+            .into_iter()
+            .enumerate()
+            .map(|(index, binding)| {
+                call(
+                    &format!("call-{index}"),
+                    "helper",
+                    json!({"message":binding}),
+                    json!({}),
+                )
+            })
+            .collect(),
+    );
+
+    let preview = preview_subflow_file(&bytes(&source)).unwrap();
+    let bindings: Vec<_> = preview
+        .steps()
+        .iter()
+        .map(|step| &step.inputs[0].binding)
+        .collect();
+    for locale in [Locale::En, Locale::Vi] {
+        let mut seen = HashSet::new();
+        for binding in &bindings {
+            let line = binding.accessible_name(locale);
+            assert!(
+                seen.insert(line.clone()),
+                "duplicate binding preview {line:?}"
+            );
+        }
+    }
+    assert_eq!(
+        bindings[0].accessible_name(Locale::En),
+        r#"Literal (Text) "Variable source""#
+    );
+    for (binding, variable) in [(&bindings[1], "source"), (&bindings[2], "other-source")] {
+        assert_eq!(
+            **binding,
+            ImportBindingPreview::Variable {
+                id: id(variable),
+                name: "source".into()
+            }
+        );
+        assert_eq!(
+            binding.accessible_name(Locale::Vi),
+            format!(r#"Biến "source" [{variable}]"#)
+        );
+    }
+    assert_eq!(
+        bindings[3].accessible_name(Locale::En),
+        r#"Literal (Text) """#
+    );
+    assert_eq!(
+        bindings[4].accessible_name(Locale::Vi),
+        r#"Giá trị cố định (Text) "\"\"""#
+    );
+    assert!(matches!(
+        bindings[6],
+        ImportBindingPreview::Expression { .. }
+    ));
+    assert!(bindings[6]
+        .accessible_name(Locale::En)
+        .starts_with("Expression "));
+    assert!(bindings[7]
+        .accessible_name(Locale::Vi)
+        .starts_with("Biểu thức "));
+    assert_eq!(
+        bindings[8].accessible_name(Locale::En),
+        r#"Literal (Text) "a\u{202e}\n""#
+    );
+}
+
+#[test]
 fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults() {
     let mut source = flow();
     let mut default = var("input", "Text", "input");
@@ -689,7 +791,10 @@ fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults()
 
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
     assert_eq!(preview.defaults()[0].input, id("input"));
-    assert_eq!(preview.defaults()[0].value, "a\\u{200f}\\t\\\\");
+    assert_eq!(
+        preview.defaults()[0].binding.accessible_name(Locale::En),
+        r#"Literal (Text) "a\u{200f}\t\\""#
+    );
     assert_eq!(preview.step_count(), 3);
     assert_eq!(preview.steps()[0].callee, Some(id("script-helper")));
     let python = &preview.steps()[1];
