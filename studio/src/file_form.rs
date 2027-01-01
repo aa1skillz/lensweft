@@ -976,8 +976,7 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
     entry.choose_file_insert() && choose_file_output_field(field)
 }
 
-/// The form of an action that this version cannot run says so in one line, and
-/// the form of any other says nothing.
+/// Only notices needed while authoring belong under the form title.
 #[cfg(test)]
 fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTestContext) {
     let entry = studio.read_with(cx, |s, _| match &s.picker.as_ref().expect("a form").phase {
@@ -994,13 +993,12 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
 
 /// What someone has to know before this action is added. Most need no word.
 fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
-    if matches!(
-        (entry.id, entry.version),
-        ("system.confirm" | "system.request_input", 2) | ("system.notify" | "system.log", 1)
-    ) {
+    let support = library::RunSupport::of(entry);
+    // Check names each edit-only step before a run. Keep platform-specific
+    // requirements and the HTTP confirmation here.
+    if support == library::RunSupport::EditOnly {
         return None;
     }
-    let support = library::RunSupport::of(entry);
     if !support.runs() {
         return Some(locale.label(support.sentence()));
     }

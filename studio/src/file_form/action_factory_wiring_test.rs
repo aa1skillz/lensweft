@@ -23206,9 +23206,10 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
             assert_eq!((form.entry.id, form.entry.version), ("clipboard.read", 1));
             assert!(form.entry.factory_insert_only() && !form.editing());
             assert_eq!(
-                notice(form.entry, locale),
-                Some(locale.label(expected_notice))
+                library::RunSupport::of(form.entry).sentence(),
+                expected_notice
             );
+            assert_eq!(notice(form.entry, locale), None);
             let [row] = form.rows.as_slice() else {
                 panic!("one directed Text destination");
             };
@@ -26587,9 +26588,10 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
                     "archive.svg"
                 );
                 assert_eq!(
-                    notice(form.entry, locale),
-                    Some(locale.label(library::RunSupport::EditOnly.sentence()))
+                    library::RunSupport::of(form.entry),
+                    library::RunSupport::EditOnly
                 );
+                assert_eq!(notice(form.entry, locale), None);
                 assert_eq!(
                     directed(&form.rows.iter().map(|row| row.field).collect::<Vec<_>>()),
                     [
