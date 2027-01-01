@@ -127,6 +127,8 @@ pub(super) struct Results {
     until: Option<Until>,
     ended: Instant,
     summary: Summary,
+    scalar_sources: HashMap<Id, usize>,
+    card_times: HashMap<Id, Duration>,
     /// Which loop values survived the run.
     rounds: HashMap<Id, Round>,
     /// The names of the results and of the tables of the steps.
@@ -500,6 +502,8 @@ impl Results {
             inside,
             names: names(draft),
             summary,
+            scalar_sources: flowchart_run::scalar_sources(draft, &report),
+            card_times: HashMap::new(),
             rounds: rounds(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
             rule_offer: None,
@@ -1691,5 +1695,104 @@ mod table_preview_tests {
         );
         assert!(en.contains("100 characters") && vi.contains("100 ký tự"));
         assert!(en.contains('…') && vi.contains('…'));
+    }
+}
+
+impl Studio {
+    pub(super) fn canvas_elapsed(&self) -> Option<String> {
+        if self.run_goes_on() {
+            return self.toolbar_run_time();
+        }
+        Some(took_words(self.current_results()?.took, self.locale))
+    }
+
+    pub(super) fn canvas_evidence(&self, node: &Node) -> Option<flowchart_run::Evidence> {
+        use in_memory_run::run_summary::TerminalMark;
+        use lensweft_editor::Branch;
+        if self.run_goes_on() {
+            return None;
+        }
+        let results = self.current_results()?;
+        let report = &results.report;
+        let id = node.id();
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi)).to_owned();
+        let mark = results.summary.terminal_mark(id);
+        let stop = report.terminal == Terminal::WorkflowStopped
+            && report
+                .events
+                .last()
+                .is_some_and(|e| &e.node == id && e.phase == Phase::Completed);
+        let skipped = matches!(mark, Some(TerminalMark::NotTaken))
+            || (report.terminal == Terminal::WorkflowStopped
+                && results.until.is_none()
+                && mark.is_none()
+                && !report.events.iter().any(|event| &event.node == id));
+        let row = if skipped {
+            Some((String::new(), say("Not run", "Chưa chạy")))
+        } else if stop {
+            Some((String::new(), say("Stopped", "Đã dừng")))
+        } else if matches!(mark, Some(TerminalMark::Raised)) {
+            report.business_reason.as_ref().map(|r| {
+                (
+                    String::new(),
+                    run_results::readable(r.message.as_deref().unwrap_or(&r.code)),
+                )
+            })
+        } else if let Some(branch) = results.summary.taken(id) {
+            Some((
+                say("Answer", "Trả lời"),
+                if branch == Branch::Then {
+                    say("Yes", "Có")
+                } else {
+                    say("No", "Không")
+                },
+            ))
+        } else if !matches!(mark, Some(TerminalMark::Completed)) {
+            None
+        } else if let Some(table) = report
+            .tables
+            .iter()
+            .find(|t| &t.node == id && !t.overwritten_in_loop)
+        {
+            Some((say("Rows", "Số dòng"), table.rows.to_string()))
+        } else {
+            results.scalar_sources.get(id).and_then(|at| {
+                let (output, value) = report.outputs.get(*at)?;
+                if !matches!(
+                    value,
+                    Value::Text(_) | Value::Integer(_) | Value::Boolean(_) | Value::Date(_)
+                ) {
+                    return None;
+                }
+                let name = self.document.editable()?.variable_name(output)?;
+                let text = shown_text(value, self.locale);
+                let text = if matches!(value, Value::Text(v) if !v.is_empty()) {
+                    format!("“{text}”")
+                } else {
+                    text
+                };
+                Some((name.to_owned(), text))
+            })
+        };
+        Some(flowchart_run::Evidence {
+            row,
+            stop,
+            skipped,
+            time: results
+                .card_times
+                .get(id)
+                .filter(|_| !skipped)
+                .map(|d| took_words(*d, self.locale)),
+        })
+    }
+
+    pub(super) fn publish_card_times(
+        &mut self,
+        identity: RunIdentity,
+        times: HashMap<Id, Duration>,
+    ) {
+        if let Some(results) = self.results.as_mut().filter(|r| r.identity == identity) {
+            results.card_times = times;
+        }
     }
 }

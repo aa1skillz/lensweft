@@ -200,3 +200,66 @@ pub(super) fn incoming(
             .into_any_element(),
     )
 }
+
+/// Resolve each published scalar to a single writer. A final value cannot
+/// describe an earlier writer, a previous iteration, or a rolled back attempt.
+pub(super) fn scalar_sources(
+    draft: &Draft,
+    report: &lensweft_runtime::runtime_v1::RunReport,
+) -> HashMap<Id, usize> {
+    let mut writers = HashMap::new();
+    let mut write = |id: &Id, step: &Id| {
+        writers
+            .entry(id.clone())
+            .and_modify(|v| *v = None)
+            .or_insert_with(|| Some(step.clone()));
+    };
+    for node in subflow_steps::all(draft.root().nodes) {
+        match node {
+            Node::Action {
+                action: Action::Catalog(step),
+                ..
+            } => {
+                for id in step.bindings().outputs.values() {
+                    write(id, node.id());
+                }
+            }
+            Node::Call { outputs, .. } => {
+                for id in outputs.values() {
+                    write(id, node.id());
+                }
+            }
+            Node::ForEach { item, cells, .. } => {
+                write(item, node.id());
+                for cell in cells {
+                    write(&cell.item, node.id());
+                }
+            }
+            _ => {}
+        }
+    }
+    report
+        .outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (id, _))| {
+            let step = writers.get(id)?.as_ref()?;
+            let Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } = draft.node(step)?
+            else {
+                return None;
+            };
+            (action.bindings().outputs.len() == 1).then(|| (step.clone(), at))
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct Evidence {
+    pub row: Option<(String, String)>,
+    pub time: Option<String>,
+    pub stop: bool,
+    pub skipped: bool,
+}

@@ -59,7 +59,6 @@ mod row_loop;
 #[path = "table_form/rules.rs"]
 mod rules;
 pub(super) use rules::reading_words;
-pub(super) use sort::way_words;
 #[path = "table_form/script.rs"]
 mod script;
 #[path = "table_form/shape.rs"]

@@ -409,6 +409,8 @@ struct Active {
     identity: RunIdentity,
     /// The steps, and what each of them has reported.
     progress: progress::Progress,
+    card_starts: HashMap<Id, Duration>,
+    card_times: HashMap<Id, Duration>,
     stepping: Option<stepping::Stepping>,
     pause: pause::Pause,
     /// The wait on screen and its whole seconds left.
@@ -1453,6 +1455,8 @@ impl Studio {
             disconnected: false,
             python: python.is_some(),
             web: web.is_some(),
+            card_starts: HashMap::new(),
+            card_times: HashMap::new(),
             started: c.background_executor().now(),
         });
         // A step needs the flowchart, even when Results filled the window.
@@ -1894,6 +1898,31 @@ impl Studio {
             {
                 continue;
             }
+            // Arrival times describe what the screen observed. Never pair
+            // events across a gap in the bounded progress channel.
+            if active
+                .progress
+                .latest()
+                .is_some_and(|last| last.ordinal.checked_add(1) != Some(update.ordinal))
+            {
+                active.card_starts.clear();
+            }
+            let at = c.background_executor().now().duration_since(active.started);
+            let id = &update.event.node;
+            match update.event.phase {
+                Phase::Started => {
+                    active.card_times.remove(id);
+                    active.card_starts.insert(id.clone(), at);
+                }
+                Phase::Completed => {
+                    if let Some(start) = active.card_starts.remove(id) {
+                        active
+                            .card_times
+                            .insert(id.clone(), at.saturating_sub(start));
+                    }
+                }
+                _ => {}
+            }
             active.progress.observe(update);
             changed = true;
         }
@@ -1981,7 +2010,10 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
+            let identity = active.identity;
+            let times = std::mem::take(&mut active.card_times);
             self.show_ended_run(ended, (!panel.in_results).then_some(panel.origin), w, c);
+            self.publish_card_times(identity, times);
             return false;
         }
         if disconnected {
