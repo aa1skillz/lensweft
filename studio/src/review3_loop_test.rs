@@ -150,10 +150,10 @@ fn review3_set_variable_destination_never_offers_a_loop_item(app: &mut TestAppCo
     );
     let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
     select(&studio, cx, "set");
-    // The step shows its form, and what it writes to is one of its fields.
+    // The value may be read from the loop's item. The destination is the last list with the data.
     let offered = studio.read_with(cx, |s, _| match &s.picker.as_ref()?.phase {
         Phase::Bindings(form) => { (0..4).map(|row| form.test_choices(row)) }
-            .find(|rows| rows.iter().any(|row| row.starts_with("Two"))),
+            .rfind(|rows| rows.iter().any(|row| row.starts_with("Two"))),
         _ => None,
     });
     let offered = offered.expect("the saved destination form");
