@@ -71,14 +71,17 @@ impl Form {
             _ => &Value::Null,
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let sample_label = say("Paste sample JSON", "Dán JSON mẫu");
-        let sample = cx.new(|c| TextInput::multiline(theme, "", sample_label, sample_label, c));
+        let sample_label = say("An example of the answer", "Một câu trả lời mẫu");
+        let sample = cx.new(|c| {
+            TextInput::multiline(theme, "", r#"[{"id": 42, "name": "Ann"}]"#, sample_label, c)
+        });
         let list_label = say(
-            "List path · empty for a root array",
-            "Đường dẫn danh sách · để trống nếu mảng ở gốc",
+            "Where the rows are, empty for the whole answer",
+            "Vị trí các dòng, để trống nếu là cả câu trả lời",
         );
         let list = cx.new(|c| {
-            TextInput::single_line(theme, saved["list"].as_str().unwrap_or(""), list_label, c)
+            TextInput::new(theme, "/orders", list_label, c)
+                .with_value(saved["list"].as_str().unwrap_or(""))
                 .for_a_form(0.)
         });
         let lines = saved["columns"]
@@ -101,8 +104,8 @@ impl Form {
             .collect::<Vec<_>>()
             .join("\n");
         let column_label = say(
-            "Columns · type | name | path",
-            "Cột · kiểu | tên | đường dẫn",
+            "Columns: type | name | place",
+            "Các cột: kiểu | tên | vị trí",
         );
         let columns = cx.new(|c| {
             TextInput::multiline(
@@ -126,7 +129,11 @@ impl Form {
                     Value::Number(number) => number.to_string(),
                     _ => default.to_owned(),
                 };
-                cx.new(|c| TextInput::single_line(theme, &text, say(en, vi), c).for_a_form(0.))
+                cx.new(|c| {
+                    TextInput::new(theme, "", say(en, vi), c)
+                        .with_value(&text)
+                        .for_a_form(0.)
+                })
             })
             .collect();
         let watch = [&sample, &list, &settings[1]]
@@ -268,12 +275,12 @@ impl Form {
         let options = self.options(cx);
         let mut ui = div().flex().flex_col().gap_2().child(labelled(
             "web-sample",
-            say("Paste sample JSON", "Dán JSON mẫu"),
+            say("An example of the answer", "Một câu trả lời mẫu"),
             &self.sample,
         ));
         for (index, path) in options.lists.into_iter().enumerate() {
             let caption = if path.is_empty() {
-                say("Root array", "Mảng gốc").into()
+                say("The whole answer", "Cả câu trả lời").into()
             } else {
                 path.clone()
             };
@@ -290,8 +297,8 @@ impl Form {
         ui = ui.child(labelled(
             "web-list",
             say(
-                "List path · empty for a root array",
-                "Đường dẫn danh sách · để trống nếu mảng ở gốc",
+                "Where the rows are, empty for the whole answer",
+                "Vị trí các dòng, để trống nếu là cả câu trả lời",
             ),
             &self.list,
         ));
@@ -313,7 +320,7 @@ impl Form {
                 true,
             ));
         }
-        ui = ui.child(labelled("web-columns", say("Columns · type | name | path", "Cột · kiểu | tên | đường dẫn"), &self.columns))
+        ui = ui.child(labelled("web-columns", say("Columns: type | name | place", "Các cột: kiểu | tên | vị trí"), &self.columns))
             .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(say(
                 "text, integer, decimal, boolean, json, or unix_date with UTC offset in minutes (e.g. unix_date 420).",
                 "text, integer, decimal, boolean, json hoặc unix_date kèm độ lệch UTC theo phút (ví dụ unix_date 420).",

@@ -27,8 +27,7 @@ pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Send to manual review",
 ];
 const REQUIRED_MESSAGE: &str = "Enter a message before applying.";
-const STALE_MESSAGE_EDIT: &str =
-    "The selection or workflow changed. Cancel and reopen the message.";
+const STALE_MESSAGE_EDIT: &str = "This step changed. Select it again.";
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -477,7 +476,7 @@ impl Draft {
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
                 .map_or(Msg::Source(action.id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 });
         }
         if self.document().id().as_str() == "intake_review" {
@@ -500,7 +499,7 @@ impl Draft {
             }
             Node::Control { kind, .. } => lensweft_catalog::resolve(kind.catalog_id(), None)
                 .map_or(Msg::Source(kind.catalog_id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 }),
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
@@ -2395,8 +2394,8 @@ impl Draft {
             ) => {
                 return locale
                     .label(Msg::Source(
-                        "The insertion point changed. Choose a new + and try again.",
-                        "Vị trí chèn đã thay đổi. Hãy chọn dấu + mới rồi thử lại.",
+                        "That place in the workflow has changed. Choose a + again.",
+                        "Vị trí đó trong quy trình đã thay đổi. Hãy chọn lại dấu +.",
                     ))
                     .to_owned();
             }
@@ -2763,12 +2762,12 @@ impl Draft {
             .unwrap_or_else(|| root.target(root.nodes.len()))
     }
 
-    pub fn drop_target(&self, target: Target, started_at: u64) -> Result<Target, &'static str> {
+    pub fn drop_target(&self, target: Target, started_at: u64) -> Result<Target, Msg> {
         if started_at != self.document().revision() || started_at != target.slot.revision {
-            return Err(edit_message(EditError::StaleRevision {
-                expected: started_at,
-                actual: self.document().revision(),
-            }));
+            return Err(Msg::Source(
+                "That spot changed. Drag the step again.",
+                "Vị trí đó đã đổi. Hãy kéo lại bước.",
+            ));
         }
         Ok(target)
     }
@@ -2828,7 +2827,7 @@ fn binding_edit_message(error: DraftEditError) -> &'static str {
 fn edit_message(error: EditError) -> &'static str {
     match error {
         EditError::StaleRevision { .. } | EditError::InvalidScope | EditError::InvalidAnchors => {
-            "The insertion point changed. Choose a new + and try again."
+            "That place in the workflow has changed. Choose a + again."
         }
         EditError::NothingToUndo => "There are no edits to undo.",
         _ => "The editor rejected this action. The draft was kept as-is.",

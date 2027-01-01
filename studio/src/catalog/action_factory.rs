@@ -824,7 +824,7 @@ fn project_form_fields(
         fields.push(FieldPresentation {
             identity,
             descriptor,
-            label: binding_label(descriptor)?,
+            label: binding_label(action.id, descriptor)?,
         });
     }
     Some(fields)

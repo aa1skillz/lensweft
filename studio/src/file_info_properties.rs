@@ -2312,12 +2312,12 @@ mod tests {
             (
                 Locale::En,
                 "File Info destination · Saves to a workflow result · Record · record_out",
-                "File Info destination · Saves to workflow data · Record · local_record",
+                "File Info destination · In this workflow · Record · local_record",
             ),
             (
                 Locale::Vi,
                 "Đích thông tin tệp · Lưu vào kết quả của quy trình · Record · record_out",
-                "Đích thông tin tệp · Lưu vào dữ liệu quy trình · Record · local_record",
+                "Đích thông tin tệp · Trong quy trình này · Record · local_record",
             ),
         ] {
             studio.update(cx, |s, c| {

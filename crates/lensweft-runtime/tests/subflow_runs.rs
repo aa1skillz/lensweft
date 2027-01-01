@@ -1156,3 +1156,113 @@ fn extraction_rejects_exposing_a_table_previously_written_in_a_loop() {
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
 }
+
+#[test]
+fn a_workflow_imported_from_file_runs_like_the_original() {
+    use lensweft_editor::{
+        workflow::{preview_subflow_file, ImportSubflowTarget},
+        Command, InsertionSlot, Node,
+    };
+
+    let next = subflow(
+        "next",
+        &[
+            ("number", "Integer", "input"),
+            ("incremented", "Integer", "output"),
+        ],
+        json!([set("increment", "[number] + 1", "incremented")]),
+    );
+    let branch = json!({
+        "id":"choice","kind":"if","version":2,"condition":from("enabled"),
+        "then":[call("next-count","next",json!({"number":from("count")}),json!({"incremented":"count"}))],
+        "else":[log_step("skip",text("skipped"))]
+    });
+    let source = flow(
+        json!([next]),
+        &[
+            ("enabled", "Boolean", "input"),
+            ("count", "Integer", "output"),
+            ("pieces", "List", "local"),
+            ("piece", "Text", "local"),
+        ],
+        vec![
+            set("reset", "0", "count"),
+            step(
+                "split",
+                "text.split",
+                json!({"text":text("a,b,c"),"delimiter":text(",")}),
+                json!({"parts":"pieces"}),
+            ),
+            each("each-piece", "pieces", "piece", vec![branch]),
+        ],
+    );
+    let mut source: Json = serde_json::from_slice(&source).unwrap();
+    for enabled in [false, true] {
+        source["variables"][0]["default"] = json!({"type":"Boolean","value":enabled});
+        let source = serde_json::to_vec(&source).unwrap();
+        // The host supplies saved workflow defaults to a standalone run.
+        let expected = run_with_inputs(
+            &source,
+            &Files::default(),
+            HashMap::from([(id("enabled"), Value::Boolean(enabled))]),
+        );
+        assert_eq!(expected.terminal, Terminal::Succeeded);
+        assert_eq!(
+            number(&expected, "count"),
+            Some(if enabled { 3 } else { 0 })
+        );
+
+        let dest = wire(&[("result", "Integer", "output")], vec![]);
+        let OpenedWorkflow::Editable(mut draft) = decode(&dest).unwrap() else {
+            panic!("editable destination");
+        };
+        let doc = draft.editor().document();
+        let target = ImportSubflowTarget {
+            owner: None,
+            slot: InsertionSlot {
+                workflow: doc.id().clone(),
+                revision: doc.revision(),
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+        };
+        let preview = preview_subflow_file(&source).unwrap();
+        let imported = draft.import_subflow_file(&target, &preview).unwrap();
+        let doc = draft.editor().document();
+        let output = doc
+            .subflow(&imported.subflow)
+            .unwrap()
+            .document
+            .variables()
+            .iter()
+            .find(|var| var.scope == lensweft_editor::Scope::Output)
+            .unwrap()
+            .id
+            .clone();
+        let Node::Call { inputs, .. } = &doc.body()[0] else {
+            panic!("expected the imported call");
+        };
+        draft
+            .dispatch(Command::SetCall {
+                workflow: doc.id().clone(),
+                revision: doc.revision(),
+                node_id: imported.call,
+                inputs: inputs.clone(),
+                outputs: [(output, id("result"))].into(),
+            })
+            .unwrap();
+        let actual = run(&draft.to_bytes().unwrap(), &Files::default());
+        assert_eq!(actual.terminal, expected.terminal);
+        assert_eq!(number(&actual, "result"), number(&expected, "count"));
+        let messages = |report: RunReport| {
+            report
+                .log
+                .entries
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(messages(actual), messages(expected));
+    }
+}

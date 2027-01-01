@@ -241,8 +241,8 @@ fn saved_json_openers_fit_compact_dock_and_overlay_in_both_locales(app: &mut Tes
 
     for (width, mode) in [(340., Mode::Overlay), (352., Mode::Docked)] {
         for (locale, labels) in [
-            (Locale::En, ["Edit JSON literal", "Edit JSON path"]),
-            (Locale::Vi, ["Sửa giá trị JSON", "Sửa đường dẫn JSON"]),
+            (Locale::En, ["Edit JSON", "Edit JSON path"]),
+            (Locale::Vi, ["Sửa JSON", "Sửa đường dẫn JSON"]),
         ] {
             let (studio, cx) = fixture(app, true);
             cx.simulate_accessibility_activation();

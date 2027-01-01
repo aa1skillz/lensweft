@@ -6342,7 +6342,7 @@ mod tests {
         studio: &gpui::Entity<Studio>,
         cx: &mut gpui::VisualTestContext,
         action: &str,
-        choose: &str,
+        destination: Option<&Id>,
     ) {
         let (back, cancel, add, before) = cx.update(|w, c| {
             let s = studio.read(c);
@@ -6364,7 +6364,21 @@ mod tests {
                 (d.workflow_bytes(), d.editor().undo_depth()),
             )
         });
-        cx.simulate_keystrokes(choose);
+        if let Some(destination) = destination {
+            cx.simulate_keystrokes("tab space enter");
+            cx.update(|_, app| {
+                let Phase::Bindings(form) = &studio.read(app).picker.as_ref().unwrap().phase else {
+                    panic!("{action}: expected the live binding form");
+                };
+                assert!(form.values_there().contains(destination));
+                assert!(form.list_open(), "{action}: the list of existing values");
+            });
+            cx.simulate_keystrokes("q enter");
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("tab");
         // The way back stands in the head, before the first field.
         for (key, expected, label) in [
             ("tab", &cancel, "Cancel"),
@@ -6444,7 +6458,7 @@ mod tests {
         cx.simulate_keystrokes("tab tab space");
         cx.run_until_parked();
         // This is the first existing List choice, not the create-local option.
-        add_with_existing_local_output(&studio, cx, "text.split", "tab");
+        add_with_existing_local_output(&studio, cx, "text.split", None);
         let (saved, wire) = studio.read_with(cx, |s, _| {
             assert!(s.no_open_form());
             let d = s.document.editable().unwrap();
@@ -6869,18 +6883,8 @@ mod tests {
                 cx.simulate_keystrokes("enter");
             } else {
                 cx.simulate_keystrokes(field_keys);
-                let at = studio.read_with(cx, |s, _| {
-                    let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
-                        panic!("{action}: the form of an action")
-                    };
-                    let there = form.values_there();
-                    there.iter().position(|value| *value == id).unwrap()
-                });
-                // The first one is chosen at once, and each press goes on.
-                cx.update(|w, _| w.activate_window());
-                cx.run_until_parked();
-                let choose = format!("tab space{} tab", " space".repeat(at));
-                add_with_existing_local_output(&studio, cx, action, &choose);
+                activate_variable_keyboard_window(cx);
+                add_with_existing_local_output(&studio, cx, action, Some(&id));
             }
             studio.read_with(cx, |studio, _| {
                 assert!(

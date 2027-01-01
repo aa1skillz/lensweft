@@ -365,12 +365,13 @@ struct Offer {
 
 impl Calculation {
     fn new(known: Vec<Known>, text: &str, locale: Locale, cx: &mut Context<Studio>) -> Self {
+        let example = locale.label(Msg::Source("Example: 10 * 2", "Ví dụ: 10 * 2"));
         let label = locale.label(Msg::Source("Formula", "Công thức"));
         let stop = || cx.focus_handle().tab_stop(true);
         let focus = std::array::from_fn(|_| stop());
         let offers = std::array::from_fn(|_| stop());
         Self {
-            text: ValueField::lines(text, label, cx),
+            text: ValueField::lines(text, example, label, cx),
             known,
             now: Err(Mistake {
                 at: 0,
@@ -692,8 +693,10 @@ fn written(formula: &Formula, known: &[Known], locale: Locale) -> String {
 pub(super) fn results(draft: &Draft) -> Vec<(Id, String)> {
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let fit = { variables.iter() }
-        .filter(|one| one.scope != Scope::Input && VARIABLE_TYPES.contains(&one.ty));
+    let fit = draft
+        .document()
+        .destinations()
+        .filter(|one| VARIABLE_TYPES.contains(&one.ty));
     fit.map(|one| (one.id.clone(), file_form::variable_label(one, &names)))
         .collect()
 }

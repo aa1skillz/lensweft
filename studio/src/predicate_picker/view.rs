@@ -118,8 +118,8 @@ impl Studio {
                         "Chọn bảng hiện có, có thể ghi và khác bảng nguồn. Sau lựa chọn cuối, kích hoạt lại để bỏ chọn.",
                     ),
                     Msg::Source(
-                        "No eligible destination table.",
-                        "Không có bảng đích phù hợp.",
+                        "There is no table to keep the result in yet.",
+                        "Chưa có bảng nào để giữ kết quả.",
                     ),
                 ),
                 Adjust::Errors => (

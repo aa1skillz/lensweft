@@ -50,8 +50,7 @@ impl CollisionChoice {
             return Msg::NotSet;
         }
         match self {
-            Self::Fail => Msg::Source("Fail on conflict", "Báo lỗi khi trùng tên"),
-            Self::FailIfExists => Msg::Source("Fail if file exists", "Báo lỗi nếu tệp đã tồn tại"),
+            Self::Fail | Self::FailIfExists => Msg::Source("Stop with an error", "Dừng và báo lỗi"),
         }
     }
 
@@ -91,11 +90,7 @@ mod tests {
             ("pdf.extract_pages", 1, "fail"),
             ("pdf.split", 1, "fail"),
         ] {
-            let (en, vi) = if token == FILE_WRITE_TEXT_FAIL_IF_EXISTS {
-                ("Fail if file exists", "Báo lỗi nếu tệp đã tồn tại")
-            } else {
-                ("Fail on conflict", "Báo lỗi khi trùng tên")
-            };
+            let (en, vi) = ("Stop with an error", "Dừng và báo lỗi");
             let projection = present(ActionIdentity { id, version }).unwrap();
             assert_eq!(
                 projection.authoring,

@@ -83,7 +83,7 @@ impl Offered {
             Self::Filter => Msg::Source("Filter rows", "Lọc hàng"),
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
             Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
-            Self::MapColumns => Msg::Source("Map columns", "Ánh xạ cột"),
+            Self::MapColumns => Msg::Source("Change columns", "Đổi các cột"),
             Self::Compare => Msg::Source("Compare tables", "So sánh bảng"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
@@ -148,8 +148,12 @@ impl Offered {
             return version == "1" && id.eq_ignore_ascii_case(self.id());
         }
         let query = fold_search(query);
-        let known = lensweft_catalog::lookup(self.id()).map_or(&[][..], |entry| entry.aliases);
-        let mut words = known.iter().map(|word| fold_search(word));
+        let known = lensweft_catalog::lookup(self.id());
+        let names = known
+            .iter()
+            .flat_map(|entry| [entry.title.en, entry.title.vi]);
+        let aliases = known.iter().flat_map(|entry| entry.aliases.iter().copied());
+        let mut words = names.chain(aliases).map(fold_search);
         query.is_empty()
             || fold_search(locale.label(self.title())).contains(query.as_str())
             || self.id().contains(query.as_str())
@@ -388,8 +392,9 @@ fn eligible_destinations(
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
     let eligible = fields.map(|field| {
-        variables
-            .iter()
+        draft
+            .document()
+            .destinations()
             .filter(|var| {
                 &var.id != source && field.is_some_and(|f| var.validate_reference(f).is_ok())
             })
@@ -413,7 +418,7 @@ pub(super) fn result_tables(draft: &Draft, sources: &[Id]) -> Vec<(Id, String)> 
     };
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let tables = variables.iter().filter(|variable| {
+    let tables = draft.document().destinations().filter(|variable| {
         !sources.contains(&variable.id) && variable.validate_reference(field).is_ok()
     });
     let label = |variable: &lensweft_editor::Variable| file_form::variable_label(variable, &names);
@@ -1027,8 +1032,8 @@ impl Studio {
                                 "Sắp xếp các hàng của bảng này. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
                             _ => Msg::Source(
-                                "Set rules for the columns of this table. Nothing runs while you edit.",
-                                "Đặt quy tắc cho các cột của bảng này. Không chạy gì khi bạn sửa.",
+                                "Set rules for the columns of this table.",
+                                "Đặt quy tắc cho các cột của bảng này.",
                             ),
                         }))
                         .map(|row| {

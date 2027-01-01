@@ -117,7 +117,7 @@ impl Row {
                 _ if f.ty == FieldType::Boolean => &["true", "false"],
                 _ => &[],
             };
-            self.input = LiteralEditor::pure(f, prior_input, theme, locale, cx);
+            self.input = LiteralEditor::pure(f, prior_input, theme, cx);
         }
         let dynamic = f.ty == FieldType::Any;
         let earlier = if output {
@@ -127,9 +127,10 @@ impl Row {
             // cover every possible source without a document walk per pair.
             let mut ids = Vec::new();
             for ty in [Scalar::Text, Scalar::Integer, Scalar::Boolean] {
-                for destination in vars
-                    .iter()
-                    .filter(|v| v.ty == ty && v.scope != Scope::Input)
+                for destination in draft
+                    .document()
+                    .destinations()
+                    .filter(|v| v.ty == ty)
                     .take(2)
                 {
                     if let Ok(sources) =
@@ -146,6 +147,8 @@ impl Row {
             prior(draft, target, entry, f)
         };
         let earlier: std::collections::HashSet<_> = earlier.into_iter().collect();
+        let lists = one_field::lists();
+        let names = name_counts(vars);
         self.choices = vars
             .iter()
             .filter(|var| {
@@ -167,6 +170,9 @@ impl Row {
                     || (f.role != FieldRole::VariableInput && var.validate_reference(f).is_ok())
             })
             .map(|var| {
+                if lists {
+                    return (var.id.clone(), variable_label(var, &names));
+                }
                 let mut caption = format!("{} · {}", var.name, var.id.as_str());
                 if dynamic {
                     caption.push_str(&format!(" · {:?}", var.ty));
@@ -178,6 +184,9 @@ impl Row {
                 (var.id.clone(), caption)
             })
             .collect();
+        if lists {
+            ordinary_choice_labels::distinguish(&mut self.choices, Id::as_str);
+        }
         self.index = if let Some(id) = prior_id {
             self.choices
                 .iter()
@@ -202,18 +211,18 @@ pub(super) fn choice_title(value: &str, locale: Locale) -> &'static str {
     locale.label(match value {
         "true" => Msg::True,
         "false" => Msg::False,
-        "eq" => Msg::Source("Equal (=)", "Bằng (=)"),
-        "ne" => Msg::Source("Not equal (≠)", "Khác (≠)"),
-        "lt" => Msg::Source("Less than (<)", "Nhỏ hơn (<)"),
-        "le" => Msg::Source("At most (≤)", "Nhỏ hơn hoặc bằng (≤)"),
-        "gt" => Msg::Source("Greater than (>)", "Lớn hơn (>)"),
-        "ge" => Msg::Source("At least (≥)", "Lớn hơn hoặc bằng (≥)"),
+        "eq" => Msg::Source("Equals", "Bằng"),
+        "ne" => Msg::Source("Does not equal", "Không bằng"),
+        "lt" => Msg::Source("Less than", "Nhỏ hơn"),
+        "le" => Msg::Source("At most", "Nhiều nhất là"),
+        "gt" => Msg::Source("More than", "Lớn hơn"),
+        "ge" => Msg::Source("At least", "Ít nhất là"),
         "contains" => Msg::Source("Contains", "Chứa"),
         "starts_with" => Msg::Source("Starts with", "Bắt đầu bằng"),
         "ends_with" => Msg::Source("Ends with", "Kết thúc bằng"),
-        "upper" => Msg::Source("Uppercase", "Chữ hoa"),
-        "lower" => Msg::Source("Lowercase", "Chữ thường"),
-        "unicode_scalar" => Msg::Source("Unicode scalar", "Giá trị vô hướng Unicode"),
+        "upper" => Msg::Source("Upper case", "Chữ hoa"),
+        "lower" => Msg::Source("Lower case", "Chữ thường"),
+        "unicode_scalar" => Msg::Source("Characters", "Ký tự"),
         "left" => Msg::Source("Left", "Trái"),
         "right" => Msg::Source("Right", "Phải"),
         _ => Msg::NotSet,
@@ -277,8 +286,8 @@ impl BindingForm {
                 bindings.outputs.insert("value".into(), output.clone());
                 lensweft_editor::set_variable_scalar_type(&bindings, variables).map_err(|_| {
                     locale.label(Msg::Source(
-                        "Choose a different data item of the destination type.",
-                        "Chọn mục dữ liệu khác cùng kiểu với mục dữ liệu đích.",
+                        "Choose a value of the same kind as the result.",
+                        "Chọn giá trị cùng loại với kết quả.",
                     ))
                 })?;
                 return Ok(change);
@@ -301,8 +310,8 @@ impl BindingForm {
             && lensweft_editor::workflow::json_pointer::JsonPointer::parse(raw).is_err()
         {
             return Err(locale.label(Msg::Source(
-                "Enter a valid JSON Pointer, e.g. /name.",
-                "Nhập con trỏ JSON hợp lệ, ví dụ /name.",
+                "Enter where the value is, like /name or /lines/0/price.",
+                "Nhập vị trí của giá trị, ví dụ /name hoặc /lines/0/price.",
             )));
         }
         if let Some(recipe) = lensweft_editor::recipe::find(self.entry.id, self.entry.version) {
@@ -356,8 +365,8 @@ impl BindingForm {
                 }
                 Input::Text(text) if text.len() > MAX_LIST_TEXT_BYTES => {
                     return Err(locale.label(Msg::Source(
-                        "Use at most 8192 UTF-8 bytes.",
-                        "Nhập tối đa 8192 byte UTF-8.",
+                        "This text is too long.",
+                        "Văn bản này quá dài.",
                     )));
                 }
                 _ => {}

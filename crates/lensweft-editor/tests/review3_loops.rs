@@ -199,3 +199,37 @@ fn review3_copy_refuses_items_that_a_loop_cannot_declare() {
         Err(EditError::StaleRevision { .. })
     ));
 }
+
+#[test]
+fn neither_loop_can_be_written_by_a_step_in_either_body() {
+    use lensweft_editor::{Binding, Change};
+    let mut d = draft();
+    let before = d.to_bytes().unwrap();
+    let targets: Vec<_> = d
+        .editor()
+        .document()
+        .destinations()
+        .map(|v| v.id.as_str())
+        .collect();
+    assert!(targets.contains(&"one") && targets.contains(&"two"));
+    assert!(!targets.contains(&"word") && !targets.contains(&"letter"));
+    for step in ["clean", "deep"] {
+        for item in ["word", "letter"] {
+            let command = Command::SetBinding {
+                workflow: id("flow"),
+                revision: 4,
+                node_id: id(step),
+                binding: Binding::Field {
+                    action: "text.trim".into(),
+                    version: 1,
+                    change: Change::Output {
+                        key: "text".into(),
+                        value: Some(id(item)),
+                    },
+                },
+            };
+            assert!(d.dispatch(command).is_err());
+            assert_eq!(d.to_bytes().unwrap(), before);
+        }
+    }
+}

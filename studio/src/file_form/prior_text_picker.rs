@@ -7,6 +7,20 @@ pub(super) const CHANGED: Msg = Msg::Source(
     "Choose an earlier Text result that is different from the destination.",
     "Chọn kết quả Text của bước trước khác với mục dữ liệu đích.",
 );
+pub(super) fn choice_caption(
+    variable: &Variable,
+    names: &HashMap<&str, usize>,
+    origin: Msg,
+    locale: Locale,
+) -> String {
+    let name = variable_label(variable, names);
+    if one_field::lists() {
+        name
+    } else {
+        format!("{name} · {}", locale.label(origin))
+    }
+}
+
 pub(super) fn action(entry: &Entry) -> bool {
     matches!((entry.id, entry.version), ("text.trim" | "text.replace", 1))
 }
@@ -232,11 +246,7 @@ impl Row {
             } else {
                 RESULT
             };
-            let caption = format!(
-                "{} · {}",
-                variable_label(variable, &names),
-                locale.label(origin),
-            );
+            let caption = choice_caption(variable, &names, origin, locale);
             self.choices.push((variable.id.clone(), caption));
         }
         if read_text || exists_or_info {

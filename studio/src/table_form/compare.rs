@@ -186,7 +186,7 @@ fn default_column(column: &str, table: &str, suffix: &str) -> String {
 }
 
 fn table_name(side: &Side) -> &str {
-    file_form::field_anatomy::bare(&side.name)
+    &side.name
 }
 
 fn compare_sources(node: &CatalogAction) -> Option<[&Id; 2]> {

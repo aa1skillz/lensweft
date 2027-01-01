@@ -7,6 +7,8 @@ pub mod code_editor;
 mod dv21_preview_test;
 pub mod floating_controller;
 mod graph;
+#[cfg(test)]
+mod import_disclosure_test;
 mod input;
 mod invoice;
 #[path = "ui/value_preview.rs"]

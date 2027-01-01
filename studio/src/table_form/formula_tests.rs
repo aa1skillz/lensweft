@@ -278,3 +278,57 @@ fn form_switch_formula_ignores_parse_refresh(app: &mut TestAppContext) {
     assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
     assert_eq!(after.3, Some(Id::new("finish").unwrap()));
 }
+
+#[gpui::test]
+fn var_set_v3_does_not_offer_the_loop_item(app: &mut TestAppContext) {
+    app.update(crate::ui::init_studio_kit);
+    let (studio, cx) = fixture(app, Locale::En);
+    exit(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let wire = json!({
+        "schema_version":1,"workflow_id":"rows","name":"Rows","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"items","name":"Items","type":"List","scope":"local"},
+            {"id":"item","name":"Loop item","type":"Text","scope":"local"},
+            {"id":"target","name":"Destination","type":"Text","scope":"local"}
+        ],
+        "body":[
+            {"id":"split","kind":"action","action":"text.split","version":1,
+                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a,b"}},
+                          "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
+                "outputs":{"parts":"items"}},
+            {"id":"loop","kind":"for_each","items":"items","item":"item","body":[
+                {"id":"inside","kind":"action","action":"system.log","version":1,
+                    "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"inside"}}},
+                    "outputs":{}}
+            ]}
+        ]
+    });
+    studio.update_in(cx, |s, w, c| {
+        let document = fresh_document(&serde_json::to_vec(&wire).unwrap());
+        s.replace_document(document, "Rows", w, c);
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new("inside").unwrap());
+        let target = draft.target_after_selection();
+        assert_eq!(target.slot.scope.len(), 1);
+    });
+    settle(cx);
+    picker(cx);
+    cx.simulate_input("Calculate a value");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(cx.debug_bounds("formula-line").is_some());
+    write(&studio, cx, "\"a\"");
+    assert_eq!(form(&studio, cx, |f, _| f.kind.gives_a()), Scalar::Text);
+    let candidates = form(&studio, cx, |f, _| f.results.clone());
+    assert!(candidates.iter().any(|(id, _)| id.as_str() == "target"));
+    choose(&studio, cx, Open::Result(0), 0);
+    let chosen = form(&studio, cx, |f, _| f.result[0].variable.clone());
+    assert_ne!(
+        chosen,
+        Some(Id::new("item").unwrap()),
+        "keyboard selects the loop's own item as the destination"
+    );
+}

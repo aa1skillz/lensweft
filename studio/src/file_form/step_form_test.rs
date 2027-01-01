@@ -26,6 +26,82 @@ fn sample(entry: &Entry) -> Option<WorkflowDraft> {
         .or_else(|| steps::add(&steps::ready(), entry.id, entry.version, "step"))
 }
 
+#[test]
+fn examples_for_closed_options_pass_runtime_admission() {
+    use lensweft_catalog::Choices;
+    use lensweft_editor::WorkflowDocument;
+    use lensweft_runtime::runtime_v1::check;
+
+    let mut rejected = Vec::new();
+    let mut offered = 0;
+    for entry in crate::catalog::ENTRIES.iter() {
+        for field in entry.fields() {
+            let closed = matches!(field.choices, Choices::Known(_))
+                || matches!(
+                    (entry.id, field.key),
+                    ("date.parse", "timezone" | "format")
+                        | ("date.format", "locale" | "format")
+                        | ("date.add", "unit")
+                        | ("file.read_text", "encoding")
+                );
+            if !closed {
+                continue;
+            }
+            let example = crate::catalog::words::example(entry.id, field);
+            if example.is_none()
+                && !matches!(
+                    (entry.id, field.key),
+                    ("date.parse", "timezone") | ("date.format", "locale")
+                )
+            {
+                continue;
+            }
+            let workflow = sample(entry).expect("a complete step for the example");
+            let document = workflow.editor().document();
+            let Some(Node::Action {
+                action: Action::Catalog(saved),
+                ..
+            }) = document.body().last()
+            else {
+                panic!("expected a saved catalog action for {}", entry.id);
+            };
+            for locale in [Locale::En, Locale::Vi] {
+                let mut bindings = saved.bindings().clone();
+                if let Some(example) = example {
+                    let words = locale.label(example);
+                    let (_, value) = words.split_once(": ").unwrap();
+                    bindings
+                        .inputs
+                        .insert(field.key.into(), Input::Text(value.to_owned()));
+                } else {
+                    bindings.inputs.remove(field.key);
+                }
+                let mut body = document.body().to_vec();
+                let Some(Node::Action { id, action, .. }) = body.last_mut() else {
+                    panic!("expected a step for the example");
+                };
+                let example_step = id.clone();
+                *action = Action::catalog(entry.id, entry.version, bindings).unwrap();
+                let candidate = WorkflowDocument::with_variables(
+                    document.id().clone(),
+                    document.revision(),
+                    body,
+                    document.variables().to_vec(),
+                )
+                .unwrap();
+                for finding in check(&candidate, &[], true) {
+                    if finding.node.as_ref().is_none_or(|id| id == &example_step) {
+                        rejected.push((entry.id, field.key, locale, finding.failure));
+                    }
+                }
+                offered += 1;
+            }
+        }
+    }
+    assert!(offered >= 12);
+    assert!(rejected.is_empty(), "{rejected:?}");
+}
+
 fn show(studio: &Entity<Studio>, cx: &mut VisualTestContext, workflow: WorkflowDraft) {
     studio.update_in(cx, |s, w, c| {
         s.home = None;
@@ -178,9 +254,13 @@ fn a_brace_or_alt_b_in_a_text_field_chooses_data(app: &mut TestAppContext) {
             text.map(|text| text.read(c).value().to_owned())
         });
         // In the middle of a text it is a character as any other.
-        let kept = (!data).then(|| format!("{typed}{keys}"));
-        assert_eq!(text, kept, "{typed:?} then {keys}");
-        cx.simulate_keystrokes("escape escape");
+        let kept = match data {
+            true => String::new(),
+            false => format!("{typed}{keys}"),
+        };
+        assert_eq!(text, Some(kept), "{typed:?} then {keys}");
+        assert_eq!(form(&studio, cx, |form, _| form.list_open()), data);
+        cx.simulate_keystrokes("escape escape escape");
         frame(cx);
     }
 }

@@ -15,6 +15,7 @@ mod file_path_list;
 pub mod group_join;
 mod if_duplicate;
 pub mod if_rules;
+mod import_subflow;
 mod json;
 pub mod json_pointer;
 mod pdf_pages;
@@ -44,6 +45,11 @@ pub use blocks::StepBlock;
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
 pub use file_path_list::FilePathList;
 pub use if_duplicate::DuplicateIfV2Error;
+pub use import_subflow::{
+    preview_subflow_file, ImportBindingPreview, ImportDefaultPreview, ImportEffect, ImportSetup,
+    ImportStepPreview, ImportSubflowError, ImportSubflowTarget, ImportValueKind,
+    ImportValuePreview, ImportedSubflow, SubflowFileCapabilities, SubflowFilePreview,
+};
 pub use pdf_pages::PdfPageList;
 pub use wait_milliseconds::WaitDurationMillis;
 
@@ -324,6 +330,7 @@ struct CompareEdit {
 enum RecordedEdit {
     Command(Box<Command>),
     Compare(Box<CompareEdit>),
+    Import(Box<import_subflow::ImportEdit>),
 }
 
 /// Dispatched edits that Undo can hand to Redo, newest last.
@@ -857,6 +864,10 @@ impl WorkflowDraft {
                 self.dispatch_edit(*command, true, EditOrigin::Redo)
             }
             RecordedEdit::Compare(compare) => compare.replay(self),
+            RecordedEdit::Import(import) => import.replay(self).map_err(|error| match error {
+                ImportSubflowError::WireSize => DraftEditError::WireTooLarge,
+                _ => DraftEditError::Edit(EditError::InvalidBinding),
+            }),
         };
         if let Err(error) = result {
             self.editor.removed_declarations.extend(released);
