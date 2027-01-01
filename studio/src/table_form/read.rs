@@ -971,6 +971,7 @@ impl Studio {
                 let focus_edit = focus.clone();
                 div()
                     .id("read-file-tile")
+                    .debug_selector(|| "read-file-tile".into())
                     .flex_1()
                     .min_w_0()
                     .role(Role::Button)

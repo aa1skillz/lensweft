@@ -1300,7 +1300,13 @@ fn mounted_w2_csv(app: &mut TestAppContext) {
     });
     let before = studio.read_with(cx, |s, _| snapshot(s));
     settle(cx);
-    browse(cx, &path);
+    // The native headless platform has no system chooser. Admit the synthetic
+    // path through the same handler as a completed dialog.
+    studio.update_in(cx, |s, w, c| {
+        s.take_read_file(path.to_str().unwrap().to_owned(), w, c);
+    });
+    cx.executor().allow_parking();
+    wait(cx);
     assert_eq!(total(&studio, cx), "10 rows, 4 columns");
     let browse = form(&studio, cx, |form, cx| {
         form.blocks(cx)[0].last().unwrap().clone()

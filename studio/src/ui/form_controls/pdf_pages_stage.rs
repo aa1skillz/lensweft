@@ -243,11 +243,20 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         c.notify();
     });
     draw(cx);
-    cx.simulate_keystrokes("a");
-    draw(cx);
+    if !cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+        cx.simulate_keystrokes("ctrl-k");
+        cx.simulate_input("view.actions");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+    }
+    cx.update(|w, c| {
+        let focus = studio.read(c).library_search.focus_handle(c);
+        w.focus(&focus, c);
+    });
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("pdf.extract_pages");
     draw(cx);
-    cx.simulate_keystrokes("enter");
+    crate::studio::predicate_test::click(cx, "library-pdf.extract_pages");
     draw(cx);
     studio.update_in(cx, |s, w, c| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {

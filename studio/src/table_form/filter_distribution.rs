@@ -3,7 +3,7 @@
 use super::*;
 use crate::{input::UndoStageEdit, style::Family};
 use gpui::{RenderOnce, relative};
-use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_base::slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderTrack};
 
 const BINS: usize = 15;
 const MAX_ROWS: usize = 4096;
@@ -133,6 +133,7 @@ impl Distribution {
 
 struct Limit {
     slider: Entity<SliderState>,
+    focus: FocusHandle,
     typed: i32,
     _subscription: Subscription,
 }
@@ -167,18 +168,19 @@ impl RenderOnce for Distribution {
             );
             Limit {
                 slider,
+                focus: cx.focus_handle().tab_stop(true),
                 typed,
                 _subscription: subscription,
             }
         });
-        let slider = state.update(cx, |state, cx| {
+        let (slider, focus) = state.update(cx, |state, cx| {
             if state.typed != typed {
                 state.typed = typed;
                 state
                     .slider
                     .update(cx, |slider, cx| slider.set_value(typed as f32, window, cx));
             }
-            state.slider.clone()
+            (state.slider.clone(), state.focus.clone())
         });
         let limit = slider.read(cx).value().start() as i32;
         let matches = match self.operator {
@@ -199,29 +201,69 @@ impl RenderOnce for Distribution {
             Locale::En => format!("{stayed} of {total} rows stay"),
             Locale::Vi => format!("Giữ {stayed} trong {total} hàng"),
         };
-        let mut bins = [0usize; BINS];
+        let mut bins = [(0usize, 0usize); BINS];
+        let qualifies = |n| match self.operator {
+            RuleOperator::Less => n < limit,
+            RuleOperator::AtMost => n <= limit,
+            RuleOperator::Greater => n > limit,
+            RuleOperator::AtLeast => n >= limit,
+            _ => unreachable!("Only threshold comparisons have a slider"),
+        };
         for n in self.values {
-            bins[(n - min) as usize * (BINS - 1) / (max - min) as usize] += 1;
+            let (all, keep) = &mut bins[(n - min) as usize * (BINS - 1) / (max - min) as usize];
+            *all += 1;
+            *keep += usize::from(qualifies(n) == self.kept);
         }
-        let height = *bins.iter().max().unwrap_or(&1) as f32;
+        let height = bins.iter().map(|(all, _)| *all).max().unwrap_or(1) as f32;
         let tone = self.theme.tone(Family::Table);
         let bars = div()
             .flex()
             .items_end()
             .gap_1()
+            .w_full()
             .h(px(48.))
-            .children(bins.into_iter().map(|n| {
+            .children(bins.into_iter().map(|(all, keep)| {
                 div()
                     .flex_1()
                     .rounded_sm()
-                    .h(px(n as f32 / height * 48.))
+                    .flex()
+                    .items_end()
+                    .overflow_hidden()
+                    .h(px(all as f32 / height * 48.))
                     .bg(rgb(tone.fill))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(keep as f32 / height * 48.))
+                            .bg(rgb(tone.ink)),
+                    )
             }));
         let label = match self.locale {
             Locale::En => format!("{} threshold", self.column),
             Locale::Vi => format!("Ngưỡng của {}", self.column),
         };
         let where_at = (limit.clamp(min, max) - min) as f32 / (max - min) as f32;
+        let focus_pointer = focus.clone();
+        let track = SliderTrack::new(&slider)
+            .w_full()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus_pointer, cx)
+            })
+            .child(
+                SliderIndicator::new(&slider)
+                    .relative()
+                    .w_full()
+                    .child(bars)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(where_at))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(rgb(tone.ink)),
+                    ),
+            );
         div()
             .id("filter-distribution")
             .debug_selector(|| "filter-distribution".into())
@@ -234,25 +276,22 @@ impl RenderOnce for Distribution {
             .gap_2()
             .child(headline(caption, self.theme))
             .child(
-                div().relative().child(bars).child(
-                    div()
-                        .absolute()
-                        .left(relative(where_at))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(tone.ink)),
-                ),
-            )
-            .child(
                 div()
                     .id("filter-threshold")
                     .debug_selector(|| "filter-threshold".into())
+                    .border_1()
+                    .border_color(
+                        if focus.is_focused(window) && window.last_input_was_keyboard() {
+                            rgb(self.theme.focus).into()
+                        } else {
+                            gpui::transparent_black()
+                        },
+                    )
                     .child(
                         Slider::new(&slider)
                             .accessibility_label(label)
-                            .bg(rgb(tone.fill))
-                            .text_color(rgb(tone.ink)),
+                            .track_focus(&focus)
+                            .child(track),
                     ),
             )
             .child(

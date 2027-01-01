@@ -1113,7 +1113,10 @@ A-10,90
     let press = point(bounds.left() + bounds.size.width * 0.35, bounds.center().y);
     let release = point(bounds.left() + bounds.size.width * 0.75, bounds.center().y);
     cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(bounds.center(), MouseButton::Left, Modifiers::default());
+    settle(cx);
     cx.simulate_mouse_move(release, MouseButton::Left, Modifiers::default());
+    settle(cx);
     cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
     wait(cx);
     let value = |cx: &mut VisualTestContext| {

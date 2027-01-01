@@ -3510,6 +3510,7 @@ dependencies = [
  "embed-resource",
  "futures-channel",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-devtools",
  "gpui_platform",
