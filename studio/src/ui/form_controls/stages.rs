@@ -1,6 +1,8 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "scalar_stage.rs"]
+mod scalar_stage;
 #[path = "text_change.rs"]
 mod text_change;
 use crate::ui::form_controls::{Stage, stage_for};
@@ -13,6 +15,7 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     match stage_for(form.entry.id, form.entry.version) {
         Stage::TextChange => text_change::render(form, locale, theme, cx),
+        Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
         Stage::Date if form.entry.id == "date.add" => {
             let literal = |key: &str| {
                 form.rows
