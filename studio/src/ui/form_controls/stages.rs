@@ -1181,8 +1181,11 @@ fn mount(
         _ => "12",
     });
     draw(cx);
-    let apply = cx.debug_bounds("commit-insert").expect("Apply");
-    cx.simulate_click(apply.center(), Default::default());
+    // The selected step applies on submission without an insertion footer.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.step_form_changed(c), "{id} draft");
+        s.submit(w, c);
+    });
     draw(cx);
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -1190,6 +1193,8 @@ fn mount(
         assert_eq!(draft.selected, selected);
         assert_ne!(draft.workflow_bytes(), saved);
     });
+    // Undo the workflow edit, outside the text editor's local history.
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
     cx.simulate_keystrokes("ctrl-z");
     draw(cx);
     studio.read_with(cx, |s, _| {

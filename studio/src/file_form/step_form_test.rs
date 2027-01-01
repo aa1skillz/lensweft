@@ -209,7 +209,11 @@ fn a_new_step_can_keep_its_result_in_a_value_that_is_there(app: &mut TestAppCont
     cx.simulate_click(switch.center(), gpui::Modifiers::default());
     frame(cx);
     assert!(form(&studio, cx, |form, _| form.list_open()));
-    cx.simulate_keystrokes("enter");
+    // Pointer-opened menus start without a highlighted item.
+    cx.simulate_keystrokes("down enter");
+    frame(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
     frame(cx);
     let own = form(&studio, cx, |form, _| {
         form.rows.last().unwrap().active_local().is_some()
