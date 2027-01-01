@@ -150,21 +150,14 @@ fn review3_set_variable_destination_never_offers_a_loop_item(app: &mut TestAppCo
     );
     let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
     select(&studio, cx, "set");
-    // The step shows its form, and what it writes to is one of its fields.
-    let offered = studio.read_with(cx, |s, _| match &s.picker.as_ref()?.phase {
-        Phase::Bindings(form) => { (0..4).map(|row| form.test_choices(row)) }
-            .find(|rows| rows.iter().any(|row| row.starts_with("Two"))),
-        _ => None,
+    studio.read_with(cx, |s, _| {
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("expected the saved destination form");
+        };
+        let offered: Vec<_> = form.test_destinations().map(Id::as_str).collect();
+        assert!(offered.contains(&"two"), "{offered:?}");
+        assert!(!offered.contains(&"part"), "{offered:?}");
     });
-    let offered = offered.expect("the saved destination form");
-    assert!(
-        offered.iter().any(|row| row.starts_with("Two")),
-        "{offered:?}"
-    );
-    assert!(
-        !offered.iter().any(|row| row.starts_with("Part ")),
-        "Set variable offers the loop's own item: {offered:?}"
-    );
 }
 
 /// Buttons of one screen that share an accessible name.
@@ -479,4 +472,39 @@ fn review3_another_list_leaves_an_imported_name_as_it_is(app: &mut TestAppContex
     assert!(studio.update_in(cx, |s, w, c| s.leave_inline(w, c)));
     assert_eq!(body(&studio, cx)[2]["items"], "more");
     assert!(names(&studio, cx).contains(&"Part ".to_owned()));
+}
+
+#[gpui::test]
+fn catalog_destinations_exclude_items_in_outer_and_inner_bodies(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, &nested(), Locale::En, SIZES[0], View::Steps);
+    for (step, depth) in [("trim_file", 1), ("trim_line", 2)] {
+        let mut offered = 0;
+        for entry in crate::catalog::ENTRIES.iter().filter(|entry| {
+            entry.can_insert()
+                && entry
+                    .fields()
+                    .any(|field| field.role == lensweft_catalog::Role::Output)
+        }) {
+            studio.update_in(cx, |s, w, c| {
+                let draft = s.document.editable_mut().unwrap();
+                draft.selected = Some(Id::new(step).unwrap());
+                let target = draft.target_after_selection();
+                assert_eq!(target.slot.scope.len(), depth);
+                s.stage_entry(entry, target, w, c);
+                if let Some(Phase::Bindings(form)) = s.picker.as_ref().map(|p| &p.phase) {
+                    for destination in form.test_destinations() {
+                        offered += 1;
+                        assert!(
+                            !matches!(destination.as_str(), "file" | "line"),
+                            "{}@{} offered {destination:?}",
+                            entry.id,
+                            entry.version
+                        );
+                    }
+                }
+                s.cancel_picker(w, c);
+            });
+        }
+        assert!(offered > 0);
+    }
 }

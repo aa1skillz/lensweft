@@ -693,8 +693,10 @@ fn written(formula: &Formula, known: &[Known], locale: Locale) -> String {
 pub(super) fn results(draft: &Draft) -> Vec<(Id, String)> {
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let fit = { variables.iter() }
-        .filter(|one| one.scope != Scope::Input && VARIABLE_TYPES.contains(&one.ty));
+    let fit = draft
+        .document()
+        .destinations()
+        .filter(|one| VARIABLE_TYPES.contains(&one.ty));
     fit.map(|one| (one.id.clone(), file_form::variable_label(one, &names)))
         .collect()
 }

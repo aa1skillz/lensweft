@@ -1445,12 +1445,12 @@ fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String
     }
 }
 
-/// What the variable in this field holds.
-fn bound_type(
+/// Resolve the declaration by stable ID, never by parsing a decorated caption.
+fn bound_variable<'a>(
     bindings: &Bindings,
     field: &Field,
-    variables: &[Variable],
-) -> Option<lensweft_editor::Scalar> {
+    variables: &'a [Variable],
+) -> Option<&'a Variable> {
     let id = match field.role {
         FieldRole::Output => bindings.outputs.get(field.key)?,
         _ => match bindings.inputs.get(field.key)? {
@@ -1458,7 +1458,7 @@ fn bound_type(
             _ => return None,
         },
     };
-    Some(variables.iter().find(|variable| variable.id == *id)?.ty)
+    variables.iter().find(|variable| variable.id == *id)
 }
 
 fn binding_display(
@@ -2830,6 +2830,13 @@ impl BindingForm {
     pub(super) fn test_choice_id(&self, key: &str) -> Option<&str> {
         let row = self.rows.iter().find(|row| row.field.key == key)?;
         row.selected().map(|(id, _)| id.as_str())
+    }
+
+    pub(super) fn test_destinations(&self) -> impl Iterator<Item = &Id> {
+        self.rows
+            .iter()
+            .filter(|row| row.field.role == FieldRole::Output)
+            .flat_map(|row| row.choices.iter().map(|(id, _)| id))
     }
 
     pub(super) fn test_choices(&self, row: usize) -> Vec<String> {
@@ -6790,6 +6797,8 @@ impl Studio {
             && entry.factory_insert_only())
         .then(crate::catalog::date_parse_v1_fields)
         .flatten();
+        let destinations: std::collections::HashSet<_> =
+            draft.document().destinations().map(|v| &v.id).collect();
         let mut new_values = Vec::new();
         let Some(mut rows): Option<Vec<_>> = fields
             .into_iter()
@@ -6943,8 +6952,10 @@ impl Studio {
                 if let Some(earlier) = earlier {
                     row.choices.extend(earlier.into_iter().filter_map(|id| {
                         let declared=vars.iter().find(|variable| &variable.id==id)?;
-                        let caption=variable_label(declared,&names);
-                        Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
+                        let caption = prior_text_picker::choice_caption(
+                            declared, &names, prior_text_picker::RESULT, locale,
+                        );
+                        Some((id.clone(), caption))
                     }));
                 }
                 if current.is_some()
@@ -6952,9 +6963,10 @@ impl Studio {
                     && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
                 {
                     for item in prior_text_picker::saved_loop_items(draft, entry, f) {
-                        let caption = variable_label(item, &names);
-                        let origin = locale.label(prior_text_picker::LOOP_ITEM);
-                        row.choices.push((item.id.clone(), format!("{caption} · {origin}")));
+                        let caption = prior_text_picker::choice_caption(
+                            item, &names, prior_text_picker::LOOP_ITEM, locale,
+                        );
+                        row.choices.push((item.id.clone(), caption));
                         if current.and_then(|bindings| bindings.inputs.get(f.key))
                             == Some(&Input::Variable(item.id.clone()))
                         {
@@ -6970,23 +6982,13 @@ impl Studio {
                         _ => None,
                     }).collect();
                     for variable in prior_text_picker::saved_incumbents(draft, entry, f, &references, batch) {
-                        let caption = variable_label(variable, &names);
                         let origin = if prior_text_picker::loop_item(draft, &variable.id) {
                             prior_text_picker::LOOP_ITEM
                         } else {
                             prior_text_picker::RESULT
                         };
-                        row.choices.push((variable.id.clone(), format!("{caption} · {}", locale.label(origin))));
-                    }
-                }
-                if f.role == FieldRole::Output {
-                    // A loop writes its own item, so no step may write there.
-                    let chosen = row.selected().map(|(id, _)| id.clone());
-                    row.choices.retain(|(id, _)| !prior_text_picker::loop_item(draft, id));
-                    if let Some(at) =
-                        chosen.and_then(|id| row.choices.iter().position(|(c, _)| c == &id))
-                    {
-                        row.index = row.options.len() + at + 1;
+                        let caption = prior_text_picker::choice_caption(variable, &names, origin, locale);
+                        row.choices.push((variable.id.clone(), caption));
                     }
                 }
                 row.collision = collision;
@@ -7489,6 +7491,16 @@ impl Studio {
                     input
                         .entity()
                         .update(cx, |input, _| input.enable_logical_line_navigation());
+                }
+                // Every specialized picker has finished rebuilding its choices.
+                // Restore selection by ID before adding the new-local sentinel.
+                if f.role == FieldRole::Output {
+                    let chosen = row.selected().map(|(id, _)| id.clone());
+                    row.choices.retain(|(id, _)| destinations.contains(id));
+                    if let Some(id) = chosen {
+                        row.index = row.choices.iter().position(|(key, _)| *key == id)
+                            .map_or(0, |at| row.options.len() + at + 1);
+                    }
                 }
                 if matches!(mode, FormMode::Insert)
                     && offers_ready_results()
@@ -9625,7 +9637,11 @@ impl Studio {
                     .selected()
                     .map(|(_, name)| {
                         let label = selected_alias.map_or(name, |(_, label)| label);
-                        format!("{{{label}}}")
+                        if lists && selected_alias.is_none() {
+                            label.clone()
+                        } else {
+                            format!("{{{label}}}")
+                        }
                     })
                     .unwrap_or_else(|| {
                         if row.input.is_some() {
@@ -9812,14 +9828,13 @@ impl Studio {
                         id,
                         "map-destination-choice-stable-id".into(),
                     )
-                } else if let Some((id, name)) = row.selected().filter(|_| choice.starts_with('{'))
+                } else if let Some((id, name)) =
+                    row.selected().filter(|_| lists || choice.starts_with('{'))
                 {
                     let draft = self.document.editable();
                     let known = draft.into_iter().flat_map(|d| d.document().variables());
                     let ty = known.into_iter().find(|v| &v.id == id).map(|v| v.ty);
-                    let name = field_anatomy::bare(name);
-                    let name = name.split(" · ").next().unwrap_or(name).to_owned();
-                    field_anatomy::held(name, ty, theme)
+                    field_anatomy::held(name.clone(), ty, theme)
                 } else {
                     div().flex_1().truncate().child(choice)
                 };
@@ -11003,15 +11018,9 @@ impl Studio {
                 && (bindings.outputs.contains_key(field.key) && field.role == FieldRole::Output
                     || field.role == FieldRole::Input
                         && matches!(bindings.inputs.get(field.key), Some(Input::Variable(_))));
-            let holds = bound_caption
-                .then(|| bound_type(bindings, field, draft.document().variables()))
-                .flatten();
-            let visible = if bound_caption {
-                field_anatomy::bare(&visible).to_owned()
-            } else {
-                visible
-            };
-            let value_label = field_anatomy::held(visible, holds, theme);
+            let declared = bound_variable(bindings, field, draft.document().variables())
+                .filter(|_| bound_caption);
+            let value_label = field_anatomy::binding_chip(visible, declared, &names, theme);
             // The extra visible text is only the already-admitted declaration
             // caption and scope, never a literal, path or inspected value.
             let value_label =

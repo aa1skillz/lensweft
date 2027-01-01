@@ -33461,3 +33461,40 @@ fn browser_six_mounted_forms_insert_save_and_reopen_offline(app: &mut TestAppCon
         assert_eq!(snapshot(&studio, cx), (authored.clone(), 0));
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_excel_path_chip_keeps_literal_braces(app: &mut TestAppContext) {
+    let (studio, cx) = setup(app);
+    cx.simulate_accessibility_activation();
+    let mut seed = excel_read_workbook_source_fixture();
+    seed["variables"][0]["name"] = json!("Shop");
+    seed["variables"][1]["name"] = json!("{Shop}");
+    seed["body"][1]["inputs"]["path"] = json!({"kind":"variable","id":"made"});
+    mount_excel_read_workbook_source(&studio, cx, &seed, Locale::En);
+    select(cx, 1);
+    assert!(
+        cx.debug_bounds("excel-read-saved-table-declaration")
+            .is_some()
+    );
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let variable = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|v| v.id.as_str() == "made")
+            .unwrap();
+        let entry = crate::catalog::registered_entry("excel.read_file", 1).unwrap();
+        let [path, ..] = lensweft_editor::excel_read_file_v1_fields().unwrap();
+        assert_eq!(draft.selected.as_ref().unwrap().as_str(), "read");
+        assert!(
+            prior_text_picker::saved_source(draft, entry, path, variable, Locale::En).is_some()
+        );
+    });
+    assert!(
+        cx.debug_bounds("field-words {Shop}").is_some(),
+        "saved calculated path chip renders plain Shop: {}",
+        cx.debug_bounds("field-words Shop").is_some(),
+    );
+}

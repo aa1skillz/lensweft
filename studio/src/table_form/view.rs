@@ -654,7 +654,6 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let bare = |name: &str| file_form::field_anatomy::bare(name).to_owned();
         let locale = form.place.locale;
         let label = locale.label(Msg::Source("Rows from", "Hàng lấy từ"));
         let known = form.place.known.as_ref().map(|(table, _)| table);
@@ -663,7 +662,7 @@ impl Studio {
                 place: Open::Source(0),
                 id: "table-form-source-choice".into(),
                 label: label.into(),
-                words: bare(source).into(),
+                words: source.to_owned().into(),
                 chosen: form
                     .sources
                     .iter()
@@ -671,7 +670,7 @@ impl Studio {
                 items: form
                     .sources
                     .iter()
-                    .map(|(_, name)| bare(name).into())
+                    .map(|(_, name)| name.clone().into())
                     .collect(),
             };
             let pick: Pick = Rc::new(|form, at, _, _| {
@@ -682,8 +681,11 @@ impl Studio {
             let list = self.choice(form, choices, &form.source, parts, pick, cx);
             div().w_full().child(list)
         } else {
-            let held =
-                file_form::field_anatomy::held(bare(source), Some(Scalar::DataTable), parts.theme);
+            let held = file_form::field_anatomy::held(
+                source.to_owned(),
+                Some(Scalar::DataTable),
+                parts.theme,
+            );
             div().child(held)
         };
         // The mark stands beside the label. The news needs a line of its own.
@@ -818,13 +820,12 @@ impl Studio {
             .variable
             .as_ref()
             .map(|id| named.items.iter().position(|(known, _)| known == id));
-        let shown = |name: &str| file_form::field_anatomy::bare(name).to_owned();
         let mut items: Vec<SharedString> = match (&form.kind, place) {
             (Kind::Read(read), Open::File) => read.path_menu_labels(form.place.locale),
             _ => named
                 .items
                 .iter()
-                .map(|(_, name)| shown(name).into())
+                .map(|(_, name)| name.clone().into())
                 .collect(),
         };
         if chosen.is_some() {
@@ -839,7 +840,7 @@ impl Studio {
             items,
         };
         let held = chosen
-            .map(|at| at.map_or_else(|| named.gone.to_owned(), |at| shown(&named.items[at].1)));
+            .map(|at| at.map_or_else(|| named.gone.to_owned(), |at| named.items[at].1.clone()));
         let known = named.items;
         let pick: Pick = Rc::new(move |form, at, window, cx| {
             let Some(field) = find(form) else { return };
