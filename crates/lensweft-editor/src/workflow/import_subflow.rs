@@ -1,4 +1,13 @@
 //! Import a saved workflow through the same bounded projection as Studio Open.
+mod effects;
+mod preview;
+
+pub use effects::ImportEffect;
+pub use preview::{
+    preview_subflow_file, ImportDefaultPreview, ImportStepPreview, ImportValueKind,
+    ImportValuePreview, SubflowFileCapabilities, SubflowFilePreview,
+};
+
 use std::collections::{HashMap, HashSet};
 
 use lensweft_catalog::{self as catalog, FieldType, Kind, Role};
@@ -32,6 +41,11 @@ pub enum ImportSubflowError {
     FileDepth,
     UnsupportedVersion,
     UnsupportedContent,
+    UnclassifiedAction,
+    BrowserProfile,
+    UnsafeName,
+    StepLimit,
+    VariableLimit,
     SubflowLimit,
     PlanLimit,
     WireSize,
@@ -63,6 +77,26 @@ impl ImportSubflowError {
             Self::UnsupportedContent => (
                 "This file contains steps or settings that cannot be imported.",
                 "Tệp có bước hoặc thiết lập chưa thể nhập.",
+            ),
+            Self::UnclassifiedAction => (
+                "An action in this file has no import safety classification.",
+                "Tệp có thao tác chưa được phân loại an toàn khi nhập.",
+            ),
+            Self::BrowserProfile => (
+                "A browser launch uses a saved profile. Remove that step before importing.",
+                "Bước mở trình duyệt dùng hồ sơ đã lưu. Hãy bỏ bước này trước khi nhập.",
+            ),
+            Self::UnsafeName => (
+                "A name contains a control or bidirectional character.",
+                "Tên có ký tự điều khiển hoặc ký tự định hướng văn bản.",
+            ),
+            Self::StepLimit => (
+                "A workflow import can contain at most 256 steps across all definitions.",
+                "Quy trình nhập có thể chứa tối đa 256 bước trong tất cả định nghĩa.",
+            ),
+            Self::VariableLimit => (
+                "A workflow import can contain at most 256 variables across all definitions.",
+                "Quy trình nhập có thể chứa tối đa 256 biến trong tất cả định nghĩa.",
             ),
             Self::SubflowLimit => (
                 "A workflow can contain at most 64 subflows.",
@@ -104,58 +138,16 @@ impl std::fmt::Display for ImportSubflowError {
 
 impl std::error::Error for ImportSubflowError {}
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SubflowFileCapabilities {
-    pub reads_files: bool,
-    /// Includes deleting or moving files.
-    pub writes_files: bool,
-    pub calls_web_servers: bool,
-    /// Includes steps that use or close a browser.
-    pub opens_browser: bool,
-    pub runs_python: bool,
-    pub runs_javascript: bool,
-    pub controls_excel_or_desktop: bool,
-}
-
-impl SubflowFileCapabilities {
-    fn include(&mut self, action: &catalog::Action) -> Result<(), ImportSubflowError> {
-        for capability in action.capabilities {
-            match *capability {
-                "file.read" => self.reads_files = true,
-                "file.write" | "file.delete" => self.writes_files = true,
-                "network.request" => self.calls_web_servers = true,
-                "browser.control" | "browser.inspect" | "browser.navigate" | "browser.session" => {
-                    self.opens_browser = true;
-                }
-                "browser.script" => {
-                    self.opens_browser = true;
-                    self.runs_javascript = true;
-                }
-                "script.python" => self.runs_python = true,
-                "script.javascript" => self.runs_javascript = true,
-                "office.excel" | "office.word" | "desktop.control" | "desktop.input"
-                | "desktop.inspect" | "process.launch" | "process.stop" | "process.inspect"
-                | "screen.capture" | "clipboard.read" | "clipboard.write" => {
-                    self.controls_excel_or_desktop = true;
-                }
-                "queue.enqueue" | "queue.read" | "system.inspect" | "user.prompt"
-                | "user.notify" => {}
-                // New capabilities need a deliberate disclosure decision.
-                _ => return Err(ImportSubflowError::UnsupportedContent),
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportSetup {
     /// The containing document ID (the source workflow ID before import).
     pub subflow: Id,
     pub step: Id,
     pub action: &'static str,
-    /// Exact wire field removed from that step, with no account ID or value.
+    /// Exact wire field removed from that step.
     pub field: String,
+    /// The escaped sign-in name for review. Only the preview includes it.
+    pub display_sign_in: Option<String>,
 }
 
 impl ImportSetup {
@@ -168,29 +160,11 @@ impl ImportSetup {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubflowFilePreview {
-    pub name: String,
-    pub inputs: Vec<Variable>,
-    pub outputs: Vec<Variable>,
-    /// Authored steps, including controls and calls, counted once per document.
-    pub step_count: usize,
-    pub nested_subflows: usize,
-    pub capabilities: SubflowFileCapabilities,
-    /// Fields that will be removed and will need setup in the new workflow.
-    pub setup: Vec<ImportSetup>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportedSubflow {
     pub subflow: Id,
     pub call: Id,
     /// Fields removed in this edit, identified by the new document and step IDs.
     pub setup: Vec<ImportSetup>,
-}
-
-pub fn preview_subflow_file(bytes: &[u8]) -> Result<SubflowFilePreview, ImportSubflowError> {
-    let source = read_file(bytes)?;
-    inspect(&source)
 }
 
 fn read_file(bytes: &[u8]) -> Result<WorkflowDraft, ImportSubflowError> {
@@ -215,45 +189,36 @@ fn documents(root: &WorkflowDocument) -> impl Iterator<Item = &WorkflowDocument>
         .chain([root])
 }
 
-fn inspect(source: &WorkflowDraft) -> Result<SubflowFilePreview, ImportSubflowError> {
-    let root = source.editor.document();
-    let ports = |scope| {
-        root.variables()
-            .iter()
-            .filter(move |var| var.scope == scope)
-            .cloned()
-    };
-    let mut preview = SubflowFilePreview {
-        name: source.name().to_owned(),
-        inputs: ports(Scope::Input).collect(),
-        outputs: ports(Scope::Output).collect(),
-        step_count: 0,
-        nested_subflows: root.subflows().len(),
-        capabilities: SubflowFileCapabilities::default(),
-        setup: Vec::new(),
-    };
-    for document in documents(root) {
-        for node in all_nodes(document.body()) {
-            preview.step_count += 1;
-            if let Node::Action { id, action } = node {
-                let descriptor = descriptor(action)?;
-                preview.capabilities.include(descriptor)?;
-                if let Action::Catalog(action) = action {
-                    for field in connection_fields(descriptor) {
-                        if action.bindings.inputs.contains_key(field) {
-                            preview.setup.push(ImportSetup {
-                                subflow: document.id().clone(),
-                                step: id.clone(),
-                                action: action.id,
-                                field: format!("inputs.{field}"),
-                            });
-                        }
-                    }
-                }
-            }
+// Bound authored steps and declarations even in unused definitions. This is
+// separate from the runtime bound on expanded Call occurrences.
+const MAX_IMPORTED_STEPS: usize = 256;
+const MAX_IMPORTED_VARIABLES: usize = 256;
+
+#[derive(Default)]
+struct ImportBudget {
+    steps: usize,
+    variables: usize,
+}
+
+impl ImportBudget {
+    fn of(root: &WorkflowDocument) -> Self {
+        let mut budget = Self::default();
+        for document in documents(root) {
+            budget.steps += all_nodes(document.body()).count();
+            budget.variables += document.variables().len();
         }
+        budget
     }
-    Ok(preview)
+
+    fn check(&self) -> Result<(), ImportSubflowError> {
+        if self.steps > MAX_IMPORTED_STEPS {
+            return Err(ImportSubflowError::StepLimit);
+        }
+        if self.variables > MAX_IMPORTED_VARIABLES {
+            return Err(ImportSubflowError::VariableLimit);
+        }
+        Ok(())
+    }
 }
 
 fn descriptor(action: &Action) -> Result<&'static catalog::Action, ImportSubflowError> {
@@ -279,19 +244,26 @@ impl WorkflowDraft {
     pub fn import_subflow_file(
         &mut self,
         target: &ImportSubflowTarget,
-        bytes: &[u8],
+        preview: &SubflowFilePreview,
     ) -> Result<ImportedSubflow, ImportSubflowError> {
         self.editor
             .check_target(&target.slot.workflow, target.slot.revision)
             .map_err(|_| ImportSubflowError::Target)?;
-        let source = read_file(bytes)?;
+        let source = read_file(preview.bytes())?;
         let root = self.editor.document();
         let incoming = source.editor.document();
         if root.subflows().len() + incoming.subflows().len() + 1 > MAX_SUBFLOWS {
             return Err(ImportSubflowError::SubflowLimit);
         }
 
-        let mut preview = inspect(&source)?;
+        let existing = ImportBudget::of(root);
+        let imported = ImportBudget::of(incoming);
+        ImportBudget {
+            steps: existing.steps + imported.steps + 1,
+            variables: existing.variables + imported.variables,
+        }
+        .check()?;
+
         let mut ids = ImportIds::new(self, &source);
         let mut variables = HashMap::new();
         let mut subflow_ids = HashMap::new();
@@ -335,10 +307,19 @@ impl WorkflowDraft {
         }
         subflows.push(copy.subflow(name, incoming, source.metadata.look())?);
 
-        for setup in &mut preview.setup {
-            setup.subflow = mapped(&subflow_ids, &setup.subflow)?;
-            setup.step = mapped(&nodes, &setup.step)?;
-        }
+        let setup = preview
+            .setup()
+            .iter()
+            .map(|removed| {
+                Ok(ImportSetup {
+                    subflow: mapped(&subflow_ids, &removed.subflow)?,
+                    step: mapped(&nodes, &removed.step)?,
+                    action: removed.action,
+                    field: removed.field.clone(),
+                    display_sign_in: None,
+                })
+            })
+            .collect::<Result<_, ImportSubflowError>>()?;
         ImportEdit {
             owner: target.owner.clone(),
             command: Command::InsertCall {
@@ -354,7 +335,7 @@ impl WorkflowDraft {
         Ok(ImportedSubflow {
             subflow,
             call,
-            setup: preview.setup,
+            setup,
         })
     }
 }

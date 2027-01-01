@@ -1159,7 +1159,10 @@ fn extraction_rejects_exposing_a_table_previously_written_in_a_loop() {
 
 #[test]
 fn a_workflow_imported_from_file_runs_like_the_original() {
-    use lensweft_editor::{workflow::ImportSubflowTarget, Command, InsertionSlot, Node};
+    use lensweft_editor::{
+        workflow::{preview_subflow_file, ImportSubflowTarget},
+        Command, InsertionSlot, Node,
+    };
 
     let next = subflow(
         "next",
@@ -1224,7 +1227,8 @@ fn a_workflow_imported_from_file_runs_like_the_original() {
                 right: None,
             },
         };
-        let imported = draft.import_subflow_file(&target, &source).unwrap();
+        let preview = preview_subflow_file(&source).unwrap();
+        let imported = draft.import_subflow_file(&target, &preview).unwrap();
         let doc = draft.editor().document();
         let output = doc
             .subflow(&imported.subflow)

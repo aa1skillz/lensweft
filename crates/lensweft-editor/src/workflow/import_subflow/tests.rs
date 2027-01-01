@@ -1,54 +1,41 @@
-use super::*;
+use super::{catalog, effects::effects, ImportEffect, ImportSubflowError, Kind};
 
 #[test]
-fn every_catalog_action_and_current_version_has_a_preview_classification() {
-    let mut all = SubflowFileCapabilities::default();
+fn every_catalog_action_profile_has_an_exact_import_classification() {
+    // Current legacy and alternate versions all lie in this range. Also
+    // include the declared catalogue version for any later action.
     for entry in catalog::ENTRIES {
-        let action = match &entry.kind {
-            Kind::Action(action) => action,
+        let primary = match &entry.kind {
+            Kind::Action(action) => action.version,
             Kind::Control(_) => continue,
         };
-        // Later versions may change the capabilities or credential fields.
-        for version in 1..=action.version.max(3) {
-            if let Ok(profile) = catalog::resolve(entry.id, Some(version)) {
-                let Kind::Action(profile) = &profile.kind else {
-                    panic!("expected action")
-                };
-                all.include(profile)
-                    .unwrap_or_else(|_| panic!("{}@{version}", entry.id));
+        for version in (1..=255).chain([primary]) {
+            if catalog::resolve(entry.id, Some(version)).is_ok() {
+                effects(entry.id, version).unwrap_or_else(|_| panic!("{}@{version}", entry.id));
             }
         }
     }
     assert_eq!(
-        all,
-        SubflowFileCapabilities {
-            reads_files: true,
-            writes_files: true,
-            calls_web_servers: true,
-            opens_browser: true,
-            runs_python: true,
-            runs_javascript: true,
-            controls_excel_or_desktop: true,
-        }
+        effects("script.javascript", 4),
+        Err(ImportSubflowError::UnclassifiedAction)
     );
+    assert_eq!(
+        effects("unknown.example", 1),
+        Err(ImportSubflowError::UnclassifiedAction)
+    );
+}
 
-    type Flag = fn(&SubflowFileCapabilities) -> bool;
-    let cases: [(Flag, &str); 8] = [
-        (|c| c.reads_files, "file.read_text"),
-        (|c| c.writes_files, "file.delete"),
-        (|c| c.calls_web_servers, "http.download"),
-        (|c| c.opens_browser, "browser.launch"),
-        (|c| c.runs_python, "script.python"),
-        (|c| c.runs_javascript, "script.javascript"),
-        (|c| c.controls_excel_or_desktop, "excel.open"),
-        (|c| c.controls_excel_or_desktop, "desktop.click"),
-    ];
-    for (has, id) in cases {
-        let Kind::Action(action) = &catalog::lookup(id).unwrap().kind else {
-            panic!("expected action")
-        };
-        let mut capabilities = SubflowFileCapabilities::default();
-        capabilities.include(action).unwrap();
-        assert!(has(&capabilities), "{id}");
-    }
+#[test]
+fn script_delete_and_program_effects_are_distinguished() {
+    use ImportEffect::*;
+
+    assert_eq!(effects("script.javascript", 2).unwrap(), [RunJavaScript]);
+    assert_eq!(effects("script.python", 2).unwrap(), [RunPython]);
+    assert_eq!(effects("file.delete", 1).unwrap(), [DeleteFiles]);
+    assert_eq!(
+        effects("file.move", 1).unwrap(),
+        [ReadFiles, WriteFiles, DeleteFiles]
+    );
+    assert_eq!(effects("desktop.launch", 1).unwrap(), [StartProgram]);
+    assert_eq!(effects("desktop.click", 1).unwrap(), [ControlDesktop]);
 }

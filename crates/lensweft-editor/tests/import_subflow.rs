@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use lensweft_catalog::{HTTP_GET_VERSION, HTTP_REQUEST_ID};
 use lensweft_editor::{
     workflow::{
-        decode, preview_subflow_file, ImportSubflowError, ImportSubflowTarget, OpenedWorkflow,
-        WorkflowDraft, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
+        decode, preview_subflow_file, ImportEffect, ImportSubflowError, ImportSubflowTarget,
+        ImportValueKind, OpenedWorkflow, WorkflowDraft, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
     },
     Branch, BranchStep, Command, Id, Input, InsertionSlot, Node, Scalar, Scope, MAX_CONTROL_DEPTH,
     MAX_SUBFLOWS,
@@ -81,9 +81,8 @@ fn gap(draft: &WorkflowDraft) -> ImportSubflowTarget {
 }
 
 fn import(draft: &mut WorkflowDraft, source: &Value) -> lensweft_editor::workflow::ImportedSubflow {
-    draft
-        .import_subflow_file(&gap(draft), &bytes(source))
-        .unwrap()
+    let preview = preview_subflow_file(&bytes(source)).unwrap();
+    draft.import_subflow_file(&gap(draft), &preview).unwrap()
 }
 
 fn editable_source() -> Value {
@@ -136,18 +135,18 @@ fn imports_ports_and_remaps_calls_labels_positions_and_blocks_on_each_copy() {
     let mut draft = open(&source);
     let before = draft.to_bytes().unwrap();
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
-    assert_eq!(preview.name, "Sample");
-    assert_eq!(preview.step_count, 3);
-    assert_eq!(preview.nested_subflows, 1);
+    assert_eq!(preview.name(), "Sample");
+    assert_eq!(preview.step_count(), 3);
+    assert_eq!(preview.nested_subflows(), 1);
     assert_eq!(
         preview
-            .inputs
+            .inputs()
             .iter()
             .map(|port| port.ty)
             .collect::<Vec<_>>(),
         [Scalar::Text, Scalar::FilePath, Scalar::Boolean]
     );
-    assert_eq!(preview.outputs[0].ty, Scalar::Text);
+    assert_eq!(preview.outputs()[0].ty, Scalar::Text);
     assert_eq!(draft.to_bytes().unwrap(), before);
 
     let first = import(&mut draft, &source);
@@ -243,7 +242,8 @@ fn puts_the_call_in_the_exact_branch_of_an_existing_subflow() {
     }];
     target.slot.left = Some(id("first"));
     target.slot.right = Some(id("last"));
-    let imported = draft.import_subflow_file(&target, &bytes(&flow())).unwrap();
+    let preview = preview_subflow_file(&bytes(&flow())).unwrap();
+    let imported = draft.import_subflow_file(&target, &preview).unwrap();
     let doc = draft.editor().document();
     let body = doc.subflow(&id("owner")).unwrap().document.body();
     let then = body[0].branch(Branch::Then).unwrap();
@@ -253,7 +253,7 @@ fn puts_the_call_in_the_exact_branch_of_an_existing_subflow() {
     );
     let before = draft.to_bytes().unwrap();
     assert_eq!(
-        draft.import_subflow_file(&target, &bytes(&flow())),
+        draft.import_subflow_file(&target, &preview),
         Err(ImportSubflowError::Target)
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
@@ -262,10 +262,9 @@ fn puts_the_call_in_the_exact_branch_of_an_existing_subflow() {
 fn refused(dest: &Value, source: &[u8], expected: ImportSubflowError) {
     let mut draft = open(dest);
     let before = draft.to_bytes().unwrap();
-    assert_eq!(
-        draft.import_subflow_file(&gap(&draft), source),
-        Err(expected)
-    );
+    let result = preview_subflow_file(source)
+        .and_then(|preview| draft.import_subflow_file(&gap(&draft), &preview));
+    assert_eq!(result, Err(expected));
     assert_eq!(draft.to_bytes().unwrap(), before);
     assert!(!draft.editor().can_undo());
 }
@@ -339,7 +338,7 @@ fn refuses_source_and_merged_subflow_count_and_expanded_step_count() {
     assert_eq!(
         preview_subflow_file(&bytes(&source))
             .unwrap()
-            .nested_subflows,
+            .nested_subflows(),
         MAX_SUBFLOWS
     );
     refused(&flow(), &bytes(&source), ImportSubflowError::SubflowLimit);
@@ -422,16 +421,35 @@ fn reports_and_drops_nested_machine_connection_without_dropping_the_step() {
     source["subflows"] = json!([inner]);
     source["body"] = json!([call("ask", "service", json!({}), json!({}))]);
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
-    assert!(preview.capabilities.calls_web_servers);
-    assert_eq!(preview.setup.len(), 1);
-    assert_eq!(preview.setup[0].field, "inputs.connection");
-    assert_eq!(preview.setup[0].step, id("request"));
+    assert!(preview.capabilities().calls_web_servers);
+    assert_eq!(preview.setup().len(), 1);
+    assert_eq!(preview.setup()[0].field, "inputs.connection");
+    assert_eq!(preview.setup()[0].step, id("request"));
+    assert_eq!(
+        preview.setup()[0].display_sign_in.as_deref(),
+        Some("synthetic-connection")
+    );
+    let request = preview
+        .steps()
+        .iter()
+        .find(|step| step.step == id("request"))
+        .unwrap();
+    assert_eq!(request.effects, &[ImportEffect::CallWebServers]);
+    assert!(request
+        .inputs
+        .iter()
+        .any(|input| input.kind == ImportValueKind::Address && input.value == "synthetic"));
+    assert!(request
+        .inputs
+        .iter()
+        .any(|input| input.kind == ImportValueKind::Path && input.value == "/fixture"));
 
     let mut draft = open(&flow());
     let imported = import(&mut draft, &source);
     assert_eq!(imported.setup.len(), 1);
     assert_eq!(imported.setup[0].field, "inputs.connection");
     assert_eq!(imported.setup[0].action, HTTP_REQUEST_ID);
+    assert!(imported.setup[0].display_sign_in.is_none());
     let doc = draft.editor().document();
     let step = &doc
         .subflow(&imported.setup[0].subflow)
@@ -476,33 +494,27 @@ fn preview_descends_through_both_arms_of_an_if() {
             "encoding":literal("Text","utf-8")}),json!({"text":"contents"}))],
         "else":[log("note")]}]);
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
-    assert_eq!(preview.step_count, 3);
-    assert!(preview.capabilities.reads_files);
-    assert!(!preview.capabilities.writes_files);
+    assert_eq!(preview.step_count(), 3);
+    assert!(preview.capabilities().reads_files);
+    assert!(!preview.capabilities().writes_files);
 }
 
 #[test]
-fn remaps_table_row_columns_and_browser_session_references() {
+fn remaps_every_part_of_a_table_row_column_on_save_and_reopen() {
     let mut source = flow();
     source["variables"] = json!([
         var("table", "DataTable", "input"),
         var("index", "Text", "local"),
-        var("cell", "Text", "local"),
-        var("session", "BrowserSession", "local")
+        var("cell", "Text", "local")
     ]);
     source["body"] = json!([
-        action("start","browser.launch",1,
-            json!({"profile":literal("Text","fixture"),"headless":literal("Boolean",true)}),
-            json!({"session":"session"})),
         {"kind":"for_each","id":"rows","version":2,"items":"table","item":"index",
          "cells":[{"column":{"table_id":"table","provider_id":"p","schema_id":"s",
              "schema_revision":"r","column_id":"Name"},"item":"cell"}],
-         "body":[action("notice","system.log",1,json!({"message":from("cell")}),json!({}))]},
-        action("close","browser.close",1,json!({"session":from("session")}),json!({}))
+         "body":[action("notice","system.log",1,json!({"message":from("cell")}),json!({}))]}
     ]);
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
-    assert_eq!(preview.step_count, 4);
-    assert!(preview.capabilities.opens_browser);
+    assert_eq!(preview.step_count(), 2);
     let OpenedWorkflow::Editable(mut draft) =
         lensweft_editor::workflow::column_identity::saved::decode_for_run(&bytes(&source)).unwrap()
     else {
@@ -512,23 +524,23 @@ fn remaps_table_row_columns_and_browser_session_references() {
     let copied = draft.open_subflow(&imported.subflow).unwrap();
     let doc = copied.editor().document();
     let table = &doc.variables()[0].id;
-    let session = &doc.variables()[3].id;
     assert_ne!(table, &id("table"));
-    assert_ne!(session, &id("session"));
-    let Node::ForEach { items, cells, .. } = &doc.body()[1] else {
+    let Node::ForEach { items, cells, .. } = &doc.body()[0] else {
         panic!("the row loop was copied");
     };
     assert_eq!(items, table);
-    let wire: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
-    let subflow_body = &wire["subflows"][0]["body"];
-    assert_eq!(
-        subflow_body[1]["cells"][0]["column"]["table_id"].as_str(),
-        Some(table.as_str())
-    );
     assert_eq!(cells[0].item, doc.variables()[2].id);
+    let saved = draft.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(reopened) =
+        lensweft_editor::workflow::column_identity::saved::decode_for_run(&saved).unwrap()
+    else {
+        panic!("an imported table workflow must reopen");
+    };
+    let wire: Value = serde_json::from_slice(&reopened.to_bytes().unwrap()).unwrap();
     assert_eq!(
-        subflow_body[2]["inputs"]["session"]["id"].as_str(),
-        Some(session.as_str())
+        wire["subflows"][0]["body"][0]["cells"][0]["column"],
+        json!({"table_id":table.as_str(),"provider_id":"p","schema_id":"s",
+            "schema_revision":"r","column_id":"Name"})
     );
 }
 
@@ -540,8 +552,9 @@ fn refusal_preserves_redo_and_revision_exhaustion_is_typed() {
     let before = draft.to_bytes().unwrap();
     let mut target = gap(&draft);
     target.slot.left = Some(id("missing"));
+    let preview = preview_subflow_file(&bytes(&flow())).unwrap();
     assert_eq!(
-        draft.import_subflow_file(&target, &bytes(&flow())),
+        draft.import_subflow_file(&target, &preview),
         Err(ImportSubflowError::Target)
     );
     assert_eq!(draft.to_bytes().unwrap(), before);
@@ -551,4 +564,145 @@ fn refusal_preserves_redo_and_revision_exhaustion_is_typed() {
     let mut dest = flow();
     dest["revision"] = json!(u64::MAX);
     refused(&dest, &bytes(&flow()), ImportSubflowError::HistoryLimit);
+}
+
+#[test]
+fn javascript_v2_is_visible_in_the_preview_even_without_catalogue_capabilities() {
+    let mut source = flow();
+    source["variables"] = json!([var("result", "Integer", "output")]);
+    source["body"] = json!([action(
+        "script",
+        "script.javascript",
+        2,
+        json!({"script":literal("JSON",json!({"code":"return {answer: 7};",
+            "inputs":[],"results":[{"name":"answer","type":"Integer"}],"seconds":10}))}),
+        json!({"answer":"result"})
+    )]);
+    let preview = preview_subflow_file(&bytes(&source)).unwrap();
+    assert!(preview.capabilities().runs_javascript);
+}
+
+#[test]
+fn refuses_a_named_browser_profile_before_import() {
+    let mut source = flow();
+    source["variables"] = json!([var("session", "BrowserSession", "local")]);
+    source["body"] = json!([
+        action(
+            "start",
+            "browser.launch",
+            1,
+            json!({"profile":literal("Text","fixture"),"headless":literal("Boolean",true)}),
+            json!({"session":"session"})
+        ),
+        action(
+            "close",
+            "browser.close",
+            1,
+            json!({"session":from("session")}),
+            json!({})
+        )
+    ]);
+    refused(&flow(), &bytes(&source), ImportSubflowError::BrowserProfile);
+}
+
+#[test]
+fn refuses_oversized_uncalled_definitions_and_the_combined_budget() {
+    let mut inner = nested("unused");
+    inner["body"] = json!((0..257)
+        .map(|i| log(&format!("step-{i}")))
+        .collect::<Vec<_>>());
+    let mut source = flow();
+    source["subflows"] = json!([inner]);
+    refused(&flow(), &bytes(&source), ImportSubflowError::StepLimit);
+
+    source["subflows"][0]["body"] = json!([]);
+    source["subflows"][0]["variables"] = json!((0..257)
+        .map(|i| var(&format!("source-{i}"), "Text", "local"))
+        .collect::<Vec<_>>());
+    refused(&flow(), &bytes(&source), ImportSubflowError::VariableLimit);
+
+    source["subflows"][0]["variables"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let mut dest = flow();
+    dest["variables"] = json!([var("destination", "Text", "local")]);
+    refused(&dest, &bytes(&source), ImportSubflowError::VariableLimit);
+
+    source["subflows"][0]["variables"] = json!([]);
+    source["subflows"][0]["body"] = json!((0..255)
+        .map(|i| log(&format!("step-{i}")))
+        .collect::<Vec<_>>());
+    dest["body"] = json!([log("destination")]);
+    refused(&dest, &bytes(&source), ImportSubflowError::StepLimit);
+    let mut empty = open(&flow());
+    import(&mut empty, &source);
+}
+
+#[test]
+fn refuses_controls_and_bidi_in_names() {
+    let mut source = flow();
+    for name in ["line\nbreak", "hidden\u{202e}direction", "mark\u{061c}"] {
+        source["name"] = json!(name);
+        refused(&flow(), &bytes(&source), ImportSubflowError::UnsafeName);
+    }
+}
+
+#[test]
+fn import_uses_the_snapshot_even_after_the_original_bytes_change() {
+    let mut source = flow();
+    source["name"] = json!("Reviewed");
+    source["body"] = json!([log("before")]);
+    let mut raw = bytes(&source);
+    let preview = preview_subflow_file(&raw).unwrap();
+    source["name"] = json!("Replacement");
+    source["body"] = json!([log("after")]);
+    raw.clear();
+    raw.extend(bytes(&source));
+
+    let mut draft = open(&flow());
+    let imported = draft.import_subflow_file(&gap(&draft), &preview).unwrap();
+    let imported_document = draft.open_subflow(&imported.subflow).unwrap();
+    assert_eq!(imported_document.name(), "Reviewed");
+    assert_eq!(preview.id(), &id("sample"));
+    let replacement = preview_subflow_file(&raw).unwrap();
+    assert_eq!(replacement.name(), "Replacement");
+    assert_eq!(replacement.steps()[0].step, id("after"));
+}
+
+#[test]
+fn preview_explains_stop_and_python_and_shows_full_escaped_source_and_defaults() {
+    let mut source = flow();
+    let mut default = var("input", "Text", "input");
+    default["default"] = json!({"type":"Text","value":"a\u{200f}\t\\"});
+    source["variables"] = json!([default]);
+
+    let mut inner = nested("script-helper");
+    inner["body"] = json!([
+        action("python", "script.python", 2,
+            json!({"script":literal("JSON",json!({"code":"# a\u{202e}\n# b\u{001b}",
+                "inputs":[],"results":[],"seconds":10}))}),json!({})),
+        {"id":"stop","kind":"stop","version":1}
+    ]);
+    source["subflows"] = json!([inner]);
+    source["body"] = json!([call("invoke", "script-helper", json!({}), json!({}))]);
+
+    let preview = preview_subflow_file(&bytes(&source)).unwrap();
+    assert_eq!(preview.defaults()[0].input, id("input"));
+    assert_eq!(preview.defaults()[0].value, "a\\u{200f}\\t\\\\");
+    assert_eq!(preview.step_count(), 3);
+    assert_eq!(preview.steps()[0].callee, Some(id("script-helper")));
+    let python = &preview.steps()[1];
+    assert_eq!(python.workflow, id("script-helper"));
+    assert_eq!(python.action, "script.python");
+    assert_eq!(python.version, 2);
+    assert_eq!(python.source.as_deref(), Some("# a\\u{202e}\\n# b\\u{1b}"));
+    assert_eq!(
+        python.effects[0].notice(lensweft_catalog::Locale::En),
+        Some("Python runs with your own rights")
+    );
+    assert_eq!(
+        preview.steps()[2].effects[0].notice(lensweft_catalog::Locale::En),
+        Some("Stop ends the calling workflow")
+    );
 }

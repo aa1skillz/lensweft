@@ -1473,24 +1473,7 @@ fn encode_body(
                     ..
                 } => {
                     let inputs = inputs.iter().map(|(key, input)| {
-                        let wire = match input {
-                            Input::TextParts(parts) => encode_parts(parts),
-                            Input::Text(text) => typed_literal("Text", text),
-                            Input::FilePath(path) => typed_literal("FilePath", path),
-                            Input::FolderPath(path) => typed_literal("FolderPath", path),
-                            Input::Boolean(flag) => typed_literal("Boolean", flag),
-                            Input::Integer(number) => typed_literal("Integer", number),
-                            Input::Date(date) => typed_literal("Date", date.to_string()),
-                            Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
-                            // `check_call` admits no other value.
-                            Input::Duration(_)
-                            | Input::Json(_)
-                            | Input::PdfPageList(_)
-                            | Input::FilePathList(_)
-                            | Input::TargetRef(_) => {
-                                return Err(WorkflowError::Invalid("value of a call"));
-                            }
-                        };
+                        let wire = encode_call_input(input)?;
                         Ok((key.as_str().to_owned(), wire))
                     });
                     let outputs = outputs.iter();
@@ -1531,6 +1514,27 @@ fn encode_body(
             Ok(Value::Object(wire))
         })
         .collect()
+}
+
+pub(super) fn encode_call_input(input: &Input) -> Result<Value, WorkflowError> {
+    Ok(match input {
+        Input::TextParts(parts) => encode_parts(parts),
+        Input::Text(text) => typed_literal("Text", text),
+        Input::FilePath(path) => typed_literal("FilePath", path),
+        Input::FolderPath(path) => typed_literal("FolderPath", path),
+        Input::Boolean(flag) => typed_literal("Boolean", flag),
+        Input::Integer(number) => typed_literal("Integer", number),
+        Input::Date(date) => typed_literal("Date", date.to_string()),
+        Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+        // `check_call` admits no other value.
+        Input::Duration(_)
+        | Input::Json(_)
+        | Input::PdfPageList(_)
+        | Input::FilePathList(_)
+        | Input::TargetRef(_) => {
+            return Err(WorkflowError::Invalid("value of a call"));
+        }
+    })
 }
 
 pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
