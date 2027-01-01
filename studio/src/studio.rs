@@ -4091,17 +4091,7 @@ impl Studio {
 
     /// What a step does, in one line, and the same for a screen reader where that
     /// says less.
-    fn step_words(&self, draft: &Draft, node: &Node) -> Rc<(String, Option<String>)> {
-        // The line of a loop also says how far a run is.
-        if matches!(node, Node::ForEach { .. }) {
-            return Rc::new(self.step_words_now(draft, node));
-        }
-        flowchart_node_output::known_words(draft, node, self.locale, || {
-            self.step_words_now(draft, node)
-        })
-    }
-
-    fn step_words_now(&self, draft: &Draft, node: &Node) -> (String, Option<String>) {
+    fn step_words(&self, draft: &Draft, node: &Node) -> (String, Option<String>) {
         let words;
         let mut aloud = None;
         let detail = match node {
@@ -4192,8 +4182,8 @@ impl Studio {
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
         let step_height = self.step_row_height();
-        let step_words = self.step_words(draft, node);
-        let (detail, aloud) = (step_words.0.as_str(), &step_words.1);
+        let (detail, aloud) = self.step_words(draft, node);
+        let detail = detail.as_str();
         let named = flowchart_node_output::known(draft, node, self.locale);
         let output = named.as_deref().map(flowchart_node_output::Named::caption);
         let narrow_card =
