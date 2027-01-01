@@ -2314,7 +2314,12 @@ impl Studio {
             theme,
             cx,
         );
-        let (toggle, map) = overview.unzip();
+        let (mut toggle, map) = overview.unzip();
+        let grouped = self
+            .document
+            .editable()
+            .is_some_and(|d| d.canvas_direction.is_some());
+        let menu_toggle = if grouped { toggle.take() } else { None };
         let extra = usize::from(partial.is_some())
             + usize::from(fit_return.is_some())
             + usize::from(toggle.is_some());
@@ -2323,7 +2328,7 @@ impl Studio {
         let parent =
             self.flow_parent_button(scale.is_some() && has_room, footer.cell, height, theme, cx);
         // The zoom menu has it where the row has no room for a button.
-        let fits = footer.width(extra + 1 + 2 * usize::from(parent.is_some())) <= room;
+        let fits = !grouped && footer.width(extra + 1 + 2 * usize::from(parent.is_some())) <= room;
         self.navigation.fit_button.set(fits);
         let layout = self.locale.label(Msg::Layout);
         div()
@@ -2404,7 +2409,7 @@ impl Studio {
                                 .aria_expanded(self.menu == Some(Menu::Layout))
                                 .w(px(footer.cell))
                                 .justify_center()
-                                .child(Icon::TidyLayout.glyph(theme.ink))
+                                .child(Icon::More.glyph(theme.ink))
                                 .on_click(
                                     cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c)),
                                 ),
@@ -2433,7 +2438,13 @@ impl Studio {
                             )
                         })
                         .when(self.menu == Some(Menu::Layout), |d| {
-                            d.child(self.choice_menu(Menu::Layout, shell, theme, cx))
+                            d.child(self.choice_menu_with_overview(
+                                Menu::Layout,
+                                shell,
+                                theme,
+                                cx,
+                                menu_toggle,
+                            ))
                         }),
                 )
                 .child(

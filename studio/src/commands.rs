@@ -151,6 +151,9 @@ impl Studio {
             return self.place_menu_entries();
         }
         let mut entries = menu.entries(draft.is_some()).to_vec();
+        if menu == Menu::Layout && draft.is_some_and(|d| d.canvas_direction.is_some()) {
+            entries.insert(3, Cmd::Fit);
+        }
         if self.navigation.fit_button.get() {
             entries.retain(|cmd| menu != Menu::Zoom || *cmd != Cmd::Fit);
         }
@@ -676,6 +679,17 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        self.choice_menu_with_overview(menu, shell, theme, cx, None)
+    }
+
+    pub(super) fn choice_menu_with_overview(
+        &self,
+        menu: Menu,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+        overview: Option<Stateful<Div>>,
+    ) -> impl IntoElement {
         let (id, context) = match menu {
             Menu::Node => ("node-menu", "NodeMenu"),
             Menu::File => ("file-menu", "FileMenu"),
@@ -848,7 +862,7 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
-                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || cmd == Cmd::LayoutPreview || cmd.threads().is_some(), |d| {
+                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || matches!(cmd, Cmd::Fit | Cmd::LayoutPreview) || cmd.threads().is_some(), |d| {
                         d.debug_selector(move || cmd.id().into())
                     })
                     .when(menu == Menu::Step, |d| {
@@ -993,6 +1007,8 @@ impl Studio {
                 if at_shapes {
                     let rest = entries.split_off(3);
                     list.child(div().flex().flex_none().gap_1().children(entries))
+                        .children(overview.map(|button| button.w_full().justify_start().px_2().gap_2()
+                            .child(self.locale.label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ")))))
                         .children(rest)
                 } else {
                     list.children(entries)

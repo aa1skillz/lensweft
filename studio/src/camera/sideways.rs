@@ -116,6 +116,33 @@ impl Studio {
                 let end = f32::from(span - at) / zoom - (extent - center);
                 (start.max(0.), end.max(0.), px(start.min(0.) * zoom))
             };
+            // Prefer the anchor but keep the first card whole whenever both fit.
+            let mut at = at;
+            if let Some(first) = graph
+                .items
+                .iter()
+                .find(|i| matches!(i.kind, Kind::Node(..)))
+            {
+                let together = |a: Pixels, span: Pixels, first: f32, origin: f32, size: f32| {
+                    let low = px((origin + size / 2. - first + 8.) * zoom);
+                    let high = span - px((size / 2. + 8.) * zoom);
+                    if low <= high { a.clamp(low, high) } else { a }
+                };
+                at.x = together(
+                    at.x,
+                    view.size.width,
+                    first.origin.0,
+                    card.origin.0,
+                    card.size.0,
+                );
+                at.y = together(
+                    at.y,
+                    view.size.height,
+                    first.origin.1,
+                    card.origin.1,
+                    card.size.1,
+                );
+            }
             let (left, right, x) = axis(
                 at.x,
                 view.size.width,

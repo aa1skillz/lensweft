@@ -1121,6 +1121,8 @@ impl Studio {
         slot.close();
         if let Some(toggle) = slot.toggle.get().filter(|f| f.is_rendered(window)) {
             window.focus(toggle, cx);
+        } else if self.layout_trigger.is_rendered(window) {
+            window.focus(&self.layout_trigger, cx);
         }
         cx.notify();
     }
@@ -1228,7 +1230,7 @@ impl Studio {
                     || !window.is_window_active()
                     || !draft.matches(this)
                     || !Rc::ptr_eq(&camera_visit, &this.navigation.fit_visit)
-                    || !this.overview_available(cx)
+                    || (this.menu != Some(Menu::Layout) && !this.overview_available(cx))
                 {
                     return;
                 }
@@ -1243,6 +1245,12 @@ impl Studio {
                 };
                 if !same {
                     return;
+                }
+                if this.menu == Some(Menu::Layout) {
+                    this.close_menu(window, cx);
+                    if !this.overview_available(cx) {
+                        return;
+                    }
                 }
                 if mounted.is_some() {
                     slot.close();
