@@ -26,7 +26,11 @@ pub(crate) fn segment_track<T: Styled>(t: Theme, track: T) -> T {
     track.rounded_md().bg(rgb(t.panel)).p(px(3.))
 }
 
-pub(crate) fn segment<T: Styled>(control: T, t: Theme, active: bool) -> T {
+pub(crate) fn segment<T: Styled + gpui::prelude::FluentBuilder>(
+    control: T,
+    t: Theme,
+    active: bool,
+) -> T {
     control
         .rounded_md()
         .h(px(30.))
