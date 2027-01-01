@@ -632,7 +632,7 @@ impl Studio {
                         button
                             .flex_none()
                             .p_1()
-                            .rounded_md()
+                            .rounded(px(metrics::CHIP_RADIUS))
                             .bg(rgb(tone.fill))
                             .tooltip(rail::status_tip(theme, &title))
                             .child(icon.glyph(tone.ink))

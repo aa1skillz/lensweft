@@ -968,7 +968,7 @@ impl TableDelegate for Grid {
                 head.flex_col()
                     .items_start()
                     .gap_0()
-                    .text_size(px(11.))
+                    .text_size(px(metrics::CAPTION))
                     .line_height(px(14.))
                     .children(names.map(|(name, ink)| {
                         named(name.clone())
