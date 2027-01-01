@@ -718,6 +718,8 @@ mod tests {
 
     #[test]
     fn shared_vectors_match_js_model() {
+        // The form of a step needs 300 px, so a drag stops there and not at the
+        // 260 px of the first model.
         let text = include_str!("workbench/layout-vectors.json");
         let v: Value = serde_json::from_str(text).unwrap();
         let cases = v["cases"].as_array().unwrap();
@@ -797,10 +799,10 @@ mod tests {
             .toggle_panel(Side::Right, 1366, 768)
             .begin_drag(Side::Right)
             .drag_to(-500);
-        assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 260);
+        assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 300);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drag"));
-        assert_eq!(s.pref(Side::Right).size, 310);
+        assert_eq!(s.pref(Side::Right).size, 360);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drawer"));
         let (s, c) = s.escape();

@@ -6365,8 +6365,14 @@ mod tests {
             )
         });
         cx.simulate_keystrokes(choose);
-        for (expected, label) in [(&back, "Back"), (&cancel, "Cancel"), (&add, "Add")] {
-            cx.simulate_keystrokes("tab");
+        // The way back stands in the head, before the first field.
+        for (key, expected, label) in [
+            ("tab", &cancel, "Cancel"),
+            ("tab", &add, "Add"),
+            ("tab", &back, "Back"),
+            ("shift-tab", &add, "Add"),
+        ] {
+            cx.simulate_keystrokes(key);
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let picker = s.picker.as_ref().expect("same live Insert configuration");
