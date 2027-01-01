@@ -66,11 +66,6 @@ jobs:
       - name: Stage pinned UI sources before Cargo reads Studio metadata
         run: |
           $ErrorActionPreference = 'Stop'
-          $crate = 'herogpui-components-0.16.0.crate'
-          $archive = Join-Path $env:RUNNER_TEMP $crate
-          Invoke-WebRequest "https://static.crates.io/crates/herogpui-components/$crate" -OutFile $archive
-          python -I hero/prepare.py $archive
-          if ($LASTEXITCODE -ne 0) { throw 'HeroGPUI verification or preparation failed' }
           python -I kit/prepare.py --fetch
           if ($LASTEXITCODE -ne 0) { throw 'GPUI Kit verification or preparation failed' }
       - name: Cache Cargo registry and Studio dependency build outputs

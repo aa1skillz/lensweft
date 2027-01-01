@@ -51,6 +51,7 @@ pub fn read_from(node: &str, action: &str, input: Json, to: &str) -> Json {
         "csv.read" => return with_path(read(node, "", to), input),
         "excel.read_file" => ("path", "table"),
         "file.read_text" => ("path", "text"),
+        "file.checksum" => ("path", "sha256"),
         "file.info" => ("path", "info"),
         "file.exists" => ("path", "exists"),
         "file.list" => ("folder", "files"),

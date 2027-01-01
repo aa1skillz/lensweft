@@ -13,6 +13,7 @@ pub(super) enum Family {
     Extract,
     List,
     Join,
+    FormatText,
     /// See `lensweft_editor::recipe`.
     Recipe,
     Text,
@@ -97,6 +98,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("list.slice", 1, List),
     ("list.reverse", 1, List),
     ("text.join", 1, Join),
+    ("text.format", 1, FormatText),
     ("text.trim", 1, Text),
     ("text.replace", 1, Text),
     ("text.sanitize_filename", 1, Text),
@@ -121,6 +123,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("csv.read", 1, Read),
     ("excel.read_file", 1, Read),
     ("file.read_text", 1, Read),
+    ("file.checksum", 1, Read),
     ("file.info", 1, Read),
     ("file.exists", 1, Read),
     ("file.list", 1, Read),

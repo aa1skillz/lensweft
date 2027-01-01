@@ -21,7 +21,7 @@ Owner-approved R3.1 staged intake, verified hashes, private recovery location an
 | How agents and people collaborate, N = 1 to 6+ | [Agent protocol and playbook](AGENT_PROTOCOL.md) |
 | Architecture V2.1, crates, Studio modules, dependency map | [Architecture](../architecture/ARCHITECTURE.md) |
 | Action Factory SDK contract and real consumers | [Action Factory](../architecture/ACTION_FACTORY.md) |
-| UI V2.1; GPUI Kit, HeroGPUI and Lensweft reuse | [Studio UI](../architecture/STUDIO_UI.md) |
+| UI V2.1; GPUI Kit and Lensweft reuse | [Studio UI](../architecture/STUDIO_UI.md) |
 | Building an Action or a form | [Action recipes](../guides/ACTION_RECIPES.md) |
 | Build, test, CI and integration | [Build and test](../guides/BUILD_TEST.md), [CI/CD runbook](CI_CD.md) |
 | Recovery, cold start, public-source drill | [Recovery](../operations/RECOVERY.md) |

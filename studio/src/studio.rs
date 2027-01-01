@@ -1012,11 +1012,11 @@ impl Picker {
         self.predicate.is_some() || self.table_form.is_some() || self.grouping.is_some()
     }
 
-    fn value<'a>(&self, cx: &'a App) -> &'a str {
+    fn value(&self, cx: &App) -> SharedString {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
-            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => "",
-            Phase::Configure(_, form) => form.input.read(cx).value(),
+            Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_) => "".into(),
+            Phase::Configure(_, form) => form.input.read(cx).value().to_owned().into(),
         }
     }
 
@@ -1036,13 +1036,13 @@ impl Picker {
         }
     }
 
-    fn field(&self, theme: Theme) -> AnyElement {
+    fn field(&self) -> AnyElement {
         match &self.phase {
             Phase::Bindings(_) | Phase::Configure(..) | Phase::Loop(_) | Phase::Call(_) => {
                 unreachable!("configuration fields render together")
             }
             Phase::Search(search) => search
-                .field(self.filter.locale, theme, "lensweft.action-picker.search")
+                .field(self.filter.locale, "lensweft.action-picker.search")
                 .into_any_element(),
         }
     }
@@ -1112,6 +1112,7 @@ impl Studio {
 
     pub(crate) fn with_defaults(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dark = system_is_dark(window);
+        ui::init_studio_kit(cx);
         ui::apply_theme(dark, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             this.system_theme_changed(system_is_dark(window), cx);
@@ -1320,7 +1321,7 @@ impl Studio {
             steps_scroll_rows: RefCell::default(),
             dark,
             follows_system_theme: true,
-            library_search: ActionSearch::new(cx),
+            library_search: ActionSearch::new(window, cx),
             library_show_all: false,
             library_selected: None,
             library_aim: None,
@@ -2018,7 +2019,7 @@ impl Studio {
         }
         let theme = self.theme();
         let phase = if search {
-            Phase::Search(Rc::new(ActionSearch::new(cx)))
+            Phase::Search(Rc::new(ActionSearch::new(window, cx)))
         } else {
             let draft = self.document.editable().expect("editable picker target");
             Phase::Configure(
@@ -3865,12 +3866,12 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let rail_size = px(8.);
+        let rail_size = px(ui::SCROLLBAR_GUTTER);
         // A reopened document or another selected step must not inherit a
-        // live Hero drag, even if it paints at the same position.
+        // live scrollbar drag, even if it paints at the same position.
         let rail_id = ElementId::Name(
             format!(
-                "properties-hero-scrollbar-{:p}-{}-{}",
+                "properties-scrollbar-{:p}-{}-{}",
                 Rc::as_ptr(&self.document_session),
                 draft.document().revision(),
                 draft.selected.as_ref().map_or("", Id::as_str),
@@ -3912,16 +3913,14 @@ impl Studio {
                         .bottom_0()
                         .right_0()
                         .w(rail_size)
-                        // Let Hero scroll without any focusable ancestor
+                        // Scroll without any focusable ancestor
                         // taking default mouse focus from the typed field.
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .child(
-                            herogpui_components::scrollbar::Scrollbar::new(rail_id, scroll)
-                                .track(rail_size)
-                                .inset(px(1.))
-                                .thumb_color(rgb(theme.muted))
-                                .auto_hide(false),
-                        ),
+                        .child(ui::scrollbar(
+                            rail_id,
+                            gpui_component::scroll::ScrollbarAxis::Vertical,
+                            &scroll,
+                        )),
                 )
             })
             .child(
@@ -5738,7 +5737,7 @@ impl Studio {
                     )
                 }))
                 .child(scroll)
-                .child(self.sideways_bar(theme, cx))
+                .child(self.sideways_bar(cx))
                 .into_any_element()
         } else {
             scroll.into_any_element()
@@ -5991,7 +5990,7 @@ impl Studio {
                                 .gap_1()
                                 .px_3()
                                 .pb_1()
-                                .child(div().flex_1().min_w_0().child(picker.field(theme)))
+                                .child(div().flex_1().min_w_0().child(picker.field()))
                                 .child(self.picker_family_controls(picker, theme, cx)),
                         )
                         .children(offers)

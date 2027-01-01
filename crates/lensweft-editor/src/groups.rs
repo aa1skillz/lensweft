@@ -19,6 +19,7 @@ pub(crate) type Labels = Vec<(Id, Map<String, Value>)>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopiedSteps {
     workflow: Id,
+    callees: HashMap<Id, Arc<()>>,
     // Undo can restore another port under the same ID even when the
     // replacement happened before Copy. Check only the mapped ports.
     ports: HashMap<(Id, Id), Arc<()>>,
@@ -217,6 +218,7 @@ impl EditorSession {
         let body = super::if_structure::sequence_at(document.body(), scope)?;
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
         let mut ports = HashMap::new();
+        let mut callees = HashMap::new();
         let mut callers = HashMap::new();
         let mut has_arguments = false;
         {
@@ -243,6 +245,7 @@ impl EditorSession {
                     let signature = document
                         .signature(subflow)
                         .ok_or(EditError::InvalidBinding)?;
+                    callees.insert(subflow.clone(), signature.identity.clone());
                     for id in inputs.keys().chain(outputs.keys()) {
                         let token = signature
                             .port_tokens
@@ -269,6 +272,7 @@ impl EditorSession {
         let variables = variables.filter(|one| known.contains(&one.id)).cloned();
         Ok(CopiedSteps {
             workflow: document.id().clone(),
+            callees,
             ports,
             callers,
             argument_targets: Arc::new(argument_targets),
@@ -358,6 +362,15 @@ impl EditorSession {
                 return Err(EditError::InvalidBinding);
             }
         }
+        for (subflow, original) in &steps.callees {
+            if !self
+                .document
+                .signature(subflow)
+                .is_some_and(|current| Arc::ptr_eq(original, &current.identity))
+            {
+                return Err(EditError::WrongWorkflow);
+            }
+        }
         let fresh_ids: HashMap<_, _> = ids.iter().map(|(old, new)| (old, new)).collect();
         let fresh_locals: HashMap<_, _> = locals.iter().map(|(old, one)| (old, &one.id)).collect();
         let needed = steps.declares(&self.document);
@@ -393,13 +406,20 @@ impl EditorSession {
         }
         let mut candidate = self.detached();
         for (_, local) in &locals {
+            if candidate.parent_ids.contains(&local.id) {
+                return Err(EditError::InvalidId);
+            }
             candidate.validate_new_local(local)?;
             candidate.push_local(local.clone());
         }
         let mut seen = HashSet::new();
         for node in all_nodes(&copies) {
             let id = node.id();
-            if !seen.insert(id) || id == candidate.document.id() || candidate.document.uses_id(id) {
+            if !seen.insert(id)
+                || id == candidate.document.id()
+                || candidate.document.uses_id(id)
+                || candidate.parent_ids.contains(id)
+            {
                 return Err(EditError::DuplicateNode(id.clone()));
             }
         }

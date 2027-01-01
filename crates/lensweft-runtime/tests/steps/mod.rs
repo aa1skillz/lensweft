@@ -13,17 +13,17 @@ use lensweft_editor::{
 };
 use lensweft_runtime::runtime_v1::{check, Failure};
 
-/// Whatever stands before the step in the second try: what gives a value that
-/// nobody can type in, and the inputs of the workflow.
-pub const MADE: [(&str, &str); 3] = [
+/// Earlier steps that provide references for the shared saved-form fixtures.
+const MADE: [(&str, &str); 3] = [
     ("made_list", "text.split"),
     ("open_workbook", "excel.create"),
     ("open_browser", "browser.launch"),
 ];
-pub const GIVEN: [(&str, Scalar); 2] = [
+const GIVEN: [(&str, Scalar); 2] = [
     ("given_table", Scalar::DataTable),
     ("given_record", Scalar::Record),
 ];
+const CHAINED: [(&str, &str); 2] = [("made_table", "csv.read"), ("made_record", "file.info")];
 
 pub fn id(value: &str) -> Id {
     Id::new(value).unwrap()
@@ -221,7 +221,10 @@ pub fn needs(draft: &WorkflowDraft, step: &str) -> Vec<String> {
             _ => None,
         })
         .map(|value| {
-            let made = MADE.iter().find(|(step, _)| value.starts_with(step));
+            let made = MADE
+                .iter()
+                .chain(&CHAINED)
+                .find(|(step, _)| value.starts_with(step));
             made.map_or(value.clone(), |(step, _)| (*step).to_owned())
         })
         .collect();
@@ -229,7 +232,7 @@ pub fn needs(draft: &WorkflowDraft, step: &str) -> Vec<String> {
     needs
 }
 
-/// A workflow with all that a step can need from the steps before it.
+/// A workflow with the original Workflow Inputs used by the saved forms.
 pub fn ready() -> WorkflowDraft {
     let given = GIVEN.map(|(name, ty)| Variable {
         id: id(name),
@@ -237,8 +240,21 @@ pub fn ready() -> WorkflowDraft {
         ty,
         scope: Scope::Input,
     });
-    MADE.iter()
-        .fold(workflow(given.into()), |draft, (step, action)| {
+    with_steps(given.into(), MADE)
+}
+
+/// A workflow whose structured inputs come entirely from earlier steps.
+pub fn chained() -> WorkflowDraft {
+    with_steps(vec![], MADE.into_iter().chain(CHAINED))
+}
+
+fn with_steps(
+    given: Vec<Variable>,
+    earlier: impl IntoIterator<Item = (&'static str, &'static str)>,
+) -> WorkflowDraft {
+    earlier
+        .into_iter()
+        .fold(workflow(given), |draft, (step, action)| {
             add(&draft, action, 1, step).unwrap_or_else(|| panic!("{action}"))
         })
 }

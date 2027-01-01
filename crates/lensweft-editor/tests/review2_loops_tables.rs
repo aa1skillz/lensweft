@@ -65,14 +65,7 @@ fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
 #[test]
 fn a_value_whose_proof_the_loop_body_revokes_is_not_readable_in_the_next_round() {
     // Text that no run of this version can produce proves nothing.
-    let read_file = |node: &str| {
-        step(
-            node,
-            "file.checksum",
-            &[("path", Input::FilePath("synthetic.txt".into()))],
-            ("sha256", "note"),
-        )
-    };
+    let overwrite = |node: &str| step(node, "clipboard.read", &[], ("text", "note"));
     let trim = |node: &str| {
         step(
             node,
@@ -98,15 +91,15 @@ fn a_value_whose_proof_the_loop_body_revokes_is_not_readable_in_the_next_round()
         ]
     };
     let build = |body| WorkflowDocument::with_variables(id("flow"), 0, body, vars());
-    build(vec![split(), first(), trim("t1"), read_file("r1")]).unwrap();
+    build(vec![split(), first(), trim("t1"), overwrite("r1")]).unwrap();
     assert!(
         build(vec![
             split(),
             first(),
             trim("t1"),
-            read_file("r1"),
+            overwrite("r1"),
             trim("t2"),
-            read_file("r2"),
+            overwrite("r2"),
         ])
         .is_err(),
         "control: two rounds written out are refused"
@@ -115,7 +108,7 @@ fn a_value_whose_proof_the_loop_body_revokes_is_not_readable_in_the_next_round()
         build(vec![
             split(),
             first(),
-            each("each", "word", vec![trim("t1"), read_file("r1")]),
+            each("each", "word", vec![trim("t1"), overwrite("r1")]),
         ])
         .is_err(),
         "the same two rounds as a loop were accepted"

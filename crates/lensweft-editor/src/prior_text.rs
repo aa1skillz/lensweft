@@ -71,7 +71,8 @@ pub(super) enum Cursor<'a> {
 
 impl EditorSession {
     /// Prior-produced Local/Output Text IDs available at the exact coordinate,
-    /// in declaration order. Workflow Inputs are a different, existing mode.
+    /// in declaration order. An exact file-read path also offers FilePath IDs.
+    /// Workflow Inputs are a different, existing mode.
     /// Neither a selection permit nor an edit; Apply revalidates the command.
     pub fn prior_produced_text_sources(
         &self,
@@ -91,8 +92,7 @@ impl EditorSession {
         )
     }
 
-    /// Structured sources are only the exact approved directed fields; no
-    /// host JSON/List Input or general typed reference permission.
+    /// Structured sources for exact directed inputs, from earlier steps only.
     pub fn prior_produced_structured_sources(
         &self,
         target: PriorTextTarget<'_>,
@@ -102,7 +102,12 @@ impl EditorSession {
         staged_destination: Option<&Id>,
     ) -> Result<Vec<&Id>, EditError> {
         let ty = flow_consumer_type(action, version, field.key)
-            .filter(|ty| matches!(ty, Scalar::Json | Scalar::List))
+            .filter(|ty| {
+                matches!(
+                    ty,
+                    Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
+                )
+            })
             .ok_or(EditError::InvalidBinding)?;
         self.prior_produced_sources(target, action, version, field, staged_destination, ty)
     }
@@ -256,6 +261,8 @@ impl EditorSession {
                 (Scalar::Text, FieldType::Text | FieldType::FilePath)
                     | (Scalar::Json, FieldType::JSON)
                     | (Scalar::List, FieldType::List)
+                    | (Scalar::DataTable, FieldType::DataTable)
+                    | (Scalar::Record, FieldType::Record)
                     | (Scalar::Integer, FieldType::Integer)
                     | (Scalar::Boolean, FieldType::Boolean)
                     | (Scalar::Date, FieldType::Date)
@@ -265,6 +272,8 @@ impl EditorSession {
             return Err(EditError::InvalidBinding);
         }
 
+        let accepts_file_path =
+            ty == Scalar::Text && file_read_path(entry.id, descriptor.version, field.key);
         let mut captured = None;
         validate_sequence(
             document,
@@ -283,7 +292,7 @@ impl EditorSession {
             .variables()
             .iter()
             .filter(|variable| {
-                variable.ty == ty
+                (variable.ty == ty || accepts_file_path && variable.ty == Scalar::FilePath)
                     && matches!(variable.scope, Scope::Local | Scope::Output)
                     && available.contains(&variable.id)
                     && staged_destination != Some(&variable.id)
@@ -708,7 +717,7 @@ impl EditorSession {
 
     /// Explain the exact existing prior-Text source query. The original query
     /// authenticates the field and live insertion/saved coordinate first.
-    /// This projection adds reasons, not field, type, scope or Runtime grants.
+    /// This projection adds reasons using the same accepted source types.
     pub fn prior_source_advisories(
         &self,
         target: PriorTextTarget<'_>,
@@ -749,11 +758,14 @@ impl EditorSession {
                 _ => {}
             }
         }
+        let accepts_file_path = file_read_path(action, version, field.key);
         Ok(document
             .variables()
             .iter()
             .map(|variable| {
-                let availability = if variable.ty != Scalar::Text {
+                let availability = if variable.ty != Scalar::Text
+                    && !(accepts_file_path && variable.ty == Scalar::FilePath)
+                {
                     A::WrongType {
                         expected: Scalar::Text,
                         actual: variable.ty,
@@ -841,6 +853,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     if let Some(operation) = crate::list_text::ListTextOperation::from_identity(action, version) {
         return operation.input_type(key);
     }
+    if file_read_path(action, version, key) {
+        return Some(Scalar::Text);
+    }
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
@@ -852,14 +867,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
         )
         | ("system.log", 1, "message")
         | ("queue.raise_business", 1, "code" | "message") => Some(Scalar::Text),
-        // A computed path is Text. The run refuses it outside a granted folder.
         (
-            "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",
-            1,
-            "path",
-        ) => Some(Scalar::Text),
-        (
-            "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate",
+            "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate"
+            | "csv.write" | "excel.create_file" | "data.map_columns" | "data.lookup",
             1,
             "table",
         )
@@ -871,6 +881,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
         | ("data.join", 1 | TYPED_JOIN_VERSION | catalog::COMPARE_VERSION, "left" | "right") => {
             Some(Scalar::DataTable)
         }
+        ("data.map_columns", 1, "mapping")
+        | ("data.lookup", 1, "key")
+        | ("text.format", 1, "values") => Some(Scalar::Record),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -883,6 +896,24 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             },
         ),
     }
+}
+
+/// A read can interpret earlier Text or FilePath as a computed path. The
+/// runtime requires the same folder grant for either type.
+pub(super) fn file_read_path(action: &str, version: u32, key: &str) -> bool {
+    matches!(
+        (action, version, key),
+        (
+            "csv.read"
+                | "excel.read_file"
+                | "file.read_text"
+                | "file.exists"
+                | "file.info"
+                | "file.checksum",
+            1,
+            "path"
+        )
+    )
 }
 
 pub(super) fn structured_producer_type(
@@ -914,8 +945,20 @@ pub(super) fn structured_producer_type(
         | ("file.exists", 1, "exists") => Some(Scalar::Boolean),
         (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
         ("text.length", 1, "length") => Some(Scalar::Integer),
+        ("file.info", 1, "info")
+        | ("data.lookup", 1, "record")
+        | ("system.session", 1, "state")
+        | ("system.request_input", 2, "values") => Some(Scalar::Record),
         (
-            "csv.read" | "excel.read_file" | "data.filter" | "data.sort" | "data.group",
+            "csv.write" | "excel.create_file" | "file.copy" | "file.move" | "file.write_text"
+            | "file.zip" | "pdf.extract_pages" | "pdf.merge" | "system.choose_file",
+            1,
+            "file",
+        )
+        | ("file.rename", 2, "file") => Some(Scalar::FilePath),
+        (
+            "csv.read" | "excel.read_file" | "excel.read_range" | "data.filter" | "data.sort"
+            | "data.group" | "data.map_columns",
             1,
             "table",
         )
@@ -941,16 +984,13 @@ pub(super) fn structured_producer_type(
     }
 }
 
-/// The Catalog decides: every pure step with this Text output proves it for
-/// later steps, so a new action needs no entry here. Text Format is the one
-/// exception, because its template is still opaque and no run can produce it.
+/// The Catalog decides which pure steps produce Text. Read steps are exact
+/// exceptions, since the run also needs a grant to obtain their Text.
 fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
-    if (action, version) == ("text.format", 1) {
-        return false;
-    }
     if matches!(
         (action, version, output_key),
         ("file.read_text", 1, "text")
+            | ("file.checksum", 1, "sha256")
             | (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION, "text")
     ) {
         return true;
@@ -1289,7 +1329,9 @@ fn validate_sequence<'a>(
                         .get(source)
                         .map(|index| &document.variables.ordered[*index])
                         .is_some_and(|variable| {
-                            variable.ty == ty
+                            (variable.ty == ty
+                                || (variable.ty == Scalar::FilePath
+                                    && file_read_path(action.id, action.version, key)))
                                 && matches!(variable.scope, Scope::Local | Scope::Output)
                         });
                     if !typed_source

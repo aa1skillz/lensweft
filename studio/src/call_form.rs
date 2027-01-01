@@ -774,12 +774,13 @@ impl Studio {
                         .top_0()
                         .bottom_0()
                         .right_0()
-                        .w(px(8.))
+                        .w(px(crate::ui::SCROLLBAR_GUTTER))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .child(
-                            Parts::new(theme, Density::Compact)
-                                .scrollbar("call-scrollbar-thumb".into(), form.scroll.clone()),
-                        ),
+                        .child(crate::ui::scrollbar(
+                            "call-scrollbar-thumb",
+                            gpui_component::scroll::ScrollbarAxis::Vertical,
+                            &form.scroll,
+                        )),
                 )
             })
             .child(

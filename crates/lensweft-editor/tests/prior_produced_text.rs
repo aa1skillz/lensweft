@@ -190,7 +190,7 @@ fn rejects_forward_same_node_missing_wrong_type_and_unsupported_consumer_atomica
     );
     reject(&mut d, alias, EditError::InvalidScope);
     // Sanitize and Regex are now exact admitted Text consumers. Retain
-    // the unsupported-consumer negative with still-opaque Text Format.
+    // the negative for a Text Format template bound to produced Text.
     let format = Action::catalog(
         "text.format",
         1,
@@ -615,14 +615,10 @@ fn picker_shares_branch_intersection_and_clobber_with_authoritative_admission() 
         None,
         "clobber",
         Action::catalog(
-            "text.format",
+            "clipboard.read",
             1,
             Bindings {
-                inputs: [
-                    ("template".into(), Input::Text("opaque template".into())),
-                    ("values".into(), Input::Variable(id("format_values"))),
-                ]
-                .into(),
+                inputs: BTreeMap::new(),
                 outputs: [("text".into(), id("trimmed"))].into(),
             },
         )
@@ -630,7 +626,6 @@ fn picker_shares_branch_intersection_and_clobber_with_authoritative_admission() 
     )
     .unwrap();
     // A non-admitted writer in an untaken branch kills provenance at the join.
-    // Sanitize is now admitted; opaque Text Format remains non-admitted.
     assert_eq!(
         offered(&d, vec![], Some("choice"), None).unwrap(),
         vec![id("local")]

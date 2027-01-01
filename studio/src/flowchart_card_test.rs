@@ -393,21 +393,33 @@ fn a_card_with_a_result_that_does_not_run_says_so_in_its_tip(cx: &mut TestAppCon
     set_up(cx);
     let flow = serde_json::json!({
         "schema_version":1,"workflow_id":"check","name":"Check","revision":0,
-        "variables":[{"id":"sum","name":"Check sum","type":"Text","scope":"local"}],
+        "variables":[
+            {"id":"sum","name":"Check sum","type":"Text","scope":"local"},
+            {"id":"orders","name":"Orders","type":"DataTable","scope":"input"},
+            {"id":"key","name":"Order key","type":"Record","scope":"input"},
+            {"id":"found","name":"Found order","type":"Record","scope":"local"}
+        ],
         "resources":[],"subflows":[],"layout":{"positions":{}},
         "body":[{"kind":"action","id":"check-sum","action":"file.checksum","version":1,
             "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"/synthetic/orders.csv"}}},
-            "outputs":{"sha256":"sum"}}]
+            "outputs":{"sha256":"sum"}},
+            {"kind":"action","id":"lookup","action":"data.lookup","version":1,
+             "inputs":{"table":{"kind":"variable","id":"orders"},
+                       "key":{"kind":"variable","id":"key"}},
+             "outputs":{"record":"found"}}]
     });
     let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
     else {
         panic!("the fixture can be edited")
     };
     let draft = Draft::new(flow);
-    let support = library::RunSupport::of_node(draft.document(), &draft.document().body()[0]);
-    assert!(!support.runs());
+    let support = |index: usize| {
+        library::RunSupport::of_node(draft.document(), &draft.document().body()[index])
+    };
+    assert!(support(0).runs());
+    assert!(!support(1).runs());
     let (_, cx) = open(cx, (1080., 620.), draft);
-    let card = cx.debug_bounds("flowchart-title-check-sum").unwrap();
+    let card = cx.debug_bounds("flowchart-title-lookup").unwrap();
     cx.simulate_mouse_move(card.center(), None, Default::default());
     draw(cx);
     cx.executor()
@@ -424,7 +436,7 @@ fn a_card_with_a_result_that_does_not_run_says_so_in_its_tip(cx: &mut TestAppCon
             .filter_map(|node| node["aria"]["label"].as_str())
             .collect();
         assert!(
-            tips.iter().any(|tip| tip.contains("Check sum")
+            tips.iter().any(|tip| tip.contains("Found order")
                 && tip.ends_with("Edit only\nTo fix before it can run")),
             "{tips:?}"
         );
