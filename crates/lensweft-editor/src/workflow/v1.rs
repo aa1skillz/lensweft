@@ -59,7 +59,8 @@ struct DeletedNodeMetadata {
     positions: [Option<Value>; 2],
 }
 
-const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
+pub(super) const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
+pub(super) const SUBFLOW_COUNT: &str = "subflow count";
 
 impl Metadata {
     pub(super) fn same_wire_fields(&self, other: &Self) -> bool {
@@ -381,6 +382,9 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
     )?;
     if !resources.is_empty() {
         return Err(ProjectionError::Unsupported("resources"));
+    }
+    if subflows.len() > crate::MAX_SUBFLOWS {
+        return Err(ProjectionError::Unsupported(SUBFLOW_COUNT));
     }
 
     let mut saved = Vec::new();

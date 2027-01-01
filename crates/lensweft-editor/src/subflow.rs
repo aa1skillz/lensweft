@@ -402,3 +402,31 @@ pub(crate) fn publish_call<'a>(
         }
     }
 }
+
+pub(crate) fn within_plan_limit(document: &WorkflowDocument, body: &[Node]) -> bool {
+    // runtime_v1::MAX_NODES counts expanded steps, including the calls themselves.
+    let mut left = 256;
+    let mut stack: Vec<_> = body.iter().map(|node| (0, node)).collect();
+    while let Some((depth, node)) = stack.pop() {
+        if depth > crate::MAX_CONTROL_DEPTH || left == 0 {
+            return false;
+        }
+        left -= 1;
+        for (_, arm) in node.arms() {
+            if depth == crate::MAX_CONTROL_DEPTH {
+                return false;
+            }
+            stack.extend(arm.iter().map(|node| (depth + 1, node)));
+        }
+        if let Node::Call { subflow, .. } = node {
+            if depth == crate::MAX_CONTROL_DEPTH {
+                return false;
+            }
+            let Some(called) = document.subflow(subflow) else {
+                return false;
+            };
+            stack.extend(called.document.body().iter().map(|node| (depth + 1, node)));
+        }
+    }
+    true
+}

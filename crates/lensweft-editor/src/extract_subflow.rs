@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::{
     all_nodes, body_at, control, loop_edit, subflow::Walk, workflow, Action, Bindings, Branch,
     BranchStep, Callees, Control, EditError, EditorSession, Id, Input, Node, Scalar, Scope,
-    Signature, Subflow, Variable, WorkflowDocument, MAX_CONTROL_DEPTH, MAX_SUBFLOWS,
+    Signature, Subflow, Variable, WorkflowDocument, MAX_SUBFLOWS,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -379,7 +379,9 @@ impl EditorSession {
                 return Err(refuse(TableResult(variable.id.clone())));
             }
         }
-        check_plan_limit(&root_edit)?;
+        if !crate::subflow::within_plan_limit(&root_edit, root_edit.body()) {
+            return Err(refuse(PlanLimit));
+        }
         Ok(root_edit)
     }
 }
@@ -671,30 +673,3 @@ fn table_results(document: &WorkflowDocument) -> Live {
 
 // Runtime plans expand Call occurrences. Bound this walk the same way before
 // admitting a call that pushes an otherwise valid plan over a structural cap.
-fn check_plan_limit(document: &WorkflowDocument) -> Result<(), EditError> {
-    // runtime_v1::MAX_NODES counts expanded steps, including the calls themselves.
-    let mut left = 256;
-    let mut stack: Vec<_> = document.body().iter().map(|node| (0, node)).collect();
-    while let Some((depth, node)) = stack.pop() {
-        if depth > MAX_CONTROL_DEPTH || left == 0 {
-            return Err(refuse(PlanLimit));
-        }
-        left -= 1;
-        for (_, arm) in node.arms() {
-            if depth == MAX_CONTROL_DEPTH {
-                return Err(refuse(PlanLimit));
-            }
-            stack.extend(arm.iter().map(|node| (depth + 1, node)));
-        }
-        if let Node::Call { subflow, .. } = node {
-            if depth == MAX_CONTROL_DEPTH {
-                return Err(refuse(PlanLimit));
-            }
-            let called = document
-                .subflow(subflow)
-                .ok_or_else(|| refuse(InvalidReplacement))?;
-            stack.extend(called.document.body().iter().map(|node| (depth + 1, node)));
-        }
-    }
-    Ok(())
-}
