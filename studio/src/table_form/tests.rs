@@ -1110,6 +1110,8 @@ A-10,90
     choose(&studio, cx, part(0, Part::Operator), 5);
     write(&studio, cx, 0, 0, "500");
     wait(cx);
+    cx.executor().advance_clock(Duration::from_secs(7));
+    settle(cx);
     assert_eq!(count(&studio, cx), [Some(10), Some(6), Some(4), None]);
     let graph = cx.debug_bounds("filter-distribution").unwrap();
     cx.simulate_click(

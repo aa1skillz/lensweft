@@ -249,12 +249,23 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        self.path_browse_button_named(form, index, BROWSE, theme, cx)
+    }
+
+    pub(super) fn path_browse_button_named(
+        &self,
+        form: &BindingForm,
+        index: usize,
+        title: Msg,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let row = form.rows.get(index)?;
         let focus = form.path_browse.focus(index, row)?;
         let pick = form.path_browse.rows.get(index)?.as_ref()?.pick;
         let locale = self.locale;
         // Short beside the editor; the dialog and the accessible name say which.
-        let title = locale.label(BROWSE);
+        let title = locale.label(title);
         let purpose = locale.label(pick.label());
         let click = focus.clone();
         let keyboard = focus.clone();

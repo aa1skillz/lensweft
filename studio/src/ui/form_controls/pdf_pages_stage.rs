@@ -61,7 +61,17 @@ pub(super) fn render(
                         |row| row.child(div().flex_1().min_w_0().child(field.clone())),
                         |row| row.child(preview),
                     )
-                    .children(studio.path_browse_button(form, at, theme, cx)),
+                    .children(if value.is_empty() {
+                        studio.path_browse_button(form, at, theme, cx)
+                    } else {
+                        studio.path_browse_button_named(
+                            form,
+                            at,
+                            Msg::Source("Change", "Đổi"),
+                            theme,
+                            cx,
+                        )
+                    }),
             )
             .children(form.path_browse.note(at, theme))
             .children(errors.at(key))
@@ -224,7 +234,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    assert!(one_field::lists());
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[],"body":[]}"#;
