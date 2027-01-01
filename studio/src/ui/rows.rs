@@ -473,7 +473,10 @@ impl TableDelegate for Grid {
                                 .right_0()
                                 .h_full()
                                 .w(relative(ratio))
-                                .bg(cx.theme().primary.opacity(0.13)),
+                                .bg(rgb(super::shown_theme(cx)
+                                    .unwrap_or(crate::style::Theme::LIGHT)
+                                    .tone(crate::style::Family::Table)
+                                    .fill)),
                         )
                         .child(value)
                 } else {

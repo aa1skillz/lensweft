@@ -140,14 +140,6 @@ impl Studio {
                 say("Add the first step.", "Thêm bước đầu tiên."),
                 Some((say("Add a step", "Thêm bước"), Icon::Plus, go)),
             )
-        } else if self.results.is_some() {
-            (
-                say(
-                    "What the last run gave is in Results, below the workflow.",
-                    "Kết quả lượt chạy gần nhất nằm trong Kết quả, bên dưới quy trình.",
-                ),
-                None,
-            )
         } else {
             (
                 say(
@@ -204,23 +196,25 @@ impl Studio {
                 .gap_3()
                 .min_w_0()
                 .child(step_summary::rows(rows, locale, theme, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(heading(
-                            "flow-next-title",
-                            say("Next", "Việc tiếp theo").to_owned(),
-                            3,
-                        ))
-                        .child(
-                            quiet(next)
-                                .id("flow-next-words")
-                                .role(Role::Note)
-                                .aria_label(next),
-                        ),
-                )
+                .when(steps == 0 || self.results.is_none(), |panel| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(heading(
+                                "flow-next-title",
+                                say("Next", "Việc tiếp theo").to_owned(),
+                                3,
+                            ))
+                            .child(
+                                quiet(next)
+                                    .id("flow-next-words")
+                                    .role(Role::Note)
+                                    .aria_label(next),
+                            ),
+                    )
+                })
                 .children(press_next.map(|(words, icon, go)| {
                     press("flow-next", Button::Secondary, words, icon, go)
                         .track_focus(&self.flow_summary_focus)
