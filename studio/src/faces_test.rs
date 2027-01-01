@@ -39,6 +39,7 @@ fn mount_draft(app: &mut TestAppContext, draft: Draft) -> (Entity<Studio>, &mut 
     cx.simulate_resize(size(px(1366.), px(768.)));
     studio.update_in(cx, |s, w, c| {
         s.home = None;
+        s.locale = Locale::En;
         s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
         w.activate_window();
         w.focus(&s.focus, c);
@@ -48,7 +49,7 @@ fn mount_draft(app: &mut TestAppContext, draft: Draft) -> (Entity<Studio>, &mut 
     (studio, cx)
 }
 
-/// Every frame that somebody asked for, and none that nobody did.
+/// Let Studio settle without forcing GPUI to discard its cached views.
 fn rest(cx: &mut VisualTestContext) {
     for _ in 0..4 {
         cx.executor().advance_clock(Duration::from_millis(400));
@@ -201,8 +202,17 @@ fn typing_and_cancelling_a_new_step_updates_the_ghost_without_a_workflow_edit(
 
     cx.simulate_accessibility_activation();
     rest(cx);
-    let spoken = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
-    assert!(spoken.contains("New step") && spoken.contains("violet"));
+    let spoken = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let spoken: serde_json::Value = serde_json::from_str(&spoken).unwrap();
+    assert!(spoken["nodes"].as_object().unwrap().values().any(|node| {
+        let aria = &node["aria"];
+        aria["label"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("New step"))
+            && aria["description"]
+                .as_str()
+                .is_some_and(|words| words.contains("violet"))
+    }));
     cx.simulate_keystrokes("escape");
     rest(cx);
     assert!(cx.debug_bounds("ghost-card").is_none());
