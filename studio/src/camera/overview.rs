@@ -1234,8 +1234,7 @@ impl Studio {
                 {
                     return;
                 }
-                let slot = &this.navigation.overview;
-                let mounted = slot.current.borrow().clone();
+                let mounted = this.navigation.overview.current.borrow().clone();
                 let same = match (&rendered_open, &rendered_epoch, &mounted) {
                     (None, None, None) => true,
                     (Some(a), Some(epoch), Some(b)) => {
@@ -1252,6 +1251,7 @@ impl Studio {
                         return;
                     }
                 }
+                let slot = &this.navigation.overview;
                 if mounted.is_some() {
                     slot.close();
                 } else if let Some(draft) = DraftPin::current(this) {
