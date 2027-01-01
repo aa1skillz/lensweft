@@ -7720,6 +7720,22 @@ impl Studio {
                 .iter_mut()
                 .for_each(|row| row.start_with_usual(cx));
         }
+        if one_field::lists() && form.batch.is_none() {
+            let size = match (form.entry.id, form.entry.version) {
+                ("system.wait", 2) if form.wait_display_units.is_some() => Some(44.),
+                ("number.compare", 1) if form.rows.len() >= 3 => Some(22.),
+                _ => None,
+            };
+            if let Some(size) = size {
+                for row in form.rows.iter().take(2) {
+                    if let Some(editor) = &row.input {
+                        editor
+                            .entity()
+                            .update(cx, |input, _| input.set_stage_number(size));
+                    }
+                }
+            }
+        }
         form.watch_for_data(window, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
@@ -9244,11 +9260,16 @@ impl Studio {
             "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
-        if lists && !batch {
-            body = body.children(stages::render(form, locale, theme, window, cx));
+        let mut staged = 0;
+        if lists
+            && !batch
+            && let Some((count, stage)) = stages::render(self, form, locale, theme, window, cx)
+        {
+            body = body.child(stage);
+            staged = count;
         }
         for (i, row) in form.rows.iter().enumerate() {
-            if form.date_stage.is_some() && i < 3 {
+            if i < staged {
                 continue;
             }
             let offered = match lists {

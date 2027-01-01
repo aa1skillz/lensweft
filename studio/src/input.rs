@@ -79,6 +79,7 @@ pub struct TextInput {
     grows: bool,
     inline_slot: bool,
     result_name: bool,
+    stage_number: Option<f32>,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -139,6 +140,7 @@ impl TextInput {
             grows: false,
             inline_slot: false,
             result_name: false,
+            stage_number: None,
             field: None,
             lead: 12.,
             align_start_at_rest: false,
@@ -658,6 +660,10 @@ impl TextInput {
 
     pub(crate) fn dismiss_query(&mut self) {
         self.typed_brace = None;
+    }
+
+    pub(crate) fn set_stage_number(&mut self, size: f32) {
+        self.stage_number = Some(size);
     }
 
     pub(crate) fn result_name(mut self) -> Self {
@@ -1334,7 +1340,7 @@ impl Render for TextInput {
                 self.inline_slot,
                 |el| el.border_0().px_0(),
                 |el| {
-                    el.when(!self.result_name, |el| {
+                    el.when(!self.result_name && self.stage_number.is_none(), |el| {
                         el.focus(move |style| theme.typing(style))
                     })
                 },
@@ -1351,6 +1357,20 @@ impl Render for TextInput {
                     )
             })
             .line_height(px(20.))
+            .when_some(self.stage_number, |el, size| {
+                let digits = self.content.chars().count().max(1) as f32;
+                let font = (130. / digits).clamp(15., size);
+                el.h(px(size + 18.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(font))
+                    .line_height(px(font + 6.))
+                    .border_color(gpui::transparent_black())
+                    .bg(rgb(theme.panel))
+                    .when(
+                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
             .when_else(
                 summary.is_some(),
                 |input| {
