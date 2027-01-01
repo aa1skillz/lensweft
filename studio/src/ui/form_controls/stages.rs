@@ -1127,4 +1127,61 @@ fn mount(
         assert_eq!(stage.day.read(c).value(), "2027-01-15");
         assert_eq!(stage.amount.read(c).value(), "30");
     });
+
+    // Reopen the serialized step, edit the mounted control and check the
+    // document transaction independently of the new-step transaction.
+    studio.update_in(cx, |s, w, c| s.submit(w, c));
+    draw(cx);
+    let (saved, selected) = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} add");
+        (draft.workflow_bytes(), draft.selected.clone())
+    });
+    let Ok(OpenedWorkflow::Editable(flow)) = decode(&saved) else {
+        panic!("reopen {id}")
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(flow);
+        draft.selected = selected.clone();
+        s.replace_document(Document::Editable(Box::new(draft)), "Saved", w, c);
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds(selector).is_some(), "saved {id}");
+    studio.update_in(cx, |s, w, c| {
+        let picker = s.picker.as_ref().unwrap();
+        assert!(!picker.changed(c), "{id} clean");
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), saved);
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!()
+        };
+        w.focus(&form.first_focus(c), c);
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(match stem {
+        "date" => "2027-03-01",
+        "compact" => "Second invoice",
+        _ => "12",
+    });
+    draw(cx);
+    let apply = cx.debug_bounds("commit-insert").expect("Apply");
+    cx.simulate_click(apply.center(), Default::default());
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} Apply");
+        assert_eq!(draft.selected, selected);
+        assert_ne!(draft.workflow_bytes(), saved);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0, "{id} Undo");
+        let mut expected: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+        expected["revision"] = actual["revision"].clone();
+        assert_eq!(actual, expected, "{id} restored");
+    });
 }

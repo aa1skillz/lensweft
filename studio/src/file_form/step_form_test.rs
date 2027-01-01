@@ -208,6 +208,9 @@ fn a_new_step_can_keep_its_result_in_a_value_that_is_there(app: &mut TestAppCont
     let switch = cx.debug_bounds("r4-switch-result-destination").unwrap();
     cx.simulate_click(switch.center(), gpui::Modifiers::default());
     frame(cx);
+    assert!(form(&studio, cx, |form, _| form.list_open()));
+    cx.simulate_keystrokes("enter");
+    frame(cx);
     let own = form(&studio, cx, |form, _| {
         form.rows.last().unwrap().active_local().is_some()
     });
