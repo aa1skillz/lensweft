@@ -873,6 +873,10 @@ impl Studio {
         if &target.slot.workflow != draft.document().id() {
             return;
         }
+        let target = match draft.drop_target(target, revision) {
+            Ok(target) => target,
+            Err(message) => return self.refuse_drop(message, cx),
+        };
         if self.form_is_open() {
             // A press in the list names no place: the new step goes where the
             // one that is filled in would go. A drop names its place.
@@ -881,25 +885,18 @@ impl Studio {
             let place = match picker {
                 Some(picker) if !named => Some(picker.target.clone()),
                 _ if !named => None,
-                _ => match draft.drop_target(target, revision) {
-                    Ok(target) => Some(target),
-                    Err(message) => return self.refuse_drop(message, cx),
-                },
+                _ => Some(target),
             };
             let place = place.map(Box::new);
             self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
             return;
         }
-        let target = match draft.drop_target(target, revision) {
-            Ok(target) => target,
-            Err(message) => return self.refuse_drop(message, cx),
-        };
         self.stage_entry(entry, target, window, cx);
     }
 
     /// The place is not there any more. The step goes to no other one.
-    pub(super) fn refuse_drop(&mut self, message: &'static str, cx: &mut Context<Self>) {
-        self.set_status(message, true);
+    pub(super) fn refuse_drop(&mut self, message: Msg, cx: &mut Context<Self>) {
+        self.set_notice(message, true);
         cx.notify();
     }
 

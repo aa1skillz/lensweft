@@ -6,6 +6,10 @@ use gpui::PathPromptOptions;
 use lensweft_editor::workflow::FilePathList;
 use std::path::{Path, PathBuf};
 
+#[path = "file_rows.rs"]
+mod file_rows;
+use file_rows::FileRows;
+
 /// What a path field means to its Action, which decides the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
@@ -97,6 +101,7 @@ const FAILED: Msg = Msg::Source(
 struct Browse {
     pick: Pick,
     focus: FocusHandle,
+    files: Option<FileRows>,
 }
 
 /// The dialogs one open form offers, by row.
@@ -115,9 +120,11 @@ impl PathBrowse {
                 .iter()
                 .map(|row| {
                     row.input.as_ref()?;
+                    let pick = Pick::for_field(entry, row.field)?;
                     Some(Browse {
-                        pick: Pick::for_field(entry, row.field)?,
+                        pick,
                         focus: cx.focus_handle().tab_stop(true),
+                        files: matches!(pick, Pick::OpenMany(_)).then(FileRows::default),
                     })
                 })
                 .collect(),
@@ -386,15 +393,20 @@ impl Studio {
             return;
         }
         form.path_browse.request = None;
-        let Some((pick, input)) = form.rows.get(index).and_then(|row| {
+        let Some((browse, input)) = form.rows.get(index).and_then(|row| {
             Some((
-                form.path_browse.rows[index].as_ref()?.pick,
+                form.path_browse.rows[index].as_mut()?,
                 row.literal()?.clone(),
             ))
         }) else {
             return;
         };
+        let pick = browse.pick;
         let result = match reply {
+            None if browse.files.is_some() && one_field::lists() => Err(Msg::Source(
+                "Could not open the file picker. Try Browse again.",
+                "Không mở được hộp chọn tệp. Hãy bấm Duyệt lại.",
+            )),
             None => Err(FAILED),
             Some(None) => return,
             Some(Some(chosen)) if chosen.is_empty() => return,
@@ -412,8 +424,17 @@ impl Studio {
                     unexpected_extension(pick, &chosen, locale).map(|note| (index, note));
                 form.path_browse.chosen =
                     matches!(pick, Pick::Open(_)).then(|| (index, text.clone()));
+                let focus = match browse.files.as_mut().filter(|_| one_field::lists()) {
+                    Some(files) => {
+                        let paths: Vec<String> = serde_json::from_str(&text)
+                            .expect("the file picker stages a validated list");
+                        files.resize(paths.len(), cx);
+                        browse.focus.clone()
+                    }
+                    None => input.focus_handle(cx),
+                };
                 input.update(cx, |input, cx| input.restore_value(&text, window, cx));
-                window.focus(&input.focus_handle(cx), cx);
+                window.focus(&focus, cx);
                 if let Some(form) = self.open_binding_form() {
                     form.reveal_focus(window, cx);
                 }

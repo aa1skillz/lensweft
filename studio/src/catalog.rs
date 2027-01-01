@@ -611,10 +611,7 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
         form_entry(EXTRACT_JSON_ID, Group::Data, true),
         pure::v2(
             EXTRACT_JSON_ID,
-            Msg::Source(
-                "Extract JSON · JSON Pointer",
-                "Trích xuất JSON · Con trỏ JSON",
-            ),
+            Msg::Source("Read a JSON path", "Đọc theo đường dẫn JSON"),
         ),
         IF,
         LOOP,

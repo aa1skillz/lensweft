@@ -289,7 +289,7 @@ const TITLES: &[(&str, Msg)] = &[
     ("data.map_columns", Msg::Source("Change columns", "Đổi các cột")),
     ("data.lookup", Msg::Source("Find a row in a table", "Tìm một hàng trong bảng")),
     ("data.parse_json", Msg::Source("Read JSON text", "Đọc văn bản JSON")),
-    ("data.extract_json", Msg::Source("Take a value out of JSON", "Lấy giá trị từ JSON")),
+    ("data.extract_json", Msg::Source("Get a JSON value", "Lấy giá trị JSON")),
 ];
 
 fn find(id: &str, field: &Field) -> Option<&'static Words> {

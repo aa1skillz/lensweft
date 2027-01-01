@@ -277,8 +277,8 @@ impl BindingForm {
                 bindings.outputs.insert("value".into(), output.clone());
                 lensweft_editor::set_variable_scalar_type(&bindings, variables).map_err(|_| {
                     locale.label(Msg::Source(
-                        "Choose a different data item of the destination type.",
-                        "Chọn mục dữ liệu khác cùng kiểu với mục dữ liệu đích.",
+                        "Choose a value of the same kind as the result.",
+                        "Chọn giá trị cùng loại với kết quả.",
                     ))
                 })?;
                 return Ok(change);

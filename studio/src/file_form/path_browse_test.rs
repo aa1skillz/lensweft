@@ -303,16 +303,19 @@ fn a_reply_never_replaces_newer_text_or_reaches_another_form(app: &mut TestAppCo
 #[gpui::test]
 fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppContext) {
     let (studio, cx) = window(app);
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
     cx.simulate_resize(size(px(640.), px(480.)));
     mount(&studio, cx, &flow(json!([])), Locale::Vi);
+    let before = snapshot(&studio, cx);
     insert(&studio, cx, "file.zip");
+    assert!(cx.debug_bounds("chosen-file-0").is_none());
     assert_eq!(pick(&studio, cx, 0), Some(Pick::OpenMany(None)));
     assert_eq!(pick(&studio, cx, 1), Some(Pick::Save("archive.zip")));
     for (chosen, all) in [
-        (&["/a b", "/ c"][..], &["/a b", "/ c"][..]),
-        (&["/a b", "/d"], &["/a b", "/ c", "/d"]),
+        (&["/a b", "/ c\né"][..], &["/a b", "/ c\né"][..]),
+        (&["/a b", "/d"], &["/a b", "/ c\né", "/d"]),
     ] {
-        browse(&studio, cx, 0, "enter");
+        click(cx, "path-browse-0");
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && options.multiple && !options.directories);
             Some(chosen.iter().map(PathBuf::from).collect())
@@ -321,6 +324,32 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
         let listed: Vec<String> = serde_json::from_str(&text(&studio, cx, 0)).unwrap();
         assert_eq!(listed, all);
     }
+    assert!(cx.debug_bounds("chosen-file-2").is_some());
+    // The first file can move down (Tab skips its unavailable Move up).
+    cx.simulate_keystrokes("tab");
+    frame(cx);
+    cx.update(|w, app| {
+        assert!(
+            form(studio.read(app))
+                .path_browse
+                .file_controls(0)
+                .next()
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    cx.simulate_keystrokes("space");
+    frame(cx);
+    let listed = |cx: &mut VisualTestContext| -> Vec<String> {
+        serde_json::from_str(&text(&studio, cx, 0)).unwrap()
+    };
+    assert_eq!(listed(cx), ["/ c\né", "/a b", "/d"]);
+    click(cx, "chosen-file-up-2");
+    assert_eq!(listed(cx), ["/ c\né", "/d", "/a b"]);
+    click(cx, "chosen-file-remove-1");
+    assert_eq!(listed(cx), ["/ c\né", "/a b"]);
+    assert_eq!(snapshot(&studio, cx), before);
+
     // An unexpected name is said, not refused.
     browse(&studio, cx, 1, "enter");
     cx.simulate_new_path_selection(|_| Some(PathBuf::from("/out.rar")));
@@ -331,6 +360,8 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
 
     studio.update_in(cx, |s, w, c| s.close_picker(w, c));
     frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     insert(&studio, cx, "file.list");
     assert_eq!(pick(&studio, cx, 0), Some(Pick::Folder));
     browse(&studio, cx, 0, "enter");

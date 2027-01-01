@@ -1646,13 +1646,13 @@ fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
         (
             Locale::En,
             "From workflow input",
-            "Saves to workflow data",
+            "In this workflow",
             "Saves to a workflow result",
         ),
         (
             Locale::Vi,
             "Từ đầu vào quy trình",
-            "Lưu vào dữ liệu quy trình",
+            "Trong quy trình này",
             "Lưu vào kết quả của quy trình",
         ),
     ] {

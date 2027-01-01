@@ -640,7 +640,9 @@ fn stale_place(studio: &Studio) -> &'static str {
     let draft = studio.document.editable().unwrap();
     let old = draft.document().revision() - 1;
     let refused = draft.drop_target(draft.root().target(0), old);
-    refused.err().expect("an old place is refused")
+    studio
+        .locale
+        .label(refused.err().expect("an old place is refused"))
 }
 
 /// Every drop over an open form, whatever the form holds: a place that is not

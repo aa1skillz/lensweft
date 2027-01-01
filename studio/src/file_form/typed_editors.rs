@@ -281,13 +281,13 @@ fn pdf_page_lines(value: &str) -> Result<PdfPageList, Msg> {
 }
 
 pub(super) const ZIP_FILE_LIST_REQUIRED: Msg = Msg::Source(
-    "Enter a JSON array of 1–128 distinct file path strings in order.",
-    "Nhập mảng JSON gồm 1–128 chuỗi đường dẫn tệp khác nhau, theo thứ tự.",
+    "Choose 1 to 128 different files.",
+    "Chọn từ 1 đến 128 tệp khác nhau.",
 );
 
 pub(super) const PDF_MERGE_FILE_LIST_REQUIRED: Msg = Msg::Source(
-    "Enter a JSON array of 2–128 distinct PDF path strings in order.",
-    "Nhập mảng JSON gồm 2–128 chuỗi đường dẫn PDF khác nhau, theo thứ tự.",
+    "Choose 2 to 128 different PDF files.",
+    "Chọn từ 2 đến 128 tệp PDF khác nhau.",
 );
 
 /// Parses display notation only. Editor still owns the wire and action validation.

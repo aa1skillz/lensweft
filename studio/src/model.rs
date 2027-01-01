@@ -27,8 +27,7 @@ pub const SAMPLE_MESSAGES: [&str; 3] = [
     "Send to manual review",
 ];
 const REQUIRED_MESSAGE: &str = "Enter a message before applying.";
-const STALE_MESSAGE_EDIT: &str =
-    "The selection or workflow changed. Cancel and reopen the message.";
+const STALE_MESSAGE_EDIT: &str = "This step changed. Select it again.";
 const DOCUMENT_NAME: &str = "Intake review";
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum View {
@@ -2763,12 +2762,12 @@ impl Draft {
             .unwrap_or_else(|| root.target(root.nodes.len()))
     }
 
-    pub fn drop_target(&self, target: Target, started_at: u64) -> Result<Target, &'static str> {
+    pub fn drop_target(&self, target: Target, started_at: u64) -> Result<Target, Msg> {
         if started_at != self.document().revision() || started_at != target.slot.revision {
-            return Err(edit_message(EditError::StaleRevision {
-                expected: started_at,
-                actual: self.document().revision(),
-            }));
+            return Err(Msg::Source(
+                "That spot changed. Drag the step again.",
+                "Vị trí đó đã đổi. Hãy kéo lại bước.",
+            ));
         }
         Ok(target)
     }

@@ -1296,14 +1296,9 @@ fn name_result(studio: &Entity<Studio>, cx: &mut VisualTestContext, row: usize, 
 #[cfg(debug_assertions)]
 fn with_ready_results(cx: &mut VisualTestContext, open: impl FnOnce(&mut VisualTestContext)) {
     use crate::studio::step_shown::one_field_at_a_time;
-    one_field_at_a_time::turn_off();
+    one_field_at_a_time::with_ready_results();
     open(cx);
     one_field_at_a_time::turn_on();
-    // The form is drawn in the other way from now on.
-    cx.update(|w, c| {
-        w.refresh();
-        w.draw(c).clear(c);
-    });
 }
 
 #[cfg(debug_assertions)]
@@ -26006,10 +26001,6 @@ fn open_inert_choose_file(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     assert!(cx.debug_bounds("insert-picker").is_some());
     cx.simulate_input("Choose file");
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("picker-system.choose_file").is_some(),
-        "inert Choose File Picker offer"
-    );
     click(cx, "picker-system.choose_file");
 }
 

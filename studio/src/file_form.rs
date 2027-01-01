@@ -3469,10 +3469,14 @@ impl BindingForm {
         if row.goes_without_saying(cx) || row.only_answer(self.entry.id, Locale::En).is_some() {
             return controls;
         }
-        if let Some(input) = row.shown_input() {
+        if let Some(input) = row
+            .shown_input()
+            .filter(|_| !self.path_browse.has_file_rows(index))
+        {
             controls.push(input.focus_handle(cx));
         }
         controls.extend(self.path_browse.focus(index, row).cloned());
+        controls.extend(self.path_browse.file_controls(index).cloned());
         controls.extend(
             self.csv_check
                 .as_ref()
@@ -3618,6 +3622,10 @@ impl BindingForm {
                     .focus(*index, row)
                     .is_some_and(|focus| focus.is_focused(window))
                 || self
+                    .path_browse
+                    .file_controls(*index)
+                    .any(|focus| focus.is_focused(window))
+                || self
                     .csv_check
                     .as_ref()
                     .and_then(|visit| visit.focus(*index, row, cx))
@@ -3645,6 +3653,12 @@ impl BindingForm {
             window.focus(&target.refused_focus(cx), cx);
         } else if let Some(projection) = &row.projection {
             window.focus(&projection.controls(cx)[0], cx);
+        } else if let Some(focus) = self
+            .path_browse
+            .focus(index, row)
+            .filter(|_| self.path_browse.has_file_rows(index))
+        {
+            window.focus(focus, cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -9454,6 +9468,10 @@ impl Studio {
             }
             if let Some(words) = row.only_answer(form.entry.id, locale) {
                 body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+                continue;
+            }
+            if let Some(files) = self.file_rows(form, i, theme, cx) {
+                body = body.child(line.child(files));
                 continue;
             }
             if let Some(local) = form.saved_local.as_ref().filter(|local| local.active) {
