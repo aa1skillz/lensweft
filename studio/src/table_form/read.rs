@@ -989,12 +989,63 @@ impl Studio {
                     ))
                     .into_any_element()
             });
+        let empty = read.path.variable.is_none() && read.path.input.read(cx).value().is_empty();
+        let mut recent: Vec<_> = self
+            .given_columns
+            .chosen_files()
+            .iter()
+            .filter(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+            })
+            .collect();
+        recent.sort_unstable();
+        let recent = empty
+            .then_some(recent)
+            .filter(|files| !files.is_empty())
+            .map(|files| {
+                div()
+                    .id("read-recent-files")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(parts.caption(say(
+                        "Earlier in this workflow",
+                        "Tệp đã chọn trong quy trình",
+                    )))
+                    .children(files.into_iter().take(4).enumerate().map(|(at, path)| {
+                        let path = path.to_owned();
+                        let filename = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+                        let label = crate::ui::form_controls::file_stage::shorten(filename, 30);
+                        parts
+                            .button(
+                                ("read-recent-file", at),
+                                Button::Quiet,
+                                label,
+                                Some(Icon::File),
+                            )
+                            .self_start()
+                            .aria_label(path.clone())
+                            .tooltip(commands::tip(theme, &path))
+                            .on_click(cx.listener(move |studio, _, window, cx| {
+                                if !studio.file_busy
+                                    && studio.given_columns.chosen_files().contains(&path)
+                                    && studio.table_form_current(window, cx)
+                                {
+                                    studio.take_read_file(path.clone(), window, cx);
+                                }
+                            }))
+                    }))
+            });
         let browse = parts
             .button(
                 "read-browse",
                 Button::Quiet,
                 if file_tile.is_some() {
                     say("Change", "Đổi")
+                } else if empty {
+                    say("Choose file", "Chọn tệp")
                 } else {
                     say("Browse…", "Duyệt…")
                 },
@@ -1005,9 +1056,33 @@ impl Studio {
             .flex_none()
             .on_click(cx.listener(|studio, _, window, cx| studio.browse_read_file(window, cx)));
         let file = div()
+            .id("read-file-input")
             .flex()
             .flex_col()
             .gap_1()
+            .when(empty, |file| {
+                file.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
+                    style.bg(rgb(theme.selection))
+                })
+                .on_drop(cx.listener(
+                    move |studio, paths: &gpui::ExternalPaths, window, cx| {
+                        if studio.file_busy || !studio.table_form_current(window, cx) {
+                            return;
+                        }
+                        let [path] = paths.paths() else {
+                            studio.show_read_problem(
+                                Msg::Source("Choose one file.", "Chọn một tệp."),
+                                cx,
+                            );
+                            return;
+                        };
+                        match path.to_str() {
+                            Some(path) => studio.take_read_file(path.to_owned(), window, cx),
+                            None => studio.show_read_problem(NOT_TEXT, cx),
+                        }
+                    },
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -1018,6 +1093,11 @@ impl Studio {
                     }))
                     .child(browse),
             )
+            .children(
+                (empty && !Self::compact(window))
+                    .then(|| parts.caption(say("Or drop a CSV file", "Hoặc thả tệp CSV"))),
+            )
+            .children(recent)
             .children(
                 shown
                     .and_then(|shown| shown.every.as_ref())
