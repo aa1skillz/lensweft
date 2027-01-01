@@ -861,7 +861,6 @@ impl Results {
             .map(Item::Output)
     }
 
-    /// The most rows and the most entries in the list that there are to see.
     pub(super) fn only_title(&self) -> bool {
         !self.unsaved
             && self.status() == ExecutionStatus::Succeeded
@@ -872,12 +871,13 @@ impl Results {
     }
     pub(super) fn activity_height(&self) -> Option<f32> {
         (self.page == Page::Steps && self.peek.is_none()).then(|| {
-            self.summary.step_ids().len() as f32 * 32.
+            self.summary.step_count() as f32 * 32.
                 + 16.
                 + if self.sent_inputs.is_empty() { 0. } else { 84. }
         })
     }
 
+    /// The most rows and the most entries in the list that there are to see.
     pub(super) fn extent(&self) -> (f32, usize) {
         if self.item == Some(Item::Problem) && !self.shows_item_list() {
             // A sentence and a button leave the room to the steps.

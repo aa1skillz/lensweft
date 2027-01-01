@@ -349,6 +349,10 @@ impl Summary {
         }
     }
 
+    pub(in crate::studio) fn step_count(&self) -> usize {
+        self.steps.len()
+    }
+
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(in crate::studio) fn step_ids(&self) -> Vec<&Id> {
         self.steps.iter().map(|step| &step.id).collect()

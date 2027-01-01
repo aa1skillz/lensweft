@@ -658,7 +658,8 @@ mod tests {
 
     #[test]
     fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
-        assert_eq!(natural(40., 0, 1000.), 148.);
+        // The minimum fits the result heading, a short answer and the page tabs.
+        assert_eq!(natural(40., 0, 1000.), 130.);
         assert!(natural(300., 0, 1000.) > natural(200., 0, 1000.));
         assert_eq!(natural(400_000., 2, 1000.), 420.);
         assert_eq!(natural(90., 40, 700.), 294.);
