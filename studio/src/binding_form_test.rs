@@ -317,7 +317,8 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     cx.simulate_resize(size(px(640.), px(430.)));
     let before = snapshot(&studio, cx);
     open_live_insert_for_footer_witness(cx, "a e x c e l . r e a d");
-    cx.simulate_keystrokes("shift-tab enter");
+    // Past the way back in the head, to Add.
+    cx.simulate_keystrokes("shift-tab shift-tab enter");
     let assert_row = |cx: &mut VisualTestContext, index: usize, control: usize, expected: &str| {
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
@@ -462,7 +463,7 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
         cx.simulate_input("2026-12-19");
         cx.simulate_keystrokes("tab");
         cx.simulate_input("yyyy-MM-dd");
-        cx.simulate_keystrokes("shift-tab shift-tab");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
         draw(cx);
         let submit = cx.update(|w, app| {
             let s = studio.read(app);
@@ -992,9 +993,11 @@ fn stage_replace_at_add(
             "Replace with",
         ),
         (Some("tab"), &destination, "Text destination"),
-        (Some("space tab"), &back, "Back to results"),
-        (Some("tab"), &cancel, "Cancel"),
+        (Some("space tab"), &cancel, "Cancel"),
         (Some("tab"), &add, "Add"),
+        // The way back stands in the head, before the first field.
+        (Some("tab"), &back, "Back to results"),
+        (Some("shift-tab"), &add, "Add"),
     ] {
         if let Some(keys) = keys {
             cx.simulate_keystrokes(keys);

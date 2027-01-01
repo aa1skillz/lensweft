@@ -102,7 +102,8 @@ fn review3_undo_with_the_condition_editor_open_keeps_the_keyboard_working(
         select(&studio, cx, "tail_a");
         keys(cx, "alt-down");
         assert_eq!(undo_depth(&studio, cx), 1);
-        select(&studio, cx, "check");
+        tab_to_canvas(&studio, cx, "node-check");
+        keys(cx, "enter");
         tab_to(&studio, cx, "condition", |s, _| {
             Some(s.condition_focus.clone())
         });
@@ -303,7 +304,8 @@ fn review3_shrinking_the_window_closes_the_condition_editor_without_losing_keys(
     // The guide that repairs a step opens one field at a time.
     crate::studio::step_shown::one_field_at_a_time::turn_on();
     let before = bytes(&studio, cx);
-    select(&studio, cx, "check");
+    tab_to_canvas(&studio, cx, "node-check");
+    keys(cx, "enter");
     tab_to(&studio, cx, "condition", |s, _| {
         Some(s.condition_focus.clone())
     });
