@@ -304,11 +304,10 @@ fn mounted_wave(app: &mut TestAppContext) {
                 cx.simulate_click(bounds.center(), Default::default());
                 settle(cx);
                 if key == "question-kind-1" {
-                    let menu = cx.debug_bounds("dropdown-menu").unwrap();
-                    cx.simulate_click(
-                        gpui::point(menu.center().x, menu.bottom() - px(17.)),
-                        Default::default(),
-                    );
+                    assert!(cx.debug_bounds("dropdown-menu").is_some());
+                    cx.simulate_keystrokes("home down enter");
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_millis(300));
                     settle(cx);
                 }
                 if key == "question-add-0" {
@@ -348,10 +347,32 @@ fn mounted_wave(app: &mut TestAppContext) {
                     if !matches!(name, "trim" | "add" | "replace") {
                         break;
                     }
-                    studio.update_in(cx, |s, w, c| s.submit_form(w, c));
+                    studio.update_in(cx, |s, w, c| s.submit(w, c));
                     settle(cx);
-                    studio.update_in(cx, |s, w, c| s.settle_step_form(w, c));
+                    let (bytes, selected) = studio.read_with(cx, |s, _| {
+                        let draft = s.document.editable().unwrap();
+                        assert_eq!(draft.editor().undo_depth(), 1, "add {id}");
+                        (draft.workflow_bytes(), draft.selected.clone())
+                    });
+                    let Ok(OpenedWorkflow::Editable(flow)) = decode(&bytes) else {
+                        panic!("reopen {id}")
+                    };
+                    studio.update_in(cx, |s, w, c| {
+                        let mut draft = Draft::new(flow);
+                        draft.selected = selected;
+                        s.replace_document(Document::Editable(Box::new(draft)), "Saved", w, c);
+                        c.notify();
+                    });
                     settle(cx);
+                    assert!(cx.debug_bounds("properties-menu").is_some(), "saved {id}");
+                    assert_eq!(
+                        studio.read_with(cx, |s, _| s
+                            .document
+                            .editable()
+                            .unwrap()
+                            .workflow_bytes()),
+                        bytes
+                    );
                 }
                 for (dark, suffix) in [(false, ""), (true, "-dark")] {
                     studio.update(cx, |s, c| {
@@ -364,18 +385,6 @@ fn mounted_wave(app: &mut TestAppContext) {
                     image
                         .save(dir.join(format!("{prefix}-{name}{suffix}.png")))
                         .unwrap();
-                }
-                if saved {
-                    assert_eq!(
-                        studio.read_with(cx, |s, _| s
-                            .document
-                            .editable()
-                            .unwrap()
-                            .editor()
-                            .undo_depth()),
-                        1,
-                        "{name}"
-                    );
                 }
             }
         }
