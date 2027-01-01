@@ -1227,7 +1227,7 @@ mod tests {
                 locale,
                 group: Some(Group::System),
             };
-            let entries = filter.results(&query);
+            let entries = filter.results(query);
             let [entry] = entries.as_slice() else {
                 panic!("one exact System Session offer: {query}");
             };
@@ -1355,7 +1355,7 @@ mod tests {
             }
             keys = ids;
             for query in ["message log", "ghi nhat ky", "GHI NHẬT KÝ"] {
-                let found = filter.results(&query);
+                let found = filter.results(query);
                 assert_eq!(found.len(), 1);
                 assert_eq!((found[0].id, found[0].version), (LOG.id, LOG.version));
             }
