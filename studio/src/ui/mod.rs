@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{
     Theme as KitTheme,
-    input::{Input, InputState},
+    input::{Input, InputState, Undo},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode},
 };
 
@@ -297,6 +297,8 @@ impl RenderOnce for SearchField {
             });
         div()
             .key_context("LensweftKit LensweftSearch")
+            // Kit bubbles Undo when the input has no history to replay.
+            .on_action(|_: &Undo, _, cx| cx.stop_propagation())
             .capture_key_down(move |event, window, cx| {
                 // A raw Enter can fall through to text insertion even when
                 // the search has no submit action for that key binding.

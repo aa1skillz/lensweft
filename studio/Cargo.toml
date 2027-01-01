@@ -65,7 +65,7 @@ opt-level = 1
 strip = "debuginfo"
 
 [patch.crates-io]
-# longbridge/gpui-kit 418ca9386eed10fc33e1d2bf778fb987180366b5 + kit/license.patch
+# longbridge/gpui-kit 418ca9386eed10fc33e1d2bf778fb987180366b5 + patches in kit/
 gpui-component = { path = "../.gpui-kit/crates/component" }
 
 [[bin]]

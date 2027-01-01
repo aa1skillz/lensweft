@@ -846,6 +846,9 @@ fn every_registered_profile_has_a_generator_or_a_specialized_probe() {
                 ROWS.iter().any(|row| (row.0, row.1) == (entry.id, version))
                     // Table and read steps have their own tests with a host.
                     || needs_host(entry.id, version)
+                    // runtime_v1_file_reads::file_info_record_can_feed_a_text_template
+                    // exercises Format with a genuine Record from File Info.
+                    || (entry.id, version) == ("text.format", 1)
                     // `recipes.rs` tries every recipe.
                     || lensweft_editor::recipe::find(entry.id, version).is_some()
                     || probes.iter().any(|row| (row.0, row.1) == (entry.id, version)),

@@ -321,12 +321,12 @@ impl BindingForm {
             self.focus_refused_row(blank.unwrap_or(0), window, cx);
             return Err(locale.label(match self.entry.id {
                 NOTIFY_ID => Msg::Source(
-                    "Check the notification title and message bindings.",
-                    "Kiểm tra liên kết tiêu đề và nội dung thông báo.",
+                    "Check the title and the message.",
+                    "Hãy kiểm tra tiêu đề và nội dung.",
                 ),
                 BUSINESS_ID => Msg::Source(
-                    "Check the Business exception code and message bindings.",
-                    "Kiểm tra liên kết mã và thông báo ngoại lệ nghiệp vụ.",
+                    "Check the code and the message.",
+                    "Hãy kiểm tra mã và nội dung.",
                 ),
                 _ => Msg::BindingUnavailable,
             }));

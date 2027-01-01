@@ -640,7 +640,9 @@ fn stale_place(studio: &Studio) -> &'static str {
     let draft = studio.document.editable().unwrap();
     let old = draft.document().revision() - 1;
     let refused = draft.drop_target(draft.root().target(0), old);
-    refused.err().expect("an old place is refused")
+    studio
+        .locale
+        .label(refused.err().expect("an old place is refused"))
 }
 
 /// The place after the chosen step is named by a drop like any other one: it
@@ -692,21 +694,28 @@ fn a_drop_after_the_chosen_step_is_still_a_drop(app: &mut TestAppContext) {
 /// there any more says so, and the step never goes to another one.
 #[gpui::test]
 fn a_named_place_is_the_one_or_says_why_not(app: &mut TestAppContext) {
-    for (chosen_card, types) in [
-        (None, false),
-        (Some("node-a"), false),
-        (Some("node-a"), true),
+    for (chosen_card, types, after_selection) in [
+        (None, false, false),
+        (Some("node-a"), false, false),
+        (Some("node-a"), true, false),
+        (Some("node-a"), true, true),
     ] {
-        let what = format!("{chosen_card:?}, typed {types}");
+        let what = format!("{chosen_card:?}, typed {types}, after selection {after_selection}");
         let (studio, cx) = open(app);
         if let Some(name) = chosen_card {
             card(&studio, cx, name);
         }
-        // The start of the workflow, and not the place after the chosen step.
+        let destination = |draft: &Draft| {
+            if after_selection {
+                draft.target_after_selection()
+            } else {
+                draft.root().target(0)
+            }
+        };
         let drop = |studio: &Entity<Studio>, cx: &mut VisualTestContext, late: bool| {
             studio.update_in(cx, |s, w, c| {
                 let draft = s.document.editable_mut().unwrap();
-                let (revision, place) = (draft.document().revision(), draft.root().target(0));
+                let (revision, place) = (draft.document().revision(), destination(draft));
                 if late {
                     // Somebody changes the workflow while the mouse is down.
                     let end = draft.root().target(draft.root().nodes.len());
@@ -726,7 +735,7 @@ fn a_named_place_is_the_one_or_says_why_not(app: &mut TestAppContext) {
             let picker = s.picker.as_ref().filter(|picker| picker.adds());
             let picker = picker.unwrap_or_else(|| panic!("{what}: a form that adds"));
             let draft = s.document.editable().unwrap();
-            assert_eq!(picker.target.slot, draft.root().target(0).slot, "{what}");
+            assert_eq!(picker.target.slot, destination(draft).slot, "{what}");
         });
         if chosen_card.is_some() {
             let text = if types { " North x" } else { " North " };

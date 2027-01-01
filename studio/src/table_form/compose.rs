@@ -148,7 +148,7 @@ impl Compose {
         let what = match piece {
             Some(Piece::Typed(text)) => {
                 let name = locale.label(Msg::Source("Text", "Chữ"));
-                What::Typed(ValueField::lines(&text, name, cx))
+                What::Typed(ValueField::lines(&text, name, name, cx))
             }
             Some(piece) => What::Value {
                 variable: piece.variable().map(|(id, kind)| (id.clone(), kind)),

@@ -24,6 +24,8 @@ pub use i18n::{Locale, Msg, Pattern};
 pub(crate) mod action_factory;
 #[path = "catalog/pure.rs"]
 mod pure;
+#[path = "catalog/words.rs"]
+pub mod words;
 pub(crate) use lensweft_editor::workflow::excel_session::excel_session_v1_fields;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +218,7 @@ const TRY: Entry = control(
 
 fn control_entry(kind: Control) -> Entry {
     let row = resolve(kind.catalog_id(), None).expect("catalog control");
-    control(row.id, Msg::Source(row.title.en, row.title.vi), row.aliases)
+    control(row.id, title(row), row.aliases)
 }
 
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
@@ -267,8 +269,12 @@ pub(crate) use lensweft_editor::{EXCEL_READ_FILE_ID, excel_read_file_v1_fields};
 // descriptor alone never enables editing or execution.
 pub(crate) const DATE_ADD_ID: &str = "date.add";
 pub(crate) const DATE_FORMAT_ID: &str = "date.format";
-pub(crate) const DATE_ADD_AMOUNT: Msg = Msg::Source("Amount (integer)", "Số lượng (số nguyên)");
-pub(crate) const DATE_ADD_UNIT: Msg = Msg::Source("Unit (day)", "Đơn vị (day)");
+
+/// What the action is called on the screen.
+pub(crate) fn title(canonical: &lensweft_catalog::Entry) -> Msg {
+    let own = words::title(canonical.id);
+    own.unwrap_or(Msg::Source(canonical.title.en, canonical.title.vi))
+}
 
 pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> Entry {
     let canonical = resolve(id, Some(1)).expect("built-in v1 action");
@@ -276,7 +282,7 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
         id: canonical.id,
         version: 1,
         binding_form,
-        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        title: title(canonical),
         group,
         terms: canonical.aliases,
         path: match group {
@@ -352,7 +358,7 @@ fn confirm_authoring_entry() -> Entry {
         id: canonical.id,
         version: SYSTEM_CONFIRM_AUTHORING_VERSION,
         binding_form: true,
-        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        title: title(canonical),
         group: Group::System,
         terms: canonical.aliases,
         path: "Files & system system",
@@ -366,7 +372,7 @@ fn request_input_authoring_entry() -> Entry {
         id: canonical.id,
         version: SYSTEM_REQUEST_INPUT_VERSION,
         binding_form: true,
-        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        title: title(canonical),
         group: Group::System,
         terms: canonical.aliases,
         path: "Files & system system",
@@ -380,7 +386,7 @@ fn rename_authoring_entry() -> Entry {
         id: canonical.id,
         version: FILE_RENAME_AUTHORING_VERSION,
         binding_form: true,
-        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        title: title(canonical),
         group: Group::File,
         terms: canonical.aliases,
         path: "Files & system file",
@@ -531,13 +537,7 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
         form_entry("date.weekday", Group::Text, true),
         form_entry("date.components", Group::Text, true),
         form_entry(SET_VARIABLE_ID, Group::Data, true),
-        pure::v2(
-            SET_VARIABLE_ID,
-            Msg::Source(
-                "Set data item · Text, Boolean or Integer",
-                "Đặt mục dữ liệu · Text, Boolean hoặc Integer",
-            ),
-        ),
+        pure::v2(SET_VARIABLE_ID, Msg::Source("Set a value", "Đặt giá trị")),
         Entry {
             title: CALCULATE_NAME,
             terms: &[
@@ -611,10 +611,7 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
         form_entry(EXTRACT_JSON_ID, Group::Data, true),
         pure::v2(
             EXTRACT_JSON_ID,
-            Msg::Source(
-                "Extract JSON · JSON Pointer",
-                "Trích xuất JSON · Con trỏ JSON",
-            ),
+            Msg::Source("Read a JSON path", "Đọc theo đường dẫn JSON"),
         ),
         IF,
         LOOP,
@@ -627,9 +624,9 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
     ]
 });
 
-pub(crate) const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
+pub const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
 
-pub(crate) fn month_boundary_field(field: &Field) -> bool {
+pub fn month_boundary_field(field: &Field) -> bool {
     matches!(
         (&field.role, field.key, &field.ty, field.required, &field.choices),
         (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
@@ -1359,7 +1356,7 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
     Some([table, path, collision, file])
 }
 
-pub(crate) const WAIT_MILLISECONDS_LABEL: Msg = Msg::Source("Duration (ms)", "Thời lượng (ms)");
+pub const WAIT_MILLISECONDS_LABEL: Msg = Msg::Source("Duration (ms)", "Thời lượng (ms)");
 
 pub(crate) fn wait_v2_authoring_field() -> Option<&'static Field> {
     let descriptor = resolve(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)).ok()?;
@@ -1396,7 +1393,7 @@ fn wait_v2_entry() -> Option<Entry> {
         id: descriptor.id,
         version: SYSTEM_WAIT_MILLISECONDS_VERSION,
         binding_form: true,
-        title: Msg::Source(descriptor.title.en, descriptor.title.vi),
+        title: title(descriptor),
         group: Group::System,
         terms: descriptor.aliases,
         path: "Files & system system",
@@ -1469,7 +1466,7 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
     Some([path, record])
 }
 
-pub(crate) fn http_fields(version: u32) -> &'static [Field] {
+pub fn http_fields(version: u32) -> &'static [Field] {
     let entry =
         resolve(lensweft_catalog::HTTP_REQUEST_ID, Some(version)).expect("HTTP GET descriptor");
     let Kind::Action(action) = &entry.kind else {
@@ -1478,445 +1475,8 @@ pub(crate) fn http_fields(version: u32) -> &'static [Field] {
     action.fields
 }
 
-pub fn binding_label(field: &Field) -> Option<Msg> {
-    if [
-        lensweft_catalog::HTTP_GET_VERSION,
-        lensweft_catalog::HTTP_TABLE_VERSION,
-    ]
-    .into_iter()
-    .flat_map(http_fields)
-    .any(|one| std::ptr::eq(one, field))
-    {
-        return Some(match field.key {
-            "host" => Msg::Source("HTTPS server", "Máy chủ HTTPS"),
-            "path" => Msg::Source("Path and query", "Đường dẫn và truy vấn"),
-            "connection" => Msg::Source("Connection", "Kết nối"),
-            "timeout" => Msg::Source("Timeout (seconds)", "Thời gian chờ (giây)"),
-            "text" => Msg::Source("Response text", "Văn bản phản hồi"),
-            "table" => Msg::Source("Response table", "Bảng phản hồi"),
-            "projection" => Msg::Source("JSON to table", "Chuyển JSON thành bảng"),
-            _ => return None,
-        });
-    }
-    if let Some(label) = pure::label(field) {
-        return Some(label);
-    }
-    let profiles: [(&str, &[Msg]); 3] = [
-        (
-            EXCEL_SESSION_CREATE_ID,
-            &[Msg::Source(
-                "New local Excel session",
-                "Phiên Excel cục bộ mới",
-            )],
-        ),
-        (
-            EXCEL_SESSION_READ_RANGE_ID,
-            &[
-                Msg::Source("Earlier Excel session", "Phiên Excel trước đó"),
-                Msg::Source("Worksheet", "Trang tính"),
-                Msg::Source("Range", "Vùng ô"),
-                Msg::FieldTable,
-            ],
-        ),
-        (
-            EXCEL_SESSION_CLOSE_ID,
-            &[
-                Msg::Source("Earlier Excel session", "Phiên Excel trước đó"),
-                Msg::Source("Close policy", "Cách đóng phiên"),
-            ],
-        ),
-    ];
-    for (id, labels) in profiles {
-        if let Some(fields) = excel_session_v1_fields(id)
-            && let Some(label) = fields
-                .iter()
-                .zip(labels)
-                .find_map(|(expected, label)| std::ptr::eq(expected, field).then_some(*label))
-        {
-            return Some(label);
-        }
-    }
-    if let Some([source, destination, collision, files]) = file_unzip_authoring_fields() {
-        if std::ptr::eq(source, field) {
-            return Some(Msg::Source("Archive file path", "Đường dẫn tệp nén"));
-        }
-        if std::ptr::eq(destination, field) {
-            return Some(Msg::Source(
-                "Destination folder path",
-                "Đường dẫn thư mục đích",
-            ));
-        }
-        if std::ptr::eq(collision, field) {
-            return Some(Msg::Source("If destination exists", "Khi đích đã tồn tại"));
-        }
-        if std::ptr::eq(files, field) {
-            return Some(Msg::Source(
-                "Extracted files list destination",
-                "Đích danh sách tệp đã giải nén",
-            ));
-        }
-    }
-    if let Some([source, destination]) = file_mkdir_authoring_fields() {
-        if std::ptr::eq(field, source) {
-            return Some(Msg::Source("Folder path", "Đường dẫn thư mục"));
-        }
-        if std::ptr::eq(field, destination) {
-            return Some(Msg::Source("FolderPath destination", "Đích FolderPath"));
-        }
-    }
-    if system_choose_folder_authoring_field().is_some_and(|output| std::ptr::eq(output, field)) {
-        return Some(Msg::Source("FolderPath destination", "Đích FolderPath"));
-    }
-    if let Some([filter, output]) = system_choose_file_authoring_fields() {
-        if std::ptr::eq(field, filter) {
-            return Some(Msg::Source("Optional file filter", "Bộ lọc tệp (tùy chọn)"));
-        }
-        if std::ptr::eq(field, output) {
-            return Some(Msg::Source("FilePath destination", "Đích FilePath"));
-        }
-    }
-    if file_info_v1_fields().is_some_and(|[_, output]| std::ptr::eq(output, field)) {
-        return Some(Msg::Source("File Info destination", "Đích thông tin tệp"));
-    }
-    for [source, destination, collision, result] in [FILE_COPY_ID, FILE_MOVE_ID]
-        .into_iter()
-        .filter_map(|id| file_transfer_authoring_fields(id, 1))
-    {
-        for (canonical, copy) in [
-            (
-                source,
-                Msg::Source("Source file path", "Đường dẫn tệp nguồn"),
-            ),
-            (
-                destination,
-                Msg::Source("Destination file path", "Đường dẫn tệp đích"),
-            ),
-            (
-                collision,
-                Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-            ),
-            (
-                result,
-                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
-            ),
-        ] {
-            if std::ptr::eq(canonical, field) {
-                return Some(copy);
-            }
-        }
-    }
-    if let Some(fields) = request_input_v2_fields() {
-        for (canonical, label) in fields.into_iter().zip([
-            Msg::Source("Input schema", "Lược đồ nhập liệu"),
-            Msg::Source("Input timeout (ms)", "Thời hạn nhập liệu (ms)"),
-            Msg::Source("Values Record destination", "Đích Record cho giá trị"),
-        ]) {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    if system_session_v1_field().is_some_and(|output| std::ptr::eq(output, field)) {
-        return Some(Msg::Source("Record destination", "Đích Record"));
-    }
-    if let Some([folder, pattern, files]) = file_list_authoring_fields() {
-        for (field_exact, msg) in [
-            (folder, Msg::Source("Folder path", "Đường dẫn thư mục")),
-            (pattern, Msg::Source("Optional pattern", "Mẫu (tùy chọn)")),
-            (files, Msg::Source("List destination", "Đích List")),
-        ] {
-            if std::ptr::eq(field_exact, field) {
-                return Some(msg);
-            }
-        }
-    }
-    if let Some([path, text, collision, encoding, output]) = file_write_text_authoring_fields() {
-        if std::ptr::eq(field, path) {
-            return Some(Msg::Source("FilePath", "Đường dẫn tệp"));
-        }
-        if std::ptr::eq(field, text) {
-            return Some(Msg::Source("Text to write", "Văn bản cần ghi"));
-        }
-        if std::ptr::eq(field, collision) {
-            return Some(Msg::Source("If destination exists", "Khi đích đã tồn tại"));
-        }
-        if std::ptr::eq(field, encoding) {
-            return Some(Msg::FieldEncoding);
-        }
-        if std::ptr::eq(field, output) {
-            return Some(Msg::Source("FilePath destination", "Đích FilePath"));
-        }
-    }
-    if let Some([input, output]) = lensweft_editor::set_variable_text_fields() {
-        if std::ptr::eq(field, input) {
-            return Some(Msg::Source("Text value", "Giá trị văn bản"));
-        }
-        if std::ptr::eq(field, output) {
-            return Some(Msg::Source("Text destination", "Đích Text"));
-        }
-    }
-    if wait_v2_authoring_field().is_some_and(|canonical| std::ptr::eq(canonical, field)) {
-        return Some(WAIT_MILLISECONDS_LABEL);
-    }
-    use FieldType::{Boolean, DataTable, Date, FilePath, JSON, List, Record, Text};
-    use Role::{Input, Output};
-    if let Some(rows) = excel_read_file_v1_fields() {
-        for (canonical, label) in rows.into_iter().zip([
-            Msg::Source("File path", "Đường dẫn tệp"),
-            Msg::Source("Worksheet", "Trang tính"),
-            Msg::Source("Range", "Vùng"),
-            Msg::Source("Table destination", "Bảng đích"),
-        ]) {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    if let Some([table, path, sheet, collision, output]) = excel_create_file_v1_fields() {
-        for (canonical, label) in [
-            (table, Msg::Source("Source table", "Bảng nguồn")),
-            (path, Msg::Source("File path", "Đường dẫn tệp")),
-            (sheet, Msg::Source("Worksheet name", "Tên trang tính")),
-            (
-                collision,
-                Msg::Source("If destination exists", "Khi đích đã tồn tại"),
-            ),
-            (
-                output,
-                Msg::Source("FilePath result data item", "Mục dữ liệu kết quả FilePath"),
-            ),
-        ] {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    if let Some([_, amount, unit, _]) = date_add_v1_fields() {
-        if std::ptr::eq(field, amount) {
-            return Some(DATE_ADD_AMOUNT);
-        }
-        if std::ptr::eq(field, unit) {
-            return Some(DATE_ADD_UNIT);
-        }
-    }
-    if let Some([value, format, locale, _]) = date_format_v1_fields() {
-        if std::ptr::eq(field, value) {
-            return Some(Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"));
-        }
-        if std::ptr::eq(field, format) {
-            return Some(Msg::Source("Date format", "Định dạng ngày"));
-        }
-        if std::ptr::eq(field, locale) {
-            return Some(Msg::Source("Optional locale", "Thiết lập vùng (tùy chọn)"));
-        }
-    }
-    if let Some([value, path, _]) = extract_json_v1_fields() {
-        if std::ptr::eq(field, value) {
-            return Some(Msg::Source("JSON value", "Giá trị JSON"));
-        }
-        if std::ptr::eq(field, path) {
-            return Some(Msg::Source("JSON path", "Đường dẫn JSON"));
-        }
-    }
-    if let Some([_, _, collision, file]) = csv_write_v1_fields() {
-        if std::ptr::eq(field, collision) {
-            return Some(Msg::Source(
-                "If the destination exists",
-                "Nếu tệp đích đã tồn tại",
-            ));
-        }
-        if std::ptr::eq(field, file) {
-            return Some(Msg::Source(
-                "Result FilePath data item",
-                "Mục dữ liệu FilePath kết quả",
-            ));
-        }
-    }
-    if map_columns_v1_fields().is_some_and(|[_, mapping, _]| std::ptr::eq(mapping, field)) {
-        return Some(Msg::Source("Column mapping", "Ánh xạ cột"));
-    }
-    if let Some([template, values, _]) = format_v1_fields() {
-        if std::ptr::eq(field, template) {
-            return Some(Msg::Source("Template input", "Mẫu đầu vào"));
-        }
-        if std::ptr::eq(field, values) {
-            return Some(Msg::Source("Record input", "Đầu vào Record"));
-        }
-    }
-    if let Some([_, pattern, output]) = regex_v1_fields() {
-        if std::ptr::eq(field, pattern) {
-            return Some(Msg::Source("Pattern input", "Mẫu regex đầu vào"));
-        }
-        if std::ptr::eq(field, output) {
-            return Some(Msg::Source("Matches destination", "Đích kết quả Regex"));
-        }
-    }
-    for id in [PDF_EXTRACT_ID, PDF_SPLIT_ID] {
-        let Some(fields) = pdf_pages_v1_fields(id) else {
-            continue;
-        };
-        let (target, collision, output) = if id == PDF_SPLIT_ID {
-            (
-                Msg::Source("Destination folder path", "Đường dẫn thư mục đích"),
-                Msg::Source("If an output file exists", "Nếu tệp kết quả đã tồn tại"),
-                Msg::Source("Result List data item", "Mục dữ liệu List kết quả"),
-            )
-        } else {
-            (
-                Msg::Source("Destination PDF path", "Đường dẫn PDF đích"),
-                Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
-            )
-        };
-        for (canonical, label) in fields.into_iter().zip([
-            Msg::Source("Source PDF path", "Đường dẫn PDF nguồn"),
-            Msg::Source(
-                "Pages in order (one number per line)",
-                "Trang theo thứ tự (mỗi dòng một số)",
-            ),
-            target,
-            collision,
-            output,
-        ]) {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    for id in [ZIP_ID, PDF_MERGE_ID] {
-        let Some(fields) = file_collection_v1_fields(id) else {
-            continue;
-        };
-        let target = if id == PDF_MERGE_ID {
-            Msg::Source("Merged PDF destination path", "Đường dẫn tệp PDF gộp đích")
-        } else {
-            Msg::Source("Archive destination path", "Đường dẫn tệp nén đích")
-        };
-        for (canonical, label) in fields.into_iter().zip([
-            Msg::Source(
-                "File paths (ordered JSON string array)",
-                "Đường dẫn tệp (mảng chuỗi JSON có thứ tự)",
-            ),
-            target,
-            Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-            Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
-        ]) {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    if let Some(fields) = rename_v2_fields() {
-        for (canonical, label) in fields.into_iter().zip([
-            Msg::Source("Source FilePath input", "Đầu vào FilePath nguồn"),
-            Msg::Source(
-                "New file name (no folders)",
-                "Tên tệp mới (không kèm thư mục)",
-            ),
-            Msg::Source("If the name exists", "Nếu tên đã tồn tại"),
-            Msg::Source(
-                "Result FilePath destination",
-                "Mục dữ liệu đích FilePath kết quả",
-            ),
-        ]) {
-            if std::ptr::eq(field, canonical) {
-                return Some(label);
-            }
-        }
-    }
-    if let Some([message, timeout, output]) = confirm_v2_fields() {
-        if std::ptr::eq(field, message) {
-            return Some(Msg::Source("Confirmation message", "Nội dung xác nhận"));
-        }
-        if std::ptr::eq(field, timeout) {
-            return Some(Msg::Source("Timeout (ms)", "Thời hạn (ms)"));
-        }
-        if std::ptr::eq(field, output) {
-            return Some(Msg::Source(
-                "Approval destination",
-                "Mục dữ liệu đích lưu kết quả xác nhận",
-            ));
-        }
-    }
-    if let Some([title, message]) = notify_v1_fields() {
-        if std::ptr::eq(field, title) {
-            return Some(Msg::Source("Notification title", "Tiêu đề thông báo"));
-        }
-        if std::ptr::eq(field, message) {
-            return Some(Msg::Source("Notification message", "Nội dung thông báo"));
-        }
-    }
-    if month_boundary_field(field) {
-        return Some(Msg::Source("Month boundary", "Mốc trong tháng"));
-    }
-    if lensweft_editor::workflow::browser::fields(BROWSER_WAIT_ID, 1)
-        .and_then(|fields| fields.iter().find(|field| field.key == "condition"))
-        .is_some_and(|condition| std::ptr::eq(condition, field))
-    {
-        return Some(Msg::Source("Condition", "Điều kiện"));
-    }
-    if field.choices != Choices::Unspecified {
-        return None;
-    }
-    Some(match (&field.role, field.key, &field.ty, field.required) {
-        (Input, "path", FilePath, true) => Msg::FieldPath,
-        (Input, "delimiter", Text, false) => Msg::FieldDelimiter,
-        (Input, "delimiter", Text, true) => Msg::FieldSplitDelimiter,
-        (Input, "encoding", Text, false) => Msg::FieldEncoding,
-        (Input, "text", Text, true) => Msg::FieldSource,
-        (Input, "format", Text, true)
-            if date_parse_v1_fields()
-                .is_some_and(|[_, format, _, _]| std::ptr::eq(field, format)) =>
-        {
-            Msg::Source("Date format", "Định dạng ngày")
-        }
-        (Input, "timezone", Text, false)
-            if date_parse_v1_fields()
-                .is_some_and(|[_, _, timezone, _]| std::ptr::eq(field, timezone)) =>
-        {
-            Msg::Source("Optional time zone", "Múi giờ (tùy chọn)")
-        }
-        (Input, "value", Date, true) => Msg::Source("Date (YYYY-MM-DD)", "Ngày (YYYY-MM-DD)"),
-        (Output, "date", Date, true) => Msg::Source("Destination date", "Ngày đích"),
-        (Input, "from", Text, true) => Msg::FieldFind,
-        (Input, "to", Text, true) => Msg::FieldReplacement,
-        (Output, "exists", Boolean, true) => Msg::FieldExists,
-        (Output, "table", DataTable, true) => Msg::FieldTable,
-        (Input, "table", DataTable, true) => Msg::Source("Table", "Bảng"),
-        (Input, "key", Record, true) => Msg::Source("Key", "Khóa"),
-        (Input, "name", Text, true) => {
-            Msg::Source("Environment variable name", "Tên biến môi trường")
-        }
-        (Output, "value", Text, true) => Msg::Source("Text destination", "Đích Text"),
-        (Input, "code", Text, true) => {
-            Msg::Source("Business exception code", "Mã ngoại lệ nghiệp vụ")
-        }
-        (Input, "message", Text, false) => Msg::Source("Optional message", "Thông báo (tùy chọn)"),
-        (Input, "profile", Text, true) => Msg::Source("Browser profile", "Hồ sơ trình duyệt"),
-        (Input, "headless", Boolean, true) => Msg::Source("Run headless", "Chạy không giao diện"),
-        (Input, "url", Text, true) => Msg::Source("URL", "URL"),
-        (Role::Input, "target", FieldType::TargetRef, true) => {
-            Msg::Source("Web target", "Mục tiêu web")
-        }
-        (Role::Input, "timeout", FieldType::Duration, true) => {
-            Msg::Source("Timeout (ms)", "Thời hạn (ms)")
-        }
-        (Input, "expected", Text, false) => Msg::Source("Expected text", "Văn bản mong đợi"),
-        (Role::Input, "stable_ms", FieldType::Duration, false) => {
-            Msg::Source("Stable for (ms)", "Ổn định trong (ms)")
-        }
-        (Role::Output, "session", FieldType::BrowserSession, true)
-        | (Role::VariableInput, "session", FieldType::BrowserSession, true) => {
-            Msg::Source("Browser session", "Phiên trình duyệt")
-        }
-        (Output, "record", Record, true) => Msg::Source("Record", "Bản ghi"),
-        (Output, "sha256", Text, true) => Msg::FieldSha256,
-        (Output, "text", Text, true) => Msg::FieldText,
-        (Output, "name", Text, true) => Msg::FieldFilename,
-        (Output, "parts", List, true) => Msg::FieldParts,
-        (Output, "value", JSON, true) => Msg::Source("JSON destination", "Đích JSON"),
-        _ => return None,
-    })
+pub fn binding_label(id: &str, field: &Field) -> Option<Msg> {
+    words::label(id, field)
 }
 
 fn unique_entry<'a>(entries: &'a [Entry], id: &str, version: u32) -> Option<&'a Entry> {
@@ -2445,7 +2005,7 @@ impl Entry {
             return true;
         }
         if self.typed_pure_form() {
-            return self.fields().all(|f| pure::label(f).is_some());
+            return self.fields().all(|f| binding_label(self.id, f).is_some());
         }
         if matches!(
             self.id,
@@ -2495,7 +2055,7 @@ impl Entry {
         }
         let mut fields = self.fields().peekable();
         fields.peek().is_some_and(|f| f.role == Role::Input)
-            && fields.all(|f| binding_label(f).is_some())
+            && fields.all(|f| binding_label(self.id, f).is_some())
     }
 
     pub(crate) fn matches(&self, query: &str) -> bool {
@@ -2538,10 +2098,15 @@ impl Entry {
             } else {
                 &path
             };
+        // The name of the catalog still finds an action that is called
+        // something plainer here.
+        let known = lensweft_catalog::lookup(self.id);
+        let known = known.map_or([""; 2], |entry| [entry.title.en, entry.title.vi]);
         let index = fold_search(&format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             self.id,
             self.title.search_text(),
+            known.join(" "),
             leaf_path,
             self.terms.join(" ")
         ));
@@ -3590,8 +3155,8 @@ mod tests {
         // This is the shared generic Properties/Debugger/Lens boundary, not just a caption.
         assert!(binding_entry(&parsed).is_none());
         for (query, locale, title, destination) in [
-            ("Parse JSON", Locale::En, "Parse JSON", "JSON destination"),
-            ("phan tich json", Locale::Vi, "Phân tích JSON", "Đích JSON"),
+            ("Parse JSON", Locale::En, "Read JSON text", "Result"),
+            ("phan tich json", Locale::Vi, "Đọc văn bản JSON", "Kết quả"),
         ] {
             let found = Filter {
                 locale,
@@ -3602,7 +3167,10 @@ mod tests {
             assert!(std::ptr::eq(found[0], entry));
             assert_eq!(locale.label(entry.title), title);
             let output = entry.fields().find(|row| row.role == Role::Output).unwrap();
-            assert_eq!(locale.label(binding_label(output).unwrap()), destination);
+            assert_eq!(
+                locale.label(binding_label(entry.id, output).unwrap()),
+                destination
+            );
         }
         let extract = Filter::default().results(EXTRACT_JSON_ID);
         assert!(matches!(extract.as_slice(), [legacy, pointer]

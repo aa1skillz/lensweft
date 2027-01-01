@@ -246,9 +246,12 @@ For the executable signer, a [cached chain check](https://learn.microsoft.com/en
 refuses explicit revocation. Unknown or offline status permits one worker
 call with online retrieval before browser launch. The caller refuses unknown
 status or a 10-second timeout. A timed-out Windows call may finish later.
-Browser TLS verification stays enabled. The PowerShell 7 fixture creates
-a wrong self-signed certificate with a temporary Schannel key, records SNI and requires a
-certificate error without changing machine trust.
+Browser TLS verification stays enabled. The Rust fixture generates a fresh
+self-signed certificate for the wrong name, records the pinned SNI, and
+requires a certificate error with no application data. For the trusted
+order flow, the watchdog parent temporarily adds only the public fixture CA
+to `LocalMachine\Root` on a hosted Windows runner and verifies removal
+when the worker finishes or fails.
 
 ## Unproven
 

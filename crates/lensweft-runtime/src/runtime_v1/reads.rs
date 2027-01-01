@@ -38,7 +38,7 @@ pub enum NeededPath {
     Literal(String),
     /// The value of this workflow Input.
     Input(Id),
-    /// Text that an earlier step or the round of a loop puts in this variable.
+    /// Text or FilePath that an earlier step or loop puts in this variable.
     /// Only a folder can be granted for it, and the path must stay inside.
     Computed(Id),
 }
@@ -265,6 +265,7 @@ enum Reader<'a> {
         area: Option<Area>,
     },
     Text(FileEncoding),
+    Checksum,
     Info,
     Exists,
     List(Option<&'a str>),
@@ -274,7 +275,7 @@ enum Reader<'a> {
 enum PathSource<'a> {
     Literal(&'a str),
     Input(&'a Id, Scalar),
-    Computed(&'a Id),
+    Computed(&'a Id, Scalar),
 }
 
 pub(super) struct ReadOperation<'a> {
@@ -385,6 +386,7 @@ impl<'a> ReadOperation<'a> {
                 let encoding = option(input("encoding"), "encoding", FileEncoding::from_id)?;
                 (Reader::Text(encoding), "text")
             }
+            ("file.checksum", 1) => (Reader::Checksum, "sha256"),
             ("excel.read_file", 1) => {
                 let Some(Input::Text(name)) = input("sheet") else {
                     return Err(Failure::UnsupportedOption("sheet"));
@@ -425,8 +427,12 @@ impl<'a> ReadOperation<'a> {
             Some(Input::FolderPath(path)) if folder => PathSource::Literal(path),
             Some(Input::Variable(id)) => match variable(id) {
                 Some(v) if v.scope == Scope::Input && v.ty == kind => PathSource::Input(id, kind),
-                Some(v) if v.scope != Scope::Input && v.ty == Scalar::Text && !folder => {
-                    PathSource::Computed(id)
+                Some(v)
+                    if !folder
+                        && matches!(v.ty, Scalar::Text | Scalar::FilePath)
+                        && v.scope != Scope::Input =>
+                {
+                    PathSource::Computed(id, v.ty)
                 }
                 _ => return Err(Failure::InvalidBinding),
             },
@@ -450,6 +456,9 @@ impl<'a> ReadOperation<'a> {
             Reader::Text(_) => Access::Content {
                 limit: MAX_TEXT_FILE_BYTES,
             },
+            Reader::Checksum => Access::Content {
+                limit: crate::MAX_BYTES,
+            },
             Reader::Info => Access::Facts,
             Reader::Exists => Access::Presence,
             Reader::List(_) => Access::Names,
@@ -459,15 +468,14 @@ impl<'a> ReadOperation<'a> {
     pub(super) fn reference(&self) -> Option<(&'a Id, Scalar)> {
         match self.path {
             PathSource::Literal(_) => None,
-            PathSource::Input(id, kind) => Some((id, kind)),
-            PathSource::Computed(id) => Some((id, Scalar::Text)),
+            PathSource::Input(id, kind) | PathSource::Computed(id, kind) => Some((id, kind)),
         }
     }
 
     pub(super) fn output(&self) -> (&'a Id, Scalar) {
         let kind = match self.reader {
             Reader::Csv { .. } | Reader::Sheet { .. } => Scalar::DataTable,
-            Reader::Text(_) => Scalar::Text,
+            Reader::Text(_) | Reader::Checksum => Scalar::Text,
             Reader::Info => Scalar::Record,
             Reader::Exists => Scalar::Boolean,
             Reader::List(_) => Scalar::List,
@@ -490,15 +498,15 @@ impl<'a> ReadOperation<'a> {
             node,
             access: self.access(),
             path: match self.path {
-                PathSource::Computed(_) => None,
+                PathSource::Computed(..) => None,
                 _ => Some(self.path(host, host)?),
             },
         })
     }
 
-    /// Computed text is a path only once it was found inside the folder.
+    /// A computed path can be shown only once it was found inside the folder.
     pub(super) fn may_show_path(&self, error: ReadError) -> bool {
-        !matches!(self.path, PathSource::Computed(_))
+        !matches!(self.path, PathSource::Computed(..))
             || !matches!(error, ReadError::OutsideFolder | ReadError::Denied)
     }
 
@@ -510,14 +518,15 @@ impl<'a> ReadOperation<'a> {
     where
         'a: 'v,
     {
-        let (value, computed) = match self.path {
+        let (value, kind) = match self.path {
             PathSource::Literal(path) => return Ok(path),
-            PathSource::Input(id, _) => (host.get(id), false),
-            PathSource::Computed(id) => (values.get(id), true),
+            PathSource::Input(id, kind) => (host.get(id), kind),
+            PathSource::Computed(id, kind) => (values.get(id), kind),
         };
-        match value {
-            Some(Value::FilePath(path) | Value::FolderPath(path)) if !computed => Ok(path),
-            Some(Value::Text(path)) if computed => Ok(path),
+        match (value, kind) {
+            (Some(Value::FilePath(path)), Scalar::FilePath)
+            | (Some(Value::FolderPath(path)), Scalar::FolderPath)
+            | (Some(Value::Text(path)), Scalar::Text) => Ok(path),
             _ => Err(Failure::MissingValue),
         }
     }
@@ -565,6 +574,12 @@ impl<'a> ReadOperation<'a> {
                     .into_owned();
                 let size = bytes.len() + text.capacity();
                 Ok((Value::Text(text), size))
+            }
+            Reader::Checksum => {
+                let bytes = content(crate::MAX_BYTES)?;
+                let digest = crate::checksum(&bytes, &check)?;
+                let size = bytes.len() + digest.len();
+                Ok((Value::Text(digest), size))
             }
             Reader::Info => {
                 let info = files.info(read, &check)?;
@@ -783,7 +798,7 @@ impl<'a> Needs<'a> {
                             .get(id)
                             .cloned()
                             .unwrap_or_else(|| NeededPath::Input(id.clone())),
-                        PathSource::Computed(id) => NeededPath::Computed(id.clone()),
+                        PathSource::Computed(id, _) => NeededPath::Computed(id.clone()),
                     };
                     self.found.push(FileNeed {
                         calls: self.calls.clone(),

@@ -3100,7 +3100,7 @@ impl Studio {
             let names = metadata
                 .actions
                 .iter()
-                .map(|entry| label(Msg::Source(entry.title.en, entry.title.vi)))
+                .map(|entry| label(crate::catalog::title(entry)))
                 .collect::<Vec<_>>()
                 .join(", ");
             let heading = label(Msg::Source(

@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent
 REV = '418ca9386eed10fc33e1d2bf778fb987180366b5'
 ORIGIN = 'https://github.com/longbridge/gpui-kit.git'
 CRATES = ['crates/' + name for name in ('assets', 'base', 'component', 'component-macros')]
-EXPECTED = 'e8d89bfa3108565d3ffc658d992b92e0e2335bda3a52f5daa41228bf09f97a90'
+PATCHES = ('license.patch', 'menu-accessibility.patch')
+EXPECTED = '9cab09feb9590f87c8a5bf4071d1cab2cdd4ab86420686b4170f235362696263'
 
 
 def digest(root):
@@ -57,12 +58,12 @@ def prepare(source):
                 archive.extract(member, tree, filter='data')
         (tree / 'crates/component-macros/LICENSE-APACHE').write_bytes(
             (tree / 'LICENSE-APACHE').read_bytes())
-        patch = (ROOT / 'license.patch').read_text(encoding='utf-8').encode()
+        patch = ''.join((ROOT / name).read_text(encoding='utf-8') for name in PATCHES).encode()
         subprocess.run(['git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
                         'apply', '--no-index', f'--directory={tree.relative_to(target.parent).as_posix()}', '-'],
                        cwd=target.parent, input=patch, check=True)
         if digest(tree) != EXPECTED:
-            raise SystemExit('Kit source or license patch checksum mismatch')
+            raise SystemExit('Kit source or patch checksum mismatch')
         # Cargo resolves a registry override from the consuming workspace.
         # Point inheritance back to Kit without changing its dependency graph.
         manifest = tree / 'crates/component/Cargo.toml'

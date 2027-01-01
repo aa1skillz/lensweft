@@ -33,13 +33,17 @@ pub(super) fn csv_type_label(field: &Field, locale: Locale) -> Option<&'static s
 fn type_label(field: &Field, locale: Locale) -> String {
     if let Some(label) = csv_type_label(field, locale) {
         label.to_owned()
-    } else if field.ty == FieldType::Any {
-        locale
-            .label(Msg::Source("Any constraint", "Ràng buộc Any"))
-            .to_owned()
     } else {
-        // Descriptor spelling is the type identity, not a value or localization.
-        format!("{:?}", field.ty)
+        locale
+            .label(match field.ty {
+                FieldType::Any => Msg::Source("Any kind of value", "Giá trị bất kỳ"),
+                FieldType::FilePath => Msg::Source("File path", "Đường dẫn tệp"),
+                FieldType::FolderPath => Msg::Source("Folder path", "Đường dẫn thư mục"),
+                FieldType::Record => Msg::Source("Group of values", "Nhóm giá trị"),
+                FieldType::DataTable => Msg::Source("Table", "Bảng"),
+                _ => return format!("{:?}", field.ty),
+            })
+            .to_owned()
     }
 }
 
@@ -282,7 +286,7 @@ pub(super) fn metadata(field: &Field, locale: Locale) -> (String, &'static str, 
             ))
         )
     } else if csv_type_label(field, locale).is_some() {
-        let typed = format!("{description} · {:?}", field.ty);
+        let typed = description;
         if field.role == FieldRole::Output {
             let details = locale.label(Msg::Source(
                 "Stores the column names and rows in a workflow data item.",

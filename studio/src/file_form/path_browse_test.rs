@@ -303,16 +303,19 @@ fn a_reply_never_replaces_newer_text_or_reaches_another_form(app: &mut TestAppCo
 #[gpui::test]
 fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppContext) {
     let (studio, cx) = window(app);
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
     cx.simulate_resize(size(px(640.), px(480.)));
     mount(&studio, cx, &flow(json!([])), Locale::Vi);
+    let before = snapshot(&studio, cx);
     insert(&studio, cx, "file.zip");
+    assert!(cx.debug_bounds("chosen-file-0").is_none());
     assert_eq!(pick(&studio, cx, 0), Some(Pick::OpenMany(None)));
     assert_eq!(pick(&studio, cx, 1), Some(Pick::Save("archive.zip")));
     for (chosen, all) in [
-        (&["/a b", "/ c"][..], &["/a b", "/ c"][..]),
-        (&["/a b", "/d"], &["/a b", "/ c", "/d"]),
+        (&["/a b", "/ c\né"][..], &["/a b", "/ c\né"][..]),
+        (&["/a b", "/d"], &["/a b", "/ c\né", "/d"]),
     ] {
-        browse(&studio, cx, 0, "enter");
+        click(cx, "path-browse-0");
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && options.multiple && !options.directories);
             Some(chosen.iter().map(PathBuf::from).collect())
@@ -321,6 +324,37 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
         let listed: Vec<String> = serde_json::from_str(&text(&studio, cx, 0)).unwrap();
         assert_eq!(listed, all);
     }
+    assert!(cx.debug_bounds("chosen-file-2").is_some());
+    // The first file can move down (Tab skips its unavailable Move up).
+    cx.simulate_keystrokes("tab");
+    frame(cx);
+    cx.update(|w, app| {
+        assert!(
+            form(studio.read(app))
+                .path_browse
+                .file_controls(0)
+                .next()
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    cx.simulate_keystrokes("space");
+    frame(cx);
+    let listed = |cx: &mut VisualTestContext| -> Vec<String> {
+        serde_json::from_str(&text(&studio, cx, 0)).unwrap()
+    };
+    assert_eq!(listed(cx), ["/a b", "/ c\né", "/d"]);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    frame(cx);
+    assert_eq!(listed(cx), ["/ c\né", "/a b", "/d"]);
+    click(cx, "chosen-file-up-2");
+    assert_eq!(listed(cx), ["/ c\né", "/d", "/a b"]);
+    click(cx, "chosen-file-remove-1");
+    assert_eq!(listed(cx), ["/ c\né", "/a b"]);
+    assert_eq!(snapshot(&studio, cx), before);
+
     // An unexpected name is said, not refused.
     browse(&studio, cx, 1, "enter");
     cx.simulate_new_path_selection(|_| Some(PathBuf::from("/out.rar")));
@@ -331,6 +365,8 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
 
     studio.update_in(cx, |s, w, c| s.close_picker(w, c));
     frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     insert(&studio, cx, "file.list");
     assert_eq!(pick(&studio, cx, 0), Some(Pick::Folder));
     browse(&studio, cx, 0, "enter");
@@ -340,6 +376,57 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
     });
     frame(cx);
     assert_eq!(text(&studio, cx, 0), "/thư mục");
+}
+
+#[gpui::test]
+fn merge_pdf_saves_the_displayed_file_order_as_one_edit(app: &mut TestAppContext) {
+    let (studio, cx) = window(app);
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
+    mount(&studio, cx, &flow(json!([])), Locale::En);
+    let before = snapshot(&studio, cx);
+    insert(&studio, cx, "pdf.merge");
+
+    focus(&studio, cx, |form, _| {
+        form.path_browse.focus(0, &form.rows[0]).unwrap().clone()
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(["/first.pdf", "/second.pdf"].map(PathBuf::from).to_vec())
+    });
+    frame(cx);
+    click(cx, "chosen-file-up-1");
+    browse(&studio, cx, 1, "enter");
+    cx.simulate_new_path_selection(|_| Some(PathBuf::from("/merged.pdf")));
+    frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    let (wire, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 1);
+    assert_eq!(
+        wire["body"][0]["inputs"]["files"],
+        json!({"kind":"literal","value":{"type":"List","value":[
+            {"type":"FilePath","value":"/second.pdf"},
+            {"type":"FilePath","value":"/first.pdf"}
+        ]}})
+    );
+
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    frame(cx);
+    assert!(cx.debug_bounds("chosen-file-0").is_some());
+    assert!(cx.debug_bounds("chosen-file-1").is_some());
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&text(&studio, cx, 0)).unwrap(),
+        ["/second.pdf", "/first.pdf"]
+    );
+    assert_eq!(snapshot(&studio, cx), (wire, undo));
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    cx.simulate_keystrokes("ctrl-z");
+    frame(cx);
+    let (mut wire, undo) = snapshot(&studio, cx);
+    wire["revision"] = before.0["revision"].clone();
+    assert_eq!((wire, undo), before);
 }
 
 #[gpui::test]

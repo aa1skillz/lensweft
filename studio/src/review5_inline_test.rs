@@ -132,18 +132,18 @@ fn review5_one_click_on_another_step_commits_and_selects_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn review5_one_click_below_an_open_choice_reaches_its_control(cx: &mut TestAppContext) {
+fn review5_one_click_on_another_field_keeps_the_choice(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
-    mount(&studio, cx, Locale::En, false, SIZES[0], "not");
+    mount(&studio, cx, Locale::En, false, SIZES[0], "pad");
     let before = control(cx, 1);
     let depth_before = depth(&studio, cx);
-    click_row(&studio, cx, 0);
-    assert_eq!(control(cx, 1), before, "a choice moves nothing under it");
-    let result = cx.debug_bounds("r4-config-field-row-1").unwrap();
-    let below = gpui::point(result.left() + px(24.), result.top() + px(40.));
-    cx.simulate_click(below, Default::default());
+    click_row(&studio, cx, 3);
+    keys(cx, "down enter");
+    list_has_closed(cx);
+    assert_eq!(control(cx, 1), before, "a choice moves nothing beside it");
+    cx.simulate_click(before, Default::default());
     settle(cx);
-    assert!(open_at(&studio, cx, 1), "the press reaches the result");
+    assert!(open_at(&studio, cx, 1), "the press reaches the field");
     assert_eq!(depth(&studio, cx), depth_before + 1, "and keeps the choice");
 }
 
@@ -152,6 +152,8 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for (step, slot) in [("trim", 0), ("not", 0)] {
         mount(&studio, cx, Locale::En, false, SIZES[0], step);
+        // A choice opens its list, and letting go leaves it open.
+        let list = step == "not";
         reach(&studio, cx, slot);
         let before = snapshot(&studio, cx);
         for _ in 0..2 {
@@ -165,8 +167,13 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
             cx.simulate_event(gpui::KeyUpEvent { keystroke });
             settle(cx);
             // The keyboard stays, and letting go does nothing more.
-            assert!(open_at(&studio, cx, slot), "{step}");
+            assert_eq!(open_at(&studio, cx, slot), !list, "{step}");
+            let open = studio.read_with(cx, |s, _| dv21_form(s).list_is_open(slot));
+            assert_eq!(open, list, "{step}");
             assert_eq!(snapshot(&studio, cx), before, "{step}");
+            if list {
+                break;
+            }
         }
     }
 }

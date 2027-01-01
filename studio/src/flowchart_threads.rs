@@ -201,7 +201,7 @@ fn read_tables(node: &Node) -> Vec<(&Id, usize)> {
 /// read it. Short ones are inside, and none takes a lane that is `taken`.
 fn quiet_ways<'a>(
     items: &[GraphItem<'a>],
-    uses: &HashMap<&'a Id, data_page::Uses<'a>>,
+    writers: &subflow_card::Writers,
     own: Option<&Id>,
     mut lanes: Vec<Lane>,
 ) -> Vec<(&'a Id, [Place; 4])> {
@@ -216,9 +216,9 @@ fn quiet_ways<'a>(
         let mut gives: Vec<(&Id, &GraphItem)> = Vec::new();
         for node in steps.into_iter().filter(|node| Some(node.id()) != own) {
             for (table, _) in read_tables(node) {
-                let writers = uses.get(table).map(|uses| uses.writers.iter());
-                for writer in writers.into_iter().flatten() {
-                    if let Some(giver) = card(items, writer.id())
+                let writers = writers.get(table).into_iter().flatten();
+                for writer in writers {
+                    if let Some(giver) = card(items, writer)
                         && giver.origin.1 < item.origin.1
                         && !gives.iter().any(|(_, one)| std::ptr::eq(*one, giver))
                     {
@@ -406,7 +406,7 @@ impl Studio {
         &self,
         draft: &Draft,
         items: &[GraphItem<'_>],
-        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        writers: &subflow_card::Writers,
         zoom: f32,
         theme: Theme,
         cx: &Context<Self>,
@@ -414,10 +414,19 @@ impl Studio {
         if self.choices.threads == Shown::None || self.threads_reason().is_some() {
             return None;
         }
-        let chosen = self.chosen_threads(draft, items, uses, zoom, theme, cx);
+        let chosen = self.chosen_threads(draft, items, writers, zoom, theme, cx);
         let (chosen, lanes) = chosen.unzip();
         let others = (self.choices.threads == Shown::All)
-            .then(|| self.other_threads(draft, items, uses, lanes.unwrap_or_default(), zoom, theme))
+            .then(|| {
+                self.other_threads(
+                    draft,
+                    items,
+                    writers,
+                    lanes.unwrap_or_default(),
+                    zoom,
+                    theme,
+                )
+            })
             .flatten();
         if chosen.is_none() && others.is_none() {
             return None;
@@ -432,7 +441,7 @@ impl Studio {
         &self,
         draft: &Draft,
         items: &[GraphItem<'_>],
-        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        writers: &subflow_card::Writers,
         taken: Vec<Lane>,
         zoom: f32,
         theme: Theme,
@@ -441,7 +450,7 @@ impl Studio {
         let own = { draft.selected.as_ref() }
             .filter(|_| draft.additional_steps.is_empty() && flowchart_paint::show_detail(zoom));
         let quiet = Hsla::from(rgb(theme.muted)).opacity(QUIET);
-        let threads: Vec<_> = { quiet_ways(items, uses, own, taken).into_iter() }
+        let threads: Vec<_> = { quiet_ways(items, writers, own, taken).into_iter() }
             .map(|(table, corners)| Thread {
                 corners: corners.map(|(x, y)| (x * zoom, y * zoom)).into(),
                 leaves: None,
@@ -472,7 +481,7 @@ impl Studio {
         &self,
         draft: &Draft,
         items: &[GraphItem<'_>],
-        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        writers: &subflow_card::Writers,
         zoom: f32,
         theme: Theme,
         cx: &Context<Self>,
@@ -485,15 +494,12 @@ impl Studio {
         let inks = theme.yarn().tables;
         let mut from: Vec<(&GraphItem, usize, (&Id, &Id))> = Vec::new();
         for (table, side) in read_tables(draft.node(step)?) {
-            let Some(uses) = uses.get(table) else {
-                continue;
-            };
-            for writer in &uses.writers {
-                if let Some(card) = card(items, writer.id())
+            for writer in writers.get(table).into_iter().flatten() {
+                if let Some(card) = card(items, writer)
                     && card.origin.1 < chosen.origin.1
                     && !from.iter().any(|(one, ..)| std::ptr::eq(*one, card))
                 {
-                    from.push((card, side, (table, writer.id())));
+                    from.push((card, side, (table, writer)));
                 }
             }
         }
@@ -728,8 +734,8 @@ mod tests {
     fn the_threads_of_all_steps_keep_off_the_cards_and_off_each_other() {
         let draft = fifteen();
         let graph = crate::graph::Graph::new(draft.root(), Orientation::Vertical);
-        let uses = data_page::uses(draft.document());
-        let ways = quiet_ways(&graph.items, &uses, None, Vec::new());
+        let data = subflow_card::CardData::for_draft(&RefCell::default(), &draft);
+        let ways = quiet_ways(&graph.items, &data.writers, None, Vec::new());
         assert_eq!(ways.len(), 10);
         // Down its lane, no thread goes through a card.
         for (table, corners) in &ways {
@@ -761,7 +767,7 @@ mod tests {
             from: 0.,
             to: f32::MAX,
         }];
-        let others = quiet_ways(&graph.items, &uses, Some(&own), taken);
+        let others = quiet_ways(&graph.items, &data.writers, Some(&own), taken);
         assert_eq!(others.len(), 8);
         assert!(others.iter().all(|(_, corners)| corners[1].0 != first.0));
     }

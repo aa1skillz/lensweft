@@ -389,7 +389,7 @@ fn browser_copy_add_uses_only_the_current_session_and_navigation_span(app: &mut 
     let active = tree["active_descendant_focus"].as_str().unwrap();
     let row = &tree["nodes"][active]["aria"];
     assert_eq!(row["role"], "ListBoxOption");
-    assert_eq!(row["label"], "Step 7 · Wait for web element");
+    assert_eq!(row["label"], "Step 7 · Wait for the page");
     let description = row["description"].as_str().unwrap();
     assert!(description.contains("Invoice details") && description.contains("a_details"));
     keys(cx, "end");

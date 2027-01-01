@@ -271,6 +271,9 @@ fn path_choices_fixture(
             {"id":"output_file","name":"Picked output file","type":"FilePath","scope":"output"},
             {"id":"text_input","name":"Raw text input","type":"Text","scope":"input"},
             {"id":"late_path","name":"Later path","type":"Text","scope":"output"},
+            {"id":"branch_file","name":"Branch file","type":"FilePath","scope":"local"},
+            {"id":"late_file","name":"Later file","type":"FilePath","scope":"output"},
+            {"id":"unmade_file","name":"Unassigned file","type":"FilePath","scope":"local"},
             {"id":"rows","name":"Orders rows","type":"DataTable","scope":"output"}
         ],
         "body":[
@@ -278,15 +281,21 @@ fn path_choices_fixture(
              "inputs":{},"outputs":{"file":"local_file"}},
             {"id":"choose_output","kind":"action","action":"system.choose_file","version":1,
              "inputs":{},"outputs":{"file":"output_file"}},
+            {"id":"branch","kind":"if","version":2,
+             "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+             "then":[{"id":"choose_branch","kind":"action","action":"system.choose_file","version":1,
+                      "inputs":{},"outputs":{"file":"branch_file"}}],"else":[]},
             {"id":"prepare","kind":"action","action":"text.trim","version":1,
              "inputs":{"text":{"kind":"variable","id":"text_input"}},"outputs":{"text":"computed"}},
             {"id":"later","kind":"action","action":"text.trim","version":1,
-             "inputs":{"text":{"kind":"variable","id":"text_input"}},"outputs":{"text":"late_path"}}
+             "inputs":{"text":{"kind":"variable","id":"text_input"}},"outputs":{"text":"late_path"}},
+            {"id":"choose_late","kind":"action","action":"system.choose_file","version":1,
+             "inputs":{},"outputs":{"file":"late_file"}}
         ]
     });
     if saved {
         wire["body"].as_array_mut().unwrap().insert(
-            3,
+            4,
             json!({"id":"read","kind":"action","action":"csv.read","version":1,
                    "inputs":{"path":{"kind":"variable","id":"input_file"}},"outputs":{"table":"rows"}}),
         );
@@ -300,10 +309,14 @@ fn path_choices_fixture(
         for (id, accepted) in [
             ("input_file", true),
             ("computed", true),
-            ("local_file", false),
-            ("output_file", false),
+            ("local_file", true),
+            ("output_file", true),
             ("text_input", false),
             ("late_path", false),
+            ("branch_file", false),
+            ("late_file", false),
+            ("unmade_file", false),
+            ("rows", false),
         ] {
             let document = draft.document();
             let (Action::Catalog(action), _) = read::read_action(
@@ -367,6 +380,7 @@ fn check_path_choices(cx: &mut VisualTestContext, expected: &[&str]) {
     cx.simulate_accessibility_activation();
     settle(cx);
     click(cx, "read-path-variable");
+    assert!(cx.debug_bounds("dropdown-menu").is_some());
     let tree: Value =
         cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
     let mut choices: Vec<_> = tree["nodes"]
@@ -392,12 +406,14 @@ fn add_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
         cx,
         &[
             "Orders file · Workflow input",
+            "Picked local file · Earlier step result",
+            "Picked output file · Earlier step result",
             "Prepared path · Earlier step result",
         ],
     );
-    choose(&studio, cx, Open::File, 0);
+    choose(&studio, cx, Open::File, 2);
     assert_eq!(presses::apply(&studio, cx), None);
-    assert_eq!(body(&studio, cx)[3]["inputs"]["path"]["id"], "input_file");
+    assert_eq!(body(&studio, cx)[4]["inputs"]["path"]["id"], "local_file");
 }
 
 #[gpui::test]
@@ -410,14 +426,16 @@ fn saved_read_path_picker_matches_editor_admission(app: &mut TestAppContext) {
         &[
             "Nhập đường dẫn",
             "Orders file · Đầu vào quy trình",
+            "Picked local file · Kết quả bước trước",
+            "Picked output file · Kết quả bước trước",
             "Prepared path · Kết quả bước trước",
         ],
     );
-    choose(&studio, cx, Open::File, 1);
+    choose(&studio, cx, Open::File, 3);
     assert_eq!(presses::apply(&studio, cx), None);
     let after = body(&studio, cx);
-    assert_eq!(after[3]["inputs"]["path"]["id"], "computed");
-    assert_eq!(after[3]["outputs"], before[3]["outputs"]);
+    assert_eq!(after[4]["inputs"]["path"]["id"], "output_file");
+    assert_eq!(after[4]["outputs"], before[4]["outputs"]);
 }
 
 /// Everything fits and can be reached with Tab at every size.

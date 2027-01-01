@@ -59,7 +59,8 @@ struct DeletedNodeMetadata {
     positions: [Option<Value>; 2],
 }
 
-const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
+pub(super) const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
+pub(super) const SUBFLOW_COUNT: &str = "subflow count";
 
 impl Metadata {
     pub(super) fn same_wire_fields(&self, other: &Self) -> bool {
@@ -353,7 +354,11 @@ impl Metadata {
     }
 }
 
-pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSession, Metadata)> {
+pub(super) fn project(
+    value: &Value,
+    table_forms: bool,
+    scope: super::ProjectionScope<'_>,
+) -> Projection<(EditorSession, Metadata)> {
     let root = object(value)?;
     let workflow_id = id(required(root, "workflow_id")?)?;
     let name = text(required(root, "name")?)?;
@@ -382,6 +387,9 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
     if !resources.is_empty() {
         return Err(ProjectionError::Unsupported("resources"));
     }
+    if subflows.len() > crate::MAX_SUBFLOWS {
+        return Err(ProjectionError::Unsupported(SUBFLOW_COUNT));
+    }
 
     let mut saved = Vec::new();
     let variables = variables
@@ -403,7 +411,15 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         called.push(subflow);
     }
     let body = project_body(body, &mut metadata.nodes, table_forms)?;
-    let callees = Callees::Own(called);
+    let callees = match scope {
+        super::ProjectionScope::Workflow => Callees::Own(called),
+        super::ProjectionScope::Subflow(known) if called.is_empty() => {
+            Callees::Before(known.to_vec())
+        }
+        super::ProjectionScope::Subflow(_) => {
+            return Err(ProjectionError::Invalid("nested subflows"));
+        }
+    };
     let document = WorkflowDocument::from_projected(
         workflow_id,
         revision,
@@ -1469,24 +1485,7 @@ fn encode_body(
                     ..
                 } => {
                     let inputs = inputs.iter().map(|(key, input)| {
-                        let wire = match input {
-                            Input::TextParts(parts) => encode_parts(parts),
-                            Input::Text(text) => typed_literal("Text", text),
-                            Input::FilePath(path) => typed_literal("FilePath", path),
-                            Input::FolderPath(path) => typed_literal("FolderPath", path),
-                            Input::Boolean(flag) => typed_literal("Boolean", flag),
-                            Input::Integer(number) => typed_literal("Integer", number),
-                            Input::Date(date) => typed_literal("Date", date.to_string()),
-                            Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
-                            // `check_call` admits no other value.
-                            Input::Duration(_)
-                            | Input::Json(_)
-                            | Input::PdfPageList(_)
-                            | Input::FilePathList(_)
-                            | Input::TargetRef(_) => {
-                                return Err(WorkflowError::Invalid("value of a call"));
-                            }
-                        };
+                        let wire = encode_call_input(input)?;
                         Ok((key.as_str().to_owned(), wire))
                     });
                     let outputs = outputs.iter();
@@ -1527,6 +1526,27 @@ fn encode_body(
             Ok(Value::Object(wire))
         })
         .collect()
+}
+
+pub(super) fn encode_call_input(input: &Input) -> Result<Value, WorkflowError> {
+    Ok(match input {
+        Input::TextParts(parts) => encode_parts(parts),
+        Input::Text(text) => typed_literal("Text", text),
+        Input::FilePath(path) => typed_literal("FilePath", path),
+        Input::FolderPath(path) => typed_literal("FolderPath", path),
+        Input::Boolean(flag) => typed_literal("Boolean", flag),
+        Input::Integer(number) => typed_literal("Integer", number),
+        Input::Date(date) => typed_literal("Date", date.to_string()),
+        Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+        // `check_call` admits no other value.
+        Input::Duration(_)
+        | Input::Json(_)
+        | Input::PdfPageList(_)
+        | Input::FilePathList(_)
+        | Input::TargetRef(_) => {
+            return Err(WorkflowError::Invalid("value of a call"));
+        }
+    })
 }
 
 pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {

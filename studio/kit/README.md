@@ -29,10 +29,11 @@ cargo run --locked --offline --bin lensweft-authoring
 
 The four Apache-2.0 source packages come from
 [Longbridge v1.2.0](https://github.com/longbridge/gpui-kit/tree/418ca9386eed10fc33e1d2bf778fb987180366b5).
-The patch removes `enum-iterator` (0BSD, outside the Studio license allowlist)
+The license patch removes `enum-iterator` (0BSD, outside the Studio license allowlist)
 and enumerates the existing language variants under their original feature
-guards. The staging test checks variant parity. The preparation script materializes
-the macro crate's Apache license link, checks the patched file tree, then
+guards. The staging test checks variant parity. The menu accessibility patch lets
+Studio expose single-choice options as radio menu items. The preparation script
+materializes the macro crate's Apache license link, checks the patched file tree, then
 sets the component manifest's workspace path explicitly for Cargo's registry
 override. It checks the separate Lucide 1.43.0 ISC and Feather MIT supplement.
 A modified existing tree fails preparation. Keep any local edits separately

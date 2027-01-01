@@ -74,6 +74,8 @@ mod drop_files;
 mod dropped_run;
 #[path = "empty_workflow.rs"]
 mod empty_workflow;
+#[path = "faces.rs"]
+mod faces;
 #[path = "flow_summary.rs"]
 mod flow_summary;
 #[path = "form_leaving.rs"]
@@ -598,6 +600,14 @@ struct DraftPin {
     orientation: Orientation,
 }
 
+impl PartialEq for DraftPin {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.session, &other.session)
+            && self.revision == other.revision
+            && self.orientation == other.orientation
+    }
+}
+
 impl DraftPin {
     fn current(studio: &Studio) -> Option<Self> {
         let draft = studio.document.editable()?;
@@ -751,6 +761,8 @@ pub struct Studio {
     subflow_canvas: Option<subflow_canvas::Visit>,
     /// Where a run stops, kept on this computer.
     marks_kept: stop_marks::Kept,
+    faces: faces::Faces,
+    card_data: RefCell<Option<Rc<subflow_card::CardData>>>,
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
@@ -885,8 +897,6 @@ enum NodePresentation {
         passed: bool,
         /// Farther from the window than [`AWAY`].
         away: bool,
-        /// What the steps of its subflow reach.
-        reached: Vec<subflow_card::Reached>,
     },
 }
 
@@ -1265,6 +1275,8 @@ impl Studio {
             layout_trigger: cx.focus_handle().tab_stop(true),
             subflow_canvas: None,
             marks_kept: stop_marks::Kept::default(),
+            faces: faces::Faces::new(cx),
+            card_data: RefCell::default(),
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
@@ -2580,6 +2592,7 @@ impl Studio {
         }
         if self.dismiss_picker_family_menu(window, cx)
             || self.dismiss_table_form_list(window, cx)
+            || self.dismiss_field_list(window, cx)
             || !self.leave_inline_by_tab(backward, window, cx)
         {
             return;
@@ -2798,7 +2811,13 @@ impl Studio {
 
     /// The left panel, the workflow and Properties, with Results below the last
     /// two.
-    fn workbench_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+    fn workbench_body(
+        &self,
+        shell: &Shell,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let layout = &shell.layout;
         let right = layout.panel(Side::Right).mode == Mode::Docked;
         div()
@@ -2838,14 +2857,14 @@ impl Studio {
                                     .min_w_0()
                                     .min_h_0()
                                     .child(match &self.document {
-                                        Document::Editable(draft) => div()
+                                        Document::Editable(_) => div()
                                             .relative()
                                             .flex()
                                             .flex_col()
                                             .flex_1()
                                             .min_h_0()
                                             .min_w_0()
-                                            .child(self.designer(draft, shell, theme, cx))
+                                            .child(self.canvas_face(shell, window, cx))
                                             .into_any_element(),
                                         Document::ReadOnly { path, workflow } => self
                                             .read_only_view(
@@ -4231,11 +4250,9 @@ impl Studio {
         // What runs a subflow shows its steps, and where a run stopped in them.
         let inside = self.inside(draft, node);
         let stopped = { inside.as_ref() }.and_then(|inside| inside.stopped.clone());
-        let reached = match &presentation {
-            NodePresentation::Flow { reached, .. } => self.reached_aloud(reached),
-            NodePresentation::Step { .. } => { inside.as_ref() }
-                .and_then(|_| self.reached_aloud(&subflow_card::reaches(draft.document(), node))),
-        };
+        let reached = (matches!(node, Node::Call { .. }) && (row.is_none() || inside.is_some()))
+            .then(|| subflow_card::CardData::for_draft(&self.card_data, draft))
+            .and_then(|data| self.reached_aloud(data.reached(node.id())));
         for words in stopped.iter().chain(&reached) {
             accessible_label.push_str(". ");
             accessible_label.push_str(words);
@@ -4685,8 +4702,8 @@ impl Studio {
         &self,
         draft: &Draft,
         graph: Graph,
-        // The zoom, and how much of the canvas the window shows.
-        (z, reach): (f32, (f32, f32)),
+        // The zoom, the window's reach and where it looks.
+        (z, reach, offset): (f32, (f32, f32), Point<Pixels>),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -4791,11 +4808,7 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
-        // Where the window looks, and a good way round it for the next frame.
-        let held = self.navigation.held.get();
-        let offset = held.map_or(self.scroll.offset(), |held| {
-            point(px(held.start.0), px(held.start.1))
-        });
+        // Keep a margin around the window for the next frame.
         let far = |at: (f32, f32), size: (f32, f32)| {
             let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
                 let at = at * z + f32::from(offset);
@@ -4804,18 +4817,7 @@ impl Studio {
             beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
         };
         let dots = dots(&far);
-        // Both go through the whole workflow, so once for all cards.
-        let uses = data_page::uses(draft.document());
-        let mut reached: HashMap<&Id, Vec<subflow_card::Reached>> = graph
-            .items
-            .iter()
-            .filter_map(|item| match item.kind {
-                Kind::Node(node @ Node::Call { .. }, _) => {
-                    Some((node.id(), subflow_card::reaches(draft.document(), node)))
-                }
-                _ => None,
-            })
-            .collect();
+        let data = subflow_card::CardData::for_draft(&self.card_data, draft);
         let tables: Vec<_> = graph
             .items
             .iter()
@@ -4831,7 +4833,7 @@ impl Studio {
                     if self.gives_what_stands_there(node) {
                         return None;
                     }
-                    self.step_tables(draft, node, &uses, (line, z), theme, cx)
+                    self.step_tables(draft, node, data.passed_on(node.id()), (line, z), theme, cx)
                 }
                 _ => None,
             })
@@ -4839,7 +4841,7 @@ impl Studio {
         let threads = self
             .in_memory
             .is_none()
-            .then(|| self.step_threads(draft, &graph.items, &uses, z, theme, cx))
+            .then(|| self.step_threads(draft, &graph.items, &data.writers, z, theme, cx))
             .flatten();
         // Beside the cards of the main way only: the ways of an If have no room.
         let beside: Vec<_> = graph
@@ -4856,7 +4858,7 @@ impl Studio {
                         (item.origin.0 + item.size.0) * z,
                         (item.origin.1 + item.size.1 / 2.) * z,
                     );
-                    self.reached_beside(node, &reached[node.id()], edge, z, theme)
+                    self.reached_beside(node, data.reached(node.id()), edge, z, theme)
                 }
                 _ => None,
             })
@@ -4907,6 +4909,17 @@ impl Studio {
                     (x, y, w, h) = (visible.x, visible.y, visible.width, visible.height);
                 }
                 _ => {}
+            }
+            if far(item.origin, item.size)
+                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), cx)
+            {
+                if let Kind::Node(node, _) = item.kind {
+                    authored_ordinal += 1;
+                    if folds.holds(node) {
+                        authored_ordinal += steps_fold::steps_inside(node);
+                    }
+                }
+                return place;
             }
             let is_end = matches!(item.kind, Kind::End);
             let ahead = match item.kind {
@@ -4992,7 +5005,6 @@ impl Studio {
                             ordinal,
                             passed: is_passed(item.arm),
                             away: far(item.origin, item.size),
-                            reached: reached.remove(node.id()).unwrap_or_default(),
                         },
                         theme,
                         cx,
@@ -5092,6 +5104,42 @@ impl Studio {
                 .chain(dots)
                 .chain(tags),
         )
+    }
+
+    /// What is far from the window keeps its place for the keyboard and no more.
+    /// None: it is drawn whole, for a screen reader or because it has the
+    /// keyboard there.
+    fn far_place(
+        &self,
+        kind: &Kind<'_>,
+        ((x, y), (w, h)): ((f32, f32), (f32, f32)),
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (key, node, target) = match kind {
+            Kind::Node(node, _) if self.step_name_input(node.id(), cx).is_none() => (
+                format!("node-{}", node.id().as_str()),
+                Some(node.id()),
+                None,
+            ),
+            Kind::Slot(target) => (target.key(), None, Some(target)),
+            Kind::Branch(_) | Kind::Join if self.faces.reader.passes(None) => {
+                return Some(gpui::Empty.into_any_element());
+            }
+            _ => return None,
+        };
+        let place = div().id(SharedString::from(key.clone()));
+        let (place, control) = self.canvas_control_on(place, key.clone(), node, cx);
+        if !self.faces.reader.passes(Some(&control.focus)) {
+            return None;
+        }
+        if let Some(target) = target
+            && let Some(control) = self.canvas_controls.borrow_mut().get_mut(&key)
+        {
+            control.target = Some(target.clone());
+        }
+        // The bounds of a card are those within its edge.
+        let place = place.border_1().absolute().left(px(x)).top(px(y));
+        Some(place.w(px(w)).h(px(h)).into_any_element())
     }
 
     fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {
@@ -5538,23 +5586,31 @@ impl Studio {
                 let canvas = shell.layout.canvas;
                 let held = self.held_ground((canvas.w as f32 + right, canvas.h as f32 + under));
                 let graph = self.flow_graph(draft);
+                let viewport = self.graph_viewport_with_overview(shell);
                 let z = held.map_or_else(
-                    || {
-                        let view = self.graph_viewport_with_overview(shell);
-                        self.camera.scale(graph.size, view)
-                    },
+                    || self.camera.scale(graph.size, viewport),
                     |(pose, _)| pose.zoom,
                 );
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
                 let reach = (canvas.w as f32, canvas.h as f32);
+                let (width, height) = (graph.size.0 * z, graph.size.1 * z);
+                let offset = held.map_or_else(
+                    || {
+                        // GPUI clamps the scroll handle in prepaint, after culling.
+                        // The aperture and content have the same trailing padding.
+                        let offset = self.scroll.offset();
+                        point(
+                            offset.x.clamp(px((viewport.0 - width).min(0.)), px(0.)),
+                            offset.y.clamp(px((viewport.1 - height).min(0.)), px(0.)),
+                        )
+                    },
+                    |(pose, _)| point(px(pose.start.0), px(pose.start.1)),
+                );
+                let flow = self.flowchart(draft, graph, (z, reach, offset), theme, cx);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
-                let width = px(graph.size.0 * z + right);
-                let height = px(graph.size.1 * z + under);
                 if let Some((_, (across, down))) = held {
-                    let (width, height) = (graph.size.0 * z, graph.size.1 * z);
-                    let flow = self.flowchart(draft, graph, (z, reach), theme, cx);
                     let flow = flow
                         .min_w(px(width + 2. * across))
                         .min_h(px(height + 2. * down))
@@ -5563,9 +5619,8 @@ impl Studio {
                     Some(flow.into_any_element())
                 } else {
                     Some(
-                        self.flowchart(draft, graph, (z, reach), theme, cx)
-                            .min_w(width)
-                            .min_h(height)
+                        flow.min_w(px(width + right))
+                            .min_h(px(height + under))
                             .pr(px(right))
                             .pb(px(under))
                             .into_any_element(),
@@ -6153,7 +6208,14 @@ impl Studio {
 }
 
 impl Render for Studio {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.frame_face()
+    }
+}
+
+impl Studio {
+    /// Everything in the window.
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
@@ -6192,10 +6254,9 @@ impl Render for Studio {
                     .clone()
                     .map(|manager| deferred(manager).with_priority(3)),
             )
+            .into_any_element()
     }
-}
 
-impl Studio {
     /// The focus outline belongs to the keyboard. What a press reached keeps
     /// none, also when a key comes after it.
     fn note_who_moved_the_focus(&mut self, window: &Window, cx: &App) {
@@ -6304,9 +6365,6 @@ impl Studio {
             && !csv_step::eligible(draft)
         {
             draft.step = None;
-        }
-        for control in self.canvas_controls.get_mut().values_mut() {
-            control.drawn = false;
         }
         let theme = self.theme();
         let draft = self.document.editable();
@@ -6595,6 +6653,7 @@ impl Studio {
                 if this.dismiss_library_family_menu(window, cx)
                     || this.dismiss_picker_family_menu(window, cx)
                     || this.dismiss_table_form_list(window, cx)
+                    || this.dismiss_field_list(window, cx)
                     || this.dismiss_picker_action_preview(window, cx)
                 {
                     return;
@@ -6717,7 +6776,7 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.workbench_body(&shell, theme, cx))
+                            .child(self.workbench_body(&shell, theme, window, cx))
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
@@ -6777,9 +6836,6 @@ impl Studio {
                     })
                 },
             );
-        self.canvas_controls
-            .get_mut()
-            .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()

@@ -61,6 +61,11 @@ mod inline_edit;
 mod mode_presentation;
 #[path = "file_form/needed_first.rs"]
 pub(super) mod needed_first;
+#[path = "file_form/one_field.rs"]
+mod one_field;
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+#[path = "file_form/one_field_test.rs"]
+mod one_field_test;
 #[path = "file_form/own_result.rs"]
 mod own_result;
 #[path = "file_form/path_browse.rs"]
@@ -304,8 +309,8 @@ impl crate::catalog::action_factory::ActionPresentation {
 
 fn month_boundary_label(choice: MonthBoundary) -> Msg {
     match choice {
-        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
-        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
+        MonthBoundary::Start => Msg::Source("First day of the month", "Ngày đầu tháng"),
+        MonthBoundary::End => Msg::Source("Last day of the month", "Ngày cuối tháng"),
     }
 }
 
@@ -532,8 +537,13 @@ pub(super) fn step_field_name(draft: &Draft, index: usize, locale: Locale) -> Op
     let Node::Action { action, .. } = draft.selected_node()? else {
         return None;
     };
-    let field = binding_entry(action)?.fields().nth(index)?;
-    Some(field_anatomy::caption(field, label(field, locale), locale))
+    let entry = binding_entry(action)?;
+    let field = entry.fields().nth(index)?;
+    Some(field_anatomy::caption(
+        field,
+        form_label(entry, field, locale),
+        locale,
+    ))
 }
 
 pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
@@ -564,72 +574,8 @@ pub(super) fn saved_file_info_prior_paths(draft: &Draft) -> Vec<&Id> {
 }
 
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
-    if saved_file_write_text_path::output_field_for_entry(entry)
-        .is_some_and(|output| std::ptr::eq(output, field))
-    {
-        return locale.label(saved_file_write_text_path::OUTPUT_LABEL);
-    }
-    if let Some(row) = MapInputRow::for_entry(entry).filter(|row| {
-        row.canonical_field()
-            .is_some_and(|input| std::ptr::eq(input, field))
-    }) {
-        locale.label(row.label())
-    } else if saved_map_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_map_destination::LABEL)
-    } else if saved_excel_read_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_excel_read_destination::LABEL)
-    } else if let Some(input) =
-        saved_excel_read_destination::SavedInput::for_entry(entry).filter(|input| {
-            input
-                .canonical()
-                .is_some_and(|canonical| std::ptr::eq(canonical, field))
-        })
-    {
-        locale.label(input.label())
-    } else if saved_date_parse::saved_date_parse_destination_field(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_date_parse::DESTINATION_LABEL)
-    } else if saved_file_write_text_path::text_field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_file_write_text_path::TEXT_LABEL)
-    } else if saved_file_write_text_path::encoding_field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(Msg::FieldEncoding)
-    } else if saved_format_values::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_format_values::LABEL)
-    } else if saved_format_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_format_destination::LABEL)
-    } else if saved_parse_json_destination::field_for_entry(entry)
-        .or_else(|| saved_extract_json_destination::field_for_entry(entry))
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_parse_json_destination::LABEL)
-    } else if saved_parse_json_source::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_parse_json_source::LABEL)
-    } else if saved_set_variable_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_set_variable_destination::LABEL)
-    } else if saved_set_variable_destination::literal_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_set_variable_destination::LITERAL_LABEL)
-    } else {
-        label(field, locale)
-    }
+    // Only the values of an action without a form come here without a name.
+    binding_label(entry.id, field).map_or(field.key, |name| locale.label(name))
 }
 
 fn rename_source_field(field: &Field) -> bool {
@@ -681,22 +627,24 @@ fn rename_output_field(field: &Field) -> bool {
 }
 
 const FILE_COLLECTION_DESTINATION_REQUIRED: Msg = Msg::Source(
-    "Use a destination not listed among the source paths, at most 1,024 bytes.",
-    "Dùng đường dẫn đích không nằm trong danh sách nguồn, tối đa 1.024 byte.",
+    "Choose a file to save to that is not one of the files you read. A very long path does not work.",
+    "Chọn tệp để lưu khác với các tệp đọc vào. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 const PDF_SPLIT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Use a nonblank source FilePath and a destination FolderPath, each at most 1,024 bytes.",
-    "Nhập đường dẫn tệp nguồn và đường dẫn thư mục đích không để trống, tối đa 1.024 byte mỗi đường dẫn.",
+    "Choose the PDF to split and the folder to save to. A very long path does not work.",
+    "Chọn tệp PDF cần tách và thư mục để lưu. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 const PDF_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Use two different nonblank path strings of at most 1,024 bytes each.",
-    "Nhập hai đường dẫn khác nhau, không để trống và tối đa 1.024 byte mỗi đường dẫn.",
+    "Choose two different files. A very long path does not work.",
+    "Chọn hai tệp khác nhau. Đường dẫn quá dài sẽ không dùng được.",
 );
 
-const CHOOSE_FILE_COLLISION: Msg =
-    Msg::Source("Choose Fail on conflict", "Chọn Báo lỗi khi trùng tên");
+const CHOOSE_FILE_COLLISION: Msg = Msg::Source(
+    "Choose what happens when the file is there",
+    "Chọn cách xử lý khi tệp đã có",
+);
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -711,17 +659,6 @@ pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
         TextField::Source => Msg::SourceRequired,
         TextField::Find => Msg::FindRequired,
     })
-}
-
-fn label(field: &Field, locale: Locale) -> &'static str {
-    // Log has a dedicated Properties editor. Only its source picker uses this form.
-    if field.key == "message"
-        && log_message_field(&crate::catalog::LOG).is_some_and(|log| std::ptr::eq(log, field))
-    {
-        return locale.label(Msg::Source("Message", "Thông báo"));
-    }
-    // Only the values of an action without a form come here without a name.
-    binding_label(field).map_or(field.key, |name| locale.label(name))
 }
 
 fn ea01_properties(entry: &Entry) -> bool {
@@ -1002,13 +939,13 @@ fn file_transfer_output_field(field: &Field) -> bool {
 }
 
 const TRANSFER_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Choose different FilePath bindings for the source and destination.",
-    "Chọn liên kết FilePath khác nhau cho nguồn và đích.",
+    "Choose two different files to read from and to save to.",
+    "Chọn hai tệp khác nhau để đọc và để lưu.",
 );
 
 const NO_WRITABLE_FOLDERPATH_DESTINATION: Msg = Msg::Source(
-    "No writable FolderPath destination",
-    "Không có mục dữ liệu FolderPath đích có thể ghi",
+    "There is no value for a folder yet",
+    "Chưa có mục dữ liệu cho thư mục",
 );
 
 fn mkdir_output_field(field: &Field) -> bool {
@@ -1559,22 +1496,21 @@ fn binding_display(
         if let Some(variable) = variables.iter().find(|v| v.id == *id)
             && let Some(scope) = binding_relationship(variable, field, locale)
         {
-            let kind = field_anatomy::csv_type_label(field, locale).unwrap_or(match field.ty {
-                FieldType::Text => "Text",
-                FieldType::Boolean => "Boolean",
-                FieldType::FilePath => "FilePath",
-                FieldType::DataTable => "DataTable",
-                FieldType::List => "List",
-                FieldType::Record => "Record",
-                FieldType::Date => "Date",
-                FieldType::BrowserSession => "BrowserSession",
-                _ => "",
+            let kind = field_anatomy::csv_type_label(field, locale).or_else(|| {
+                let words = match field.ty {
+                    FieldType::Text => Msg::Source("Text", "Văn bản"),
+                    FieldType::Boolean => Msg::Source("Yes or no", "Có hoặc không"),
+                    FieldType::FilePath => Msg::Source("File path", "Đường dẫn tệp"),
+                    FieldType::DataTable => Msg::Source("Table", "Bảng"),
+                    FieldType::List => Msg::Source("List", "Danh sách"),
+                    FieldType::Record => Msg::Source("Group of values", "Nhóm giá trị"),
+                    FieldType::Date => Msg::Source("Date", "Ngày"),
+                    FieldType::BrowserSession => Msg::Source("Open browser", "Trình duyệt đang mở"),
+                    _ => return None,
+                };
+                Some(locale.label(words))
             });
-            let hint = if kind.is_empty() {
-                scope.to_owned()
-            } else {
-                format!("{kind} · {scope}")
-            };
+            let hint = kind.map_or_else(|| scope.to_owned(), |kind| format!("{kind} · {scope}"));
             return (
                 format!("{{{}}}", variable_label(variable, names)),
                 Some(hint),
@@ -1633,6 +1569,7 @@ enum BindingChoiceIntent {
     Cycle,
     TextMode(TextMode),
     LocalDestination(bool),
+    Pick(one_field::Picked),
 }
 
 struct TextModeDraft {
@@ -1771,7 +1708,7 @@ impl Row {
                 selected = Some(id);
             }
             (!rename_source_field(field) && field.ty != FieldType::TargetRef)
-                .then(|| LiteralEditor::new(field, prior, theme, locale, cx))
+                .then(|| LiteralEditor::new(field, prior, theme, cx))
                 .flatten()
         } else if field.role == FieldRole::VariableInput {
             if let Some(Input::Variable(id)) = current.and_then(|b| b.inputs.get(key)) {
@@ -1893,8 +1830,8 @@ impl Row {
     fn missing_destination(&self, locale: Locale) -> &'static str {
         locale.label(if rename_source_field(self.field) {
             Msg::Source(
-                "No FilePath workflow input",
-                "Không có đầu vào FilePath của quy trình",
+                "No file is given to the run yet",
+                "Chưa có tệp nào được đưa vào khi chạy",
             )
         } else if rename_output_field(self.field)
             || pdf_extract_output_field(self.field)
@@ -1905,8 +1842,8 @@ impl Row {
             || excel_create_file_output_field(self.field)
         {
             Msg::Source(
-                "No writable FilePath data item",
-                "Không có mục dữ liệu FilePath có thể ghi",
+                "There is no value for a file path yet",
+                "Chưa có mục dữ liệu cho đường dẫn tệp",
             )
         } else if mkdir_output_field(self.field) || choose_folder_output_field(self.field) {
             NO_WRITABLE_FOLDERPATH_DESTINATION
@@ -1916,8 +1853,8 @@ impl Row {
             Msg::NoBoolean
         } else if self.field.ty == FieldType::Integer {
             Msg::Source(
-                "No writable Integer data item",
-                "Không có mục dữ liệu Integer có thể ghi",
+                "There is no value for a whole number yet",
+                "Chưa có mục dữ liệu cho số nguyên",
             )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
@@ -1997,25 +1934,22 @@ impl Row {
                             || excel_create_file_output_field(self.field)
                         {
                             Msg::Source(
-                                "Choose a FilePath destination",
-                                "Chọn mục dữ liệu FilePath đích",
+                                "Choose where to keep the file path",
+                                "Chọn nơi giữ đường dẫn tệp",
                             )
                         } else if mkdir_output_field(self.field)
                             || choose_folder_output_field(self.field)
                         {
                             Msg::Source(
-                                "Choose a FolderPath destination",
-                                "Chọn mục dữ liệu FolderPath đích",
+                                "Choose where to keep the folder path",
+                                "Chọn nơi giữ đường dẫn thư mục",
                             )
                         } else if self.field.ty == FieldType::Record {
                             Msg::FormVariable
                         } else if self.field.ty == FieldType::Boolean {
                             Msg::SelectBoolean
                         } else if self.field.ty == FieldType::Integer {
-                            Msg::Source(
-                                "Choose an Integer destination",
-                                "Chọn mục dữ liệu Integer đích",
-                            )
+                            Msg::Source("Choose where to keep the number", "Chọn nơi giữ số")
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
@@ -2102,8 +2036,8 @@ impl Row {
                         && matches!(&value, Some(Input::FilePath(raw)) if !lensweft_editor::excel_create_file_path_valid(raw))
                     {
                         return Err(locale.label(Msg::Source(
-                            "Enter a nonblank FilePath of at most 1024 UTF-8 bytes.",
-                            "Nhập FilePath không để trống và dài tối đa 1024 byte UTF-8.",
+                            "Enter a file path. A very long one does not work.",
+                            "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
                         )));
                     }
                     if std::ptr::eq(sheet, self.field)
@@ -2866,6 +2800,8 @@ pub(super) struct BindingForm {
     /// Set while a Properties row, not the dialog, shows this form.
     inline: Option<Box<inline_edit::Visit>>,
     typed_data: Vec<gpui::Subscription>,
+    /// The field whose list is open.
+    open: Option<usize>,
 }
 
 #[cfg(test)]
@@ -3308,12 +3244,12 @@ impl BindingForm {
         }
         let guidance = match (&row.field.role, row.field.key, &row.field.ty) {
             (FieldRole::Input, "table", FieldType::DataTable) => Msg::Source(
-                "Table: add a DataTable in Data → Workflow input (Esc to close).",
-                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a table in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bảng ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             ),
             (FieldRole::Input, "key", FieldType::Record) => Msg::Source(
-                "Key: add a Record in Data → Workflow input (Esc to close).",
-                "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a record in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             ),
             _ => return None,
         };
@@ -3529,10 +3465,17 @@ impl BindingForm {
         if let Some(projection) = &row.projection {
             controls.extend(projection.controls(cx));
         }
-        if let Some(input) = row.literal() {
+        if row.goes_without_saying(cx) || row.only_answer(self.entry.id, Locale::En).is_some() {
+            return controls;
+        }
+        if let Some(input) = row
+            .shown_input()
+            .filter(|_| !self.path_browse.has_file_rows(index))
+        {
             controls.push(input.focus_handle(cx));
         }
         controls.extend(self.path_browse.focus(index, row).cloned());
+        controls.extend(self.path_browse.file_controls(index).cloned());
         controls.extend(
             self.csv_check
                 .as_ref()
@@ -3545,7 +3488,7 @@ impl BindingForm {
         {
             controls.push(row.focus.clone());
         }
-        if let Some(focus) = row.variable_focus() {
+        if let Some(focus) = row.variable_focus().filter(|_| !one_field::lists()) {
             controls.push(focus.clone());
         }
         if self.result_can_change(index) {
@@ -3678,6 +3621,10 @@ impl BindingForm {
                     .focus(*index, row)
                     .is_some_and(|focus| focus.is_focused(window))
                 || self
+                    .path_browse
+                    .file_controls(*index)
+                    .any(|focus| focus.is_focused(window))
+                || self
                     .csv_check
                     .as_ref()
                     .and_then(|visit| visit.focus(*index, row, cx))
@@ -3705,6 +3652,12 @@ impl BindingForm {
             window.focus(&target.refused_focus(cx), cx);
         } else if let Some(projection) = &row.projection {
             window.focus(&projection.controls(cx)[0], cx);
+        } else if let Some(focus) = self
+            .path_browse
+            .focus(index, row)
+            .filter(|_| self.path_browse.has_file_rows(index))
+        {
+            window.focus(focus, cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -5276,8 +5229,8 @@ impl BindingForm {
                 {
                     self.reveal_row(index);
                     locale.label(Msg::Source(
-                        "Values: add a Record in Data → Workflow input (Esc to close).",
-                        "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                        "Add a record in Data first, under Workflow input. Esc closes this form.",
+                        "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
                     ))
                 } else {
                     error
@@ -5864,8 +5817,8 @@ impl BindingForm {
                 )
                 .ok_or_else(|| {
                     let msg = Msg::Source(
-                        "Enter a file name of at most 255 bytes, without folders or control characters.",
-                        "Nhập tên tệp tối đa 255 byte, không kèm thư mục hoặc ký tự điều khiển.",
+                        "Enter only the file name, without folders. A very long name does not work.",
+                        "Chỉ nhập tên tệp, không kèm thư mục. Tên quá dài sẽ không dùng được.",
                     );
                     if let Some(input) = name.literal() {
                         window.focus(&input.focus_handle(cx), cx);
@@ -5914,8 +5867,8 @@ impl BindingForm {
                 )
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Use a nonblank message of up to 8,192 bytes or an existing Text workflow input.",
-                        "Dùng nội dung không trống dài tối đa 8.192 byte hoặc đầu vào Text hiện có của quy trình.",
+                        "Enter a message, or take a text that is given to the run.",
+                        "Nhập nội dung, hoặc lấy một văn bản được đưa vào khi chạy.",
                     ))
                 })?;
             draft.insert_action(target, action)?;
@@ -6022,8 +5975,8 @@ impl BindingForm {
                 .prepare_business_insert([code.field, message.field], bindings, &draft.values())
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Check the Business exception code and message bindings.",
-                        "Kiểm tra liên kết mã và thông báo ngoại lệ nghiệp vụ.",
+                        "Check the code and the message.",
+                        "Hãy kiểm tra mã và nội dung.",
                     ))
                 })?;
             draft.insert_action(target, action).map_err(|_| stale)?;
@@ -6084,8 +6037,8 @@ impl BindingForm {
                 .prepare_notify_insertion([title.field, message.field], bindings, &draft.values())
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Check the notification title and message bindings.",
-                        "Kiểm tra liên kết tiêu đề và nội dung thông báo.",
+                        "Check the title and the message.",
+                        "Hãy kiểm tra tiêu đề và nội dung.",
                     ))
                 })?;
             draft.insert_opaque_system_text(target, action, locale)?;
@@ -6789,7 +6742,7 @@ impl Studio {
                         return None;
                     }
                     let mut row = Row::new(f, &[], &HashMap::new(), None, theme, locale, cx);
-                    row.input = Some(LiteralEditor::new_set_variable_text_literal(f, value, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_set_variable_text_literal(f, value, theme, cx)?);
                     return Some(row);
                 }
                 let confirm_timeout =
@@ -6993,7 +6946,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                 }
                 if request_literal {
-                    let literal = LiteralEditor::new_request_input_literal(f, theme, locale, cx)?;
+                    let literal = LiteralEditor::new_request_input_literal(f, theme, cx)?;
                     if request_saved.is_some() {
                         saved_request_input::seed_literal(
                             &literal,
@@ -7011,13 +6964,13 @@ impl Studio {
                 if let Some([source, folder, _, _]) = unzip_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, source) || std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_file_unzip_operand(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_file_unzip_operand(f, theme, cx);
                     }
                 }
                 if let Some([folder, _]) = mkdir_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_inert_folder_source(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_inert_folder_source(f, theme, cx);
                     }
                 }
                 if choose_file_fields.is_some() || choose_folder_field.is_some() {
@@ -7027,7 +6980,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(path, f) {
                         row.input = Some(LiteralEditor::new_opaque_file_path(
-                            f, None, theme, locale, cx,
+                            f, None, theme, cx,
                         ));
                     }
                 }
@@ -7037,7 +6990,7 @@ impl Studio {
                 if edit.is_some() && saved_file_transfer::field(entry, f).is_some() {
                     let bindings = current?;
                     row.input = Some(LiteralEditor::new_opaque_file_path(
-                        f, bindings.inputs.get(f.key), theme, locale, cx,
+                        f, bindings.inputs.get(f.key), theme, cx,
                     ));
                     row.choices.retain(|(id, _)| saved_file_transfer::choice_allowed(draft, entry, f, id));
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
@@ -7056,7 +7009,6 @@ impl Studio {
                             f,
                             bindings.inputs.get(f.key),
                             theme,
-                            locale,
                             cx,
                         );
                     }
@@ -7077,7 +7029,6 @@ impl Studio {
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         window,
                         cx,
                     ));
@@ -7098,7 +7049,6 @@ impl Studio {
                         f,
                         bindings.inputs.get(f.key),
                         theme,
-                        locale,
                         cx,
                     ));
                 }
@@ -7146,7 +7096,7 @@ impl Studio {
                 if let Some([input, output]) = set_variable_fields {
                     if std::ptr::eq(f, input) {
                         row.input = Some(LiteralEditor::new_set_variable_text_literal(
-                            f, "", theme, locale, cx,
+                            f, "", theme, cx,
                         )?);
                     } else if std::ptr::eq(f, output) {
                         row.choices = vars
@@ -7162,19 +7112,18 @@ impl Studio {
                     }
                 }
                 if date_add_literal {
-                    row.input = Some(LiteralEditor::new_date_add_insert(f, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_date_add_insert(f, theme, cx)?);
                 }
                 if saved_date_format_value {
                     row.input = Some(LiteralEditor::new_saved_date_format_value(
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         cx,
                     )?);
                 }
                 if date_format_input {
-                    row.input = Some(LiteralEditor::new_date_format_insert(f, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_date_format_insert(f, theme, cx)?);
                 }
                 if date_format_fields.is_some() {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
@@ -7182,7 +7131,7 @@ impl Studio {
                 if let Some([folder, ..]) = file_list_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_inert_folder_source(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_inert_folder_source(f, theme, cx);
                     }
                 }
                 if let Some([value, _, _, output]) = date_add_fields
@@ -7261,7 +7210,6 @@ impl Studio {
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         cx,
                     );
                 }
@@ -7279,7 +7227,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                 }
                 if extract_fields.is_some_and(|[value, _, _]| std::ptr::eq(f, value)) {
-                    row.input = LiteralEditor::new_extract_json(f, theme, locale, cx);
+                    row.input = LiteralEditor::new_extract_json(f, theme, cx);
                 }
                 if saved_map_destination::input_field_for_entry(entry)
                     .is_some_and(|source| std::ptr::eq(source, f))
@@ -7325,15 +7273,15 @@ impl Studio {
                         f, theme, locale, cx,
                     )?);
                 } else if confirm_timeout {
-                    row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, locale, cx));
+                    row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, cx));
                 } else if rename_fields.is_some_and(|[_, name, _, _]| std::ptr::eq(f, name)) {
-                    row.input = Some(LiteralEditor::new_rename_basename(f, theme, locale, cx));
+                    row.input = Some(LiteralEditor::new_rename_basename(f, theme, cx));
                 }
                 if let Some([path, pages, destination, _, _]) = pdf_fields {
                     if std::ptr::eq(f, pages) {
-                        row.input = Some(LiteralEditor::new_pdf_pages(f, theme, locale, cx));
+                        row.input = Some(LiteralEditor::new_pdf_pages(f, theme, cx));
                     } else if std::ptr::eq(f, path) || std::ptr::eq(f, destination) {
-                        row.input = Some(LiteralEditor::new_pdf_path(f, theme, locale, cx));
+                        row.input = Some(LiteralEditor::new_pdf_path(f, theme, cx));
                     }
                 }
                 if let Some([files, destination, _, _]) = collection_fields {
@@ -7342,12 +7290,11 @@ impl Studio {
                             f,
                             entry.id == crate::catalog::PDF_MERGE_ID,
                             theme,
-                            locale,
                             cx,
                         ));
                     } else if std::ptr::eq(f, destination) {
                         row.input = Some(LiteralEditor::new_file_collection_destination(
-                            f, theme, locale, cx,
+                            f, theme, cx,
                         ));
                     }
                 }
@@ -7395,7 +7342,7 @@ impl Studio {
                 let saved_list_pattern = saved_list_field && f.key == "pattern";
                 if saved_list_folder {
                     row.input = LiteralEditor::new_saved_list_folder_source(
-                        f, current.and_then(|bindings| bindings.inputs.get(f.key)), theme, locale, cx,
+                        f, current.and_then(|bindings| bindings.inputs.get(f.key)), theme, cx,
                     );
                 }
                 let file_list_pattern = saved_list_pattern ||
@@ -7415,7 +7362,7 @@ impl Studio {
                 let file_write_opaque = write_text_fields.is_some_and(|[path, text, _, _, _]| {
                     if std::ptr::eq(path, f) {
                         row.input = LiteralEditor::new_saved_file_write_text_path(
-                            f, None, theme, locale, cx,
+                            f, None, theme, cx,
                         );
                         true
                     } else {
@@ -7729,6 +7676,7 @@ impl Studio {
             saved_local,
             inline: None,
             typed_data: Vec::new(),
+            open: None,
         };
         if form.controls(cx).is_empty() {
             // Keep search focused when there is no usable form. Use the same
@@ -7743,6 +7691,18 @@ impl Studio {
             picker.error = Some(advice.unwrap_or_else(|| locale.label(Msg::BindingUnavailable)));
             cx.notify();
             return;
+        }
+        if one_field::lists()
+            && let (Some(units), [row]) = (&form.wait_display_units, form.rows.as_mut_slice())
+        {
+            units.start_plainly(row, theme, locale, cx);
+        }
+        form.say_what_to_type(locale, cx);
+        form.make_room_for_data(cx);
+        if matches!(mode, FormMode::Insert) && form.changes.is_none() && one_field::lists() {
+            form.rows
+                .iter_mut()
+                .for_each(|row| row.start_with_usual(cx));
         }
         form.watch_for_data(window, cx);
         if !matches!(mode, FormMode::Single(_)) {
@@ -7972,7 +7932,12 @@ impl Studio {
         if form.composing(cx) {
             return;
         }
+        let pick = match intent {
+            BindingChoiceIntent::Pick(pick) => Some(pick),
+            _ => None,
+        };
         if let (Some(filter), [row]) = (&form.destination_filter, form.rows.as_mut_slice())
+            && pick.is_none()
             && !filter.target.stages_text_reference()
             // Both optional CSV inputs retain the original literal/empty position.
             && !matches!(filter.target, SavedFilterTarget::CsvReadOption(_))
@@ -8053,6 +8018,24 @@ impl Studio {
             let focus = row
                 .active_local()
                 .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
+            window.focus(&focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(pick) = pick {
+            row.pick(pick);
+            let focus = match pick {
+                one_field::Picked::Typed => row.literal().map(|input| input.focus_handle(cx)),
+                _ => None,
+            };
+            let focus = focus.unwrap_or_else(|| row.focus.clone());
+            if let Some(option) = CsvReadOption::exact(row.field)
+                && let Some(visit) = &mut form.csv_check
+            {
+                visit.override_choice(option);
+            }
+            picker.error = None;
             window.focus(&focus, cx);
             form.reveal_focus(window, cx);
             cx.notify();
@@ -8526,25 +8509,13 @@ impl Studio {
                     .when(browse_offer, |view| {
                         let label =
                             locale.label(if filter.has_earlier_outputs && filter.browse_all {
-                                Msg::Source(
-                                    "Hide eligible sources · Alt+↓",
-                                    "Ẩn nguồn phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Hide the list · Alt+↓", "Ẩn danh sách · Alt+↓")
                             } else if filter.has_earlier_outputs {
-                                Msg::Source(
-                                    "Browse eligible sources · Alt+↓",
-                                    "Duyệt nguồn phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Show the list · Alt+↓", "Hiện danh sách · Alt+↓")
                             } else if filter.browse_all {
-                                Msg::Source(
-                                    "Hide eligible inputs · Alt+↓",
-                                    "Ẩn đầu vào phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Hide the list · Alt+↓", "Ẩn danh sách · Alt+↓")
                             } else {
-                                Msg::Source(
-                                    "Browse eligible inputs · Alt+↓",
-                                    "Duyệt đầu vào phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Show the list · Alt+↓", "Hiện danh sách · Alt+↓")
                             });
                         let caption = locale.label(if filter.browse_all {
                             Msg::Source("Hide", "Ẩn")
@@ -9251,10 +9222,17 @@ impl Studio {
                 .is_some_and(|(id, _)| form.saved_text_destination(row) == Some(id))
         });
         let prior_warning = prior_warning.then_some(locale.label(Msg::Source(
-            "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
-            "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
+            "This data can no longer go into that result. Choose other data or another result, or type the value. Nothing is changed yet.",
+            "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
+        let lists = one_field::lists();
         for (i, row) in form.rows.iter().enumerate() {
+            let offered = match lists {
+                true => self.offered(form, i, locale),
+                false => Vec::new(),
+            };
+            let small = lists && row.is_typed();
+            let mut data_button = None;
             if let Some(connection) = &row.web_connection {
                 body = body.child(self.web_connection_field(i, row, connection, theme, cx));
                 continue;
@@ -9482,6 +9460,19 @@ impl Studio {
                 body = body.child(line.child(needed));
                 continue;
             }
+            if row.goes_without_saying(cx) {
+                // Still one item, so that a row keeps its place in the scroll.
+                body = body.child(div().hidden());
+                continue;
+            }
+            if let Some(words) = row.only_answer(form.entry.id, locale) {
+                body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+                continue;
+            }
+            if let Some(files) = self.file_rows(form, i, theme, cx) {
+                body = body.child(line.child(files));
+                continue;
+            }
             if let Some(local) = form.saved_local.as_ref().filter(|local| local.active) {
                 body = body.child(
                     line.child(self.saved_local_toggle(local, theme, locale, cx))
@@ -9504,6 +9495,7 @@ impl Studio {
             }
             if excel_row == Some(ExcelSessionRow::ClosePolicy)
                 || (row.has_choices() && excel_row != Some(ExcelSessionRow::CreateLocal))
+                    && !(small && offered.is_empty())
             {
                 let selected_alias = row.selected().and_then(|(id, _)| {
                     let filter = form.destination_filter.as_deref()?;
@@ -9530,7 +9522,7 @@ impl Studio {
                             Msg::NotSet
                         })
                         .into()
-                } else if let Some(mode) = &row.text_modes {
+                } else if let Some(mode) = row.text_modes.as_ref().filter(|_| !lists) {
                     locale
                         .label(match mode.mode {
                             TextMode::Unset => Msg::NotSet,
@@ -9558,23 +9550,27 @@ impl Studio {
                     row.option().filter(|_| browser_wait_condition(row.field))
                 {
                     browser_condition_title(value, locale).into()
+                } else if lists && row.option().is_some() {
+                    row.fixed_title(form.entry.id, row.index, locale)
+                        .to_string()
                 } else if let Some(value) = row.option() {
                     pure::choice_title(value, locale).into()
                 } else if !row.options.is_empty() && row.index == 0 {
-                    locale.label(Msg::NotSet).into()
+                    locale.label(row.nothing_chosen()).into()
                 } else if let Some(collision) = row.collision {
                     locale.label(collision.label(row.index)).into()
                 } else if month_boundary_field(row.field) {
                     row.month_boundary()
                         .map(|mode| locale.label(month_boundary_label(mode)))
-                        .unwrap_or_else(|| locale.label(Msg::NotSet))
+                        .unwrap_or_else(|| locale.label(row.nothing_chosen()))
                         .into()
                 } else if row.choices.is_empty() {
-                    match locale {
-                        Locale::En => "No destination · activate to create one",
-                        Locale::Vi => "Chưa có mục dữ liệu đích · chọn để tạo mục dữ liệu",
-                    }
-                    .into()
+                    locale
+                        .label(Msg::Source(
+                            "Choose where to keep the result",
+                            "Chọn nơi giữ kết quả",
+                        ))
+                        .into()
                 } else {
                     choice
                 };
@@ -9688,7 +9684,7 @@ impl Studio {
                         .truncate()
                         .debug_selector(|| "shared-mixed-mode".into())
                         .child(choice)
-                } else if let Some(mode) = &row.text_modes {
+                } else if let Some(mode) = row.text_modes.as_ref().filter(|_| !lists) {
                     mode_presentation::content(i, locale, mode, theme)
                 } else if let Some((id, _)) = selected_alias {
                     saved_map_destination::with_stable_id(
@@ -9753,7 +9749,7 @@ impl Studio {
                     || (compact_read_text && read_text_destination)
                     || excel_read_fields
                         .is_some_and(|[_, _, range, _]| std::ptr::eq(range, row.field));
-                line = line.child(
+                let chooser =
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
                             button.debug_selector(|| "log-message-choice".into())
@@ -10005,7 +10001,7 @@ impl Studio {
                         .px_2()
                         .track_focus(&row.focus)
                         .aria_label(choice_label)
-                        .when_some(row.text_modes.as_ref(), |button, mode| {
+                        .when_some(row.text_modes.as_ref().filter(|_| !lists), |button, mode| {
                             let base = mode_presentation::description(locale, mode, mode_has_variables);
                             let reason = if direct_mode {
                                 format!("{base} {}", locale.label(if mode_has_variables {
@@ -10043,16 +10039,19 @@ impl Studio {
                         })
                         .when(saved_scope.is_some(), |button| button.bg(rgb(theme.selection))
                             .child(Icon::Variable.glyph(theme.accent).flex_none()))
-                        .child(choice_content)
+                        .when(!small, |button| button.child(choice_content))
                         .when_some(saved_scope, |button, scope| {
                             button
                                 .child(div().debug_selector(move || format!("r4-saved-scope-{i}"))
                                     .flex_none().text_size(px(metrics::CAPTION)).child(scope))
                         })
-                        .child(field_anatomy::value_mark(true, theme))
+                        .when(!small, |button| {
+                            button.child(field_anatomy::value_mark(true, theme))
+                        })
                         // These exact choices stage on button release, not repeat.
                         .when(
-                            !saved_date
+                            !lists
+                                && !saved_date
                                 && excel_row.is_none()
                                 && !saved_excel_read
                                 && !saved_rename
@@ -10089,10 +10088,18 @@ impl Studio {
                             },
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.cycle_binding_choice(i, &painted, w, cx)
+                            if !one_field::lists() {
+                                this.cycle_binding_choice(i, &painted, w, cx)
+                            }
                         }))
                         .map(|button| {
-                            if reveal_choice_ring {
+                            if small {
+                                let button = Self::data_button(button, theme, locale);
+                                self.field_list(form, i, button, offered, cx).into_any_element()
+                            } else if lists {
+                                self.field_list(form, i, button.w_full(), offered, cx)
+                                    .into_any_element()
+                            } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()
                                     .relative()
@@ -10107,9 +10114,13 @@ impl Studio {
                             } else {
                                 button.into_any_element()
                             }
-                        }),
-                );
-                if let Some(scope) = destination_scope {
+                        });
+                if small {
+                    data_button = Some(chooser);
+                } else {
+                    line = line.child(chooser);
+                }
+                if let Some(scope) = destination_scope.filter(|_| !lists) {
                     line = line.child(
                         div()
                             .debug_selector(move || {
@@ -10181,7 +10192,7 @@ impl Studio {
                     },
                 ));
             }
-            if let Some(focus) = row.variable_focus() {
+            if let Some(focus) = row.variable_focus().filter(|_| !lists) {
                 let choice = row
                     .selected()
                     .map(|(_, label)| format!("{{{label}}}"))
@@ -10247,10 +10258,7 @@ impl Studio {
                 line = line.child(switch);
             }
             if let Some(painted) = clear_range {
-                let label = locale.label(Msg::Source(
-                    "Clear binding (Unset)",
-                    "Bỏ liên kết (Chưa đặt)",
-                ));
+                let label = locale.label(Msg::Source("Clear", "Xóa"));
                 let reason = locale.label(Msg::Source(
                     "Stage an omitted Range, not empty Text. Apply commits; Cancel discards. Switch back to recover the draft. Alt+Delete from the source mode.",
                     "Đặt Vùng thành chưa đặt, không phải Text rỗng. Áp dụng để lưu; Hủy để bỏ qua. Chuyển lại để khôi phục bản nhập. Alt+Delete từ chế độ nguồn.",
@@ -10304,7 +10312,7 @@ impl Studio {
             if let Some(projection) = &row.projection {
                 line = line.child(projection.render(theme, locale, cx));
             }
-            if let Some(input) = row.literal() {
+            if let Some(input) = row.shown_input() {
                 let editor = div()
                     .id(("binding-literal", i))
                     .relative()
@@ -10378,7 +10386,17 @@ impl Studio {
                     .when(form.entry.wait_v2_insert(), |row| {
                         row.debug_selector(|| "wait-v2-duration".into())
                     })
-                    .child(input.clone());
+                    .child(input.clone())
+                    .children(
+                        data_button
+                            .map(|button| div().absolute().right(px(5.)).top(px(5.)).child(button)),
+                    );
+                // One number and one unit, on one line.
+                let unit = form
+                    .wait_display_units
+                    .as_ref()
+                    .filter(|_| lists)
+                    .and_then(|visit| visit.unit_list(self, form, row, locale, theme, cx));
                 line = match self.path_browse_button(form, i, theme, cx) {
                     Some(browse) => line
                         .child(
@@ -10395,11 +10413,22 @@ impl Studio {
                         )
                         .children(form.path_browse.note(i, theme))
                         .children(self.csv_check_preview(form, i, theme, cx)),
-                    None => line.child(editor),
+                    None => match unit {
+                        Some(unit) => line.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .gap_2()
+                                .child(editor.flex_1().min_w_0())
+                                .child(unit),
+                        ),
+                        None => line.child(editor),
+                    },
                 };
                 if let Some(units) = form
                     .wait_display_units
                     .as_ref()
+                    .filter(|_| !lists)
                     .and_then(|visit| visit.render(self, row, locale, theme, cx))
                 {
                     line = line.child(units);
@@ -10414,8 +10443,8 @@ impl Studio {
                 && let Some(pin) = DraftPin::current(self)
             {
                 let title = locale.label(Msg::Source(
-                    "View Record declaration",
-                    "Xem khai báo Record",
+                    "Show what the record holds",
+                    "Xem bản ghi gồm những gì",
                 ));
                 let click = focus.clone();
                 let keyboard = focus.clone();
@@ -10794,7 +10823,7 @@ impl Studio {
                     );
                     panel = panel.child(
                         field_anatomy::row()
-                            .child(div().child(label(option, locale)))
+                            .child(div().child(form_label(entry, option, locale)))
                             .child(field_anatomy::held(value, None, theme)),
                     );
                 }
@@ -10838,7 +10867,7 @@ impl Studio {
                     locale,
                 )
             });
-            let name = label(field, locale);
+            let name = form_label(entry, field, locale);
             let accessible = binding_choice_label(name, &value, relationship.as_deref());
             let literal_csv_path = saved_csv_read_path_field(entry, field)
                 && matches!(bindings.inputs.get(field.key), Some(Input::FilePath(_)));

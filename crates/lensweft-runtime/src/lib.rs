@@ -616,6 +616,15 @@ impl ReadRequest<'_> {
 
 type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
 
+fn checksum(bytes: &[u8], check: &Check<'_>) -> Result<String, ReadError> {
+    let mut hash = Sha256::new();
+    for chunk in bytes.chunks(CHUNK) {
+        check()?;
+        hash.update(chunk);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn checked_workflow(
     wire: &[u8],
     revision_hash: [u8; 32],
@@ -684,14 +693,7 @@ pub fn execute_text(
         slot,
         FieldType::Text,
         |operation, bytes, check| match operation {
-            Operation::Checksum => {
-                let mut hash = Sha256::new();
-                for chunk in bytes.chunks(CHUNK) {
-                    check()?;
-                    hash.update(chunk);
-                }
-                Ok(format!("{:x}", hash.finalize()))
-            }
+            Operation::Checksum => checksum(bytes, check),
             Operation::ReadText => std::str::from_utf8(bytes)
                 .map(str::to_owned)
                 .map_err(|_| ReadError::InvalidUtf8),

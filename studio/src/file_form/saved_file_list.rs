@@ -142,7 +142,7 @@ impl Studio {
                 ))
                 .child(Self::property_value(
                     &binding_choice_label(
-                        label(folder, self.locale),
+                        form_label(entry, folder, self.locale),
                         self.locale.label(folder_mode),
                         None,
                     ),
@@ -158,7 +158,7 @@ impl Studio {
                 ))
                 .child(Self::property_value(
                     &binding_choice_label(
-                        label(pattern, self.locale),
+                        form_label(entry, pattern, self.locale),
                         self.locale.label(pattern_mode),
                         None,
                     ),
@@ -174,7 +174,7 @@ impl Studio {
                 ))
                 .child(Self::property_value(
                     &binding_choice_label(
-                        label(files, self.locale),
+                        form_label(entry, files, self.locale),
                         &variable_label(result, &names),
                         binding_relationship(result, files, self.locale),
                     ),

@@ -2,12 +2,12 @@
 use super::*;
 
 const SOURCE_INVALID: Msg = Msg::Source(
-    "Enter a nonblank FilePath of at most 1024 UTF-8 bytes.",
-    "Nhập FilePath không để trống và dài tối đa 1024 byte UTF-8.",
+    "Enter a file path. A very long one does not work.",
+    "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
 );
 const NAME_INVALID: Msg = Msg::Source(
-    "Enter a nonblank file name of at most 255 UTF-8 bytes, without path separators or control characters.",
-    "Nhập tên tệp không để trống, tối đa 255 byte UTF-8, không có dấu phân cách đường dẫn hay ký tự điều khiển.",
+    "Enter only the file name, without folders. A very long name does not work.",
+    "Chỉ nhập tên tệp, không kèm thư mục. Tên quá dài sẽ không dùng được.",
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]

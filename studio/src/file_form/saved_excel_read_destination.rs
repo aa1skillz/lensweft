@@ -170,10 +170,7 @@ impl SavedInput {
         Some(
             if field.required && matches!(value, Some(Input::Text(text)) if text.trim().is_empty())
             {
-                Msg::Source(
-                    "Enter a nonblank worksheet name.",
-                    "Nhập tên trang tính không để trống.",
-                )
+                Msg::Source("Enter the name of a worksheet.", "Nhập tên trang tính.")
             } else {
                 Msg::BindingUnavailable
             },
