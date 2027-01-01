@@ -73,10 +73,8 @@ pub enum Template<'a> {
     Reference(&'a Id),
 }
 
-/// Admitted shape of text.format@1. The only Record source is its existing
-/// declared Workflow Input. The host must separately prove a genuine typed
-/// Record for that exact ID and must never admit other Record routes by this
-/// adapter's existence.
+/// Admitted shape of text.format@1. The owning coordinator proves that the
+/// Record exists at this step and carries genuine typed values.
 pub struct FormatTextV1<'a> {
     template: Template<'a>,
     record: &'a Id,
@@ -85,6 +83,22 @@ pub struct FormatTextV1<'a> {
 
 impl<'a> FormatTextV1<'a> {
     pub fn admit(
+        action: &'a Action,
+        variables: &HashMap<&Id, &'a Variable>,
+    ) -> Result<Self, Error> {
+        let format = Self::admit_run(action, variables)?;
+        if variables
+            .get(format.record_input())
+            .is_some_and(|source| source.scope == Scope::Input)
+        {
+            Ok(format)
+        } else {
+            Err(Error::InvalidBinding)
+        }
+    }
+
+    /// The planner independently proves earlier production or a subflow input.
+    pub(crate) fn admit_run(
         action: &'a Action,
         variables: &HashMap<&Id, &'a Variable>,
     ) -> Result<Self, Error> {
@@ -143,7 +157,7 @@ impl<'a> FormatTextV1<'a> {
             return Err(Error::InvalidBinding);
         };
         let source = get(record)?;
-        if source.scope != Scope::Input || source.ty != Scalar::Record {
+        if source.ty != Scalar::Record {
             return Err(Error::InvalidBinding);
         }
         let destination = bindings.outputs.get("text").ok_or(Error::InvalidBinding)?;

@@ -7,7 +7,13 @@ use lensweft_editor::{
     Action, Bindings, Date, EditorSession, Id, Input, Node, Scalar, Scope, Variable,
     WorkflowDocument,
 };
-use lensweft_runtime::runtime_v1::{is_supported, needs_host, run, Request, Terminal, Value};
+use lensweft_runtime::{
+    runtime_v1::{
+        is_supported, needs_host, run_with, Access, FileClaim, FileHost, FileInfo, FileRead, Host,
+        ReadCheck, Request, RunKey, Terminal, Value,
+    },
+    ReadError,
+};
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
@@ -47,7 +53,7 @@ fn text(s: &str) -> Input {
     Input::Text(s.into())
 }
 
-/// Split supplies `parts`, the step under test writes `label`, Trim reads it.
+/// Supply the structured sources, let the step write `label`, then Trim reads it.
 fn chain(action: &str, version: u32) -> (Vec<Node>, Vec<Variable>) {
     let Kind::Action(descriptor) = &resolve(action, Some(version)).unwrap().kind else {
         panic!("{action}: not an action")
@@ -74,6 +80,7 @@ fn chain(action: &str, version: u32) -> (Vec<Node>, Vec<Variable>) {
                 }
                 (FieldType::Text, Choices::Known(choices)) => text(choices[0]),
                 (FieldType::Text, _) if *name == "text" => text("abcdef"),
+                (FieldType::Text, _) if *name == "template" => text("{name}"),
                 (FieldType::Text | FieldType::Any, _) => text("a"),
                 (FieldType::Integer, _) => Input::Integer(1),
                 (FieldType::List, _) => Input::Variable(id("parts")),
@@ -87,14 +94,23 @@ fn chain(action: &str, version: u32) -> (Vec<Node>, Vec<Variable>) {
             inputs.push((*name, input));
         }
     }
-    let body = vec![
-        step(
-            "split",
-            "text.split",
+    let mut body = vec![step(
+        "split",
+        "text.split",
+        1,
+        vec![("text", text("a,b")), ("delimiter", text(","))],
+        ("parts", "parts"),
+    )];
+    if (action, version) == ("text.format", 1) {
+        body.push(step(
+            "info",
+            "file.info",
             1,
-            vec![("text", text("a,b")), ("delimiter", text(","))],
-            ("parts", "parts"),
-        ),
+            vec![("path", Input::FilePath("example.txt".into()))],
+            ("info", "record"),
+        ));
+    }
+    body.extend([
         step("make", action, version, inputs, (output.unwrap(), "label")),
         step(
             "read",
@@ -103,14 +119,37 @@ fn chain(action: &str, version: u32) -> (Vec<Node>, Vec<Variable>) {
             vec![("text", Input::Variable(id("label")))],
             ("text", "out"),
         ),
-    ];
+    ]);
     let variables = vec![
-        var("record", Scalar::Record, Scope::Input),
+        var("record", Scalar::Record, Scope::Local),
         var("parts", Scalar::List, Scope::Local),
         var("label", Scalar::Text, Scope::Local),
         var("out", Scalar::Text, Scope::Output),
     ];
     (body, variables)
+}
+
+/// An in-memory File Info fixture lets the pure Format profile use an actual
+/// run-local Record in the same catalog sweep as the other Text producers.
+struct Facts;
+
+impl FileHost for Facts {
+    fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+        claim.access == Access::Facts && claim.path == Some("example.txt")
+    }
+
+    fn content(&self, _: FileRead<'_>, _: usize, _: &ReadCheck<'_>) -> Result<Vec<u8>, ReadError> {
+        panic!("the fixture grants only metadata")
+    }
+
+    fn info(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<FileInfo, ReadError> {
+        check()?;
+        Ok(FileInfo {
+            path: read.path.into(),
+            size: 4,
+            modified: std::time::UNIX_EPOCH,
+        })
+    }
 }
 
 fn makes_text(id: &str, version: u32) -> bool {
@@ -147,16 +186,23 @@ fn text_from_every_supported_step_feeds_a_later_text_step() {
             let wire = WorkflowDraft::new("Flow", EditorSession::new(doc))
                 .to_bytes()
                 .unwrap();
-            let report = run(Request {
-                workflow: &wire,
-                workflow_id: &id("flow"),
-                revision: 1,
-                revision_hash: Sha256::digest(&wire).into(),
-                generation: 1,
-                inputs: &HashMap::new(),
-                control: &StopSignal::default().control(),
-                deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
-            });
+            let report = run_with(
+                Request {
+                    workflow: &wire,
+                    workflow_id: &id("flow"),
+                    revision: 1,
+                    revision_hash: Sha256::digest(&wire).into(),
+                    generation: 1,
+                    inputs: &HashMap::new(),
+                    control: &StopSignal::default().control(),
+                    deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+                },
+                Host {
+                    files: &Facts,
+                    ..Host::default()
+                },
+                &|_| {},
+            );
             assert_eq!(report.terminal, Terminal::Succeeded, "{label}");
             let [(_, Value::Text(out))] = report.outputs.as_slice() else {
                 panic!("{label}: one Text output")
@@ -170,6 +216,7 @@ fn text_from_every_supported_step_feeds_a_later_text_step() {
         "date.format@1",
         "list.get@1",
         "text.case@1",
+        "text.format@1",
         "text.format@2",
         "text.join@1",
         "text.pad@1",
@@ -186,9 +233,9 @@ fn text_from_every_supported_step_feeds_a_later_text_step() {
 }
 
 #[test]
-fn text_from_a_pure_step_the_run_cannot_perform_is_not_a_source() {
-    let (body, variables) = chain("text.format", 1);
-    assert!(!is_supported("text.format", 1));
+fn text_from_an_unsupported_clipboard_read_is_not_a_source() {
+    let (body, variables) = chain("clipboard.read", 1);
+    assert!(!is_supported("clipboard.read", 1));
     assert!(
         WorkflowDocument::with_variables(id("flow"), 1, body.clone(), variables.clone()).is_err()
     );
