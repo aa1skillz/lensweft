@@ -25,6 +25,8 @@ use windows_sys::Win32::{
 #[cfg(test)]
 mod audit;
 mod profile;
+#[cfg(test)]
+mod startup_tests;
 mod trust;
 pub mod watchdog;
 use watchdog::{phase, Phase};
@@ -168,8 +170,9 @@ fn launch(
     profile: &Path,
     headless: bool,
     origin: &Origin,
-    cancelled: &AtomicBool,
+    startup: &Startup,
 ) -> Result<(File, File, u32)> {
+    let cancelled = &startup.stop.cancelled;
     phase(Phase::Trust);
     let (_pins, major) = trust::pin(&vendor, exe)?;
     trust::no_override(&vendor)?;
@@ -254,10 +257,27 @@ fn launch(
         ))?;
         GetProcessId(process.as_raw_handle())
     };
+    #[cfg(test)]
+    let began = Instant::now();
+    await_history(&process, startup, || {
+        #[cfg(test)]
+        if began.elapsed() < startup.history_delay {
+            return false;
+        }
+        pid != 0 && trust::owns_history(profile, pid, created)
+    })?;
+    Ok((reader, writer, major))
+}
+
+fn await_history(
+    _process: &OwnedHandle,
+    startup: &Startup,
+    mut probe: impl FnMut() -> bool,
+) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(10);
-    while !cancelled.load(Ordering::Acquire) && Instant::now() < end {
-        if pid != 0 && trust::owns_history(profile, pid, created) {
-            return Ok((reader, writer, major));
+    while !startup.stop.cancelled.load(Ordering::Acquire) && Instant::now() < end {
+        if probe() {
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -348,14 +368,22 @@ impl Stop {
 pub fn start(vendor: Vendor, headless: bool, origin: &Origin) -> Result<(Stop, File, File)> {
     let origin = origin.clone();
     let exe = vendor.installed().ok_or(Error::Launch)?;
-    supervise(Duration::from_secs(25), move |job, path, cancelled| {
-        launch(job, vendor, &exe, &path, headless, &origin, &cancelled)
+    supervise(START_LIMIT, move |job, path, startup| {
+        launch(job, vendor, &exe, &path, headless, &origin, &startup)
     })
+}
+
+const START_LIMIT: Duration = Duration::from_secs(25);
+
+struct Startup {
+    stop: Stop,
+    #[cfg(test)]
+    history_delay: Duration,
 }
 
 fn supervise(
     timeout: Duration,
-    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Arc<AtomicBool>) -> Result<(File, File, u32)>
+    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Startup) -> Result<(File, File, u32)>
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
@@ -389,10 +417,14 @@ fn supervise(
         major: 0,
     };
     let child_job = Arc::downgrade(&job);
-    let flag = cancelled.clone();
+    let startup = Startup {
+        stop: stop.clone(),
+        #[cfg(test)]
+        history_delay: Duration::ZERO,
+    };
     let data = dir.path().join("data");
     thread::spawn(move || {
-        let _ = tx.send(launcher(child_job, data, flag));
+        let _ = tx.send(launcher(child_job, data, startup));
     });
     // Neither CreateProcessW nor a blocked pipe can hold this supervisor.
     thread::spawn(move || {
