@@ -63,6 +63,7 @@ pub struct Arrow<'a> {
     pub arm: Option<usize>,
 }
 
+#[derive(Clone)]
 pub struct Item<'a> {
     pub origin: Coordinate,
     pub size: Coordinate,
@@ -71,6 +72,7 @@ pub struct Item<'a> {
     pub kind: Kind<'a>,
 }
 
+#[derive(Clone)]
 pub enum Kind<'a> {
     Start,
     End,

@@ -1132,7 +1132,12 @@ impl Studio {
                             Some((corners, ink.into()))
                         })
                         .collect();
-                    Self::flowchart_paths(segments, arrows)
+                    Self::flowchart_paths(
+                        segments,
+                        arrows,
+                        #[cfg(test)]
+                        0,
+                    )
                 }),
             )
             .into_any_element();

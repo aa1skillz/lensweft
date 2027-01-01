@@ -501,7 +501,7 @@ impl Draft {
         }
     }
 
-    fn anchor_title(&self, node: &Node) -> AnchorTitle {
+    pub(crate) fn anchor_title(&self, node: &Node) -> AnchorTitle {
         let called = self.called(node).map(|subflow| subflow.name.as_str());
         match self.workflow.node_label(node.id()).or(called) {
             Some(title) => AnchorTitle::Authored(title.to_owned()),

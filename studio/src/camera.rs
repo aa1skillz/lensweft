@@ -118,6 +118,11 @@ impl Shell {
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub(super) layout: RefCell<Option<Rc<sideways::Layout>>>,
+    #[cfg(test)]
+    pub(super) layouts: Cell<usize>,
+    #[cfg(test)]
+    pub(super) cards: Cell<usize>,
     /// Fit has a button of its own. The zoom menu leaves it out then.
     pub(super) fit_button: Cell<bool>,
     pub(super) extent: Cell<(f32, f32)>,

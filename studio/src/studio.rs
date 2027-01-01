@@ -1776,6 +1776,7 @@ impl Studio {
             draft.canvas_direction = self.choices.direction(draft.document().id().as_str());
         }
         self.document_session = Rc::new(());
+        self.navigation.layout.get_mut().take();
         self.web_catalog = Default::default();
         self.refresh_document_connections(cx);
         self.copied_steps = None;
@@ -4765,7 +4766,7 @@ impl Studio {
     fn flowchart(
         &self,
         draft: &Draft,
-        graph: Graph,
+        graph: &Graph,
         // The zoom, the window's reach and where it looks.
         (z, reach, offset): (f32, (f32, f32), Point<Pixels>),
         theme: Theme,
@@ -4773,6 +4774,14 @@ impl Studio {
     ) -> Div {
         let orientation = draft.direction();
 
+        // Keep a margin around the window for the next frame.
+        let far = |at: (f32, f32), size: (f32, f32)| {
+            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
+                let at = at * z + f32::from(offset);
+                at + size * z < -AWAY || at > reach + AWAY
+            };
+            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
+        };
         let passed = self.passed_arms(&graph.arms);
         let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
         // The other arm was passed by, so the run went along this one.
@@ -4829,18 +4838,22 @@ impl Studio {
                 between_rows: false,
             }
         };
-        let connectors = Self::graph_paths(&graph, orientation, z, ink);
+        let connectors = Self::graph_paths(graph, orientation, z, ink, &far);
         let folds = graph.folds.clone();
-        let frames = graph.frames.iter().map(|frame| {
-            let passed = is_passed(frame.arm);
-            self.frame_under(draft, frame, &folds, (z, passed), theme)
-        });
+        let frames = graph
+            .frames
+            .iter()
+            .filter(|f| !far(f.origin, f.size))
+            .map(|frame| {
+                let passed = is_passed(frame.arm);
+                self.frame_under(draft, frame, &folds, (z, passed), theme)
+            });
         let frames: Vec<_> = frames.collect();
         // The fold buttons stand over the cards, on the edge where the line leaves.
         let tags: Vec<_> = graph
             .items
             .iter()
-            .filter(|_| flowchart_paint::show_detail(z))
+            .filter(|item| flowchart_paint::show_detail(z) && !far(item.origin, item.size))
             .filter_map(|item| {
                 use step_blocks::Fold;
                 let (what, count) = match item.kind {
@@ -4890,14 +4903,6 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
-        // Keep a margin around the window for the next frame.
-        let far = |at: (f32, f32), size: (f32, f32)| {
-            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
-                let at = at * z + f32::from(offset);
-                at + size * z < -AWAY || at > reach + AWAY
-            };
-            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
-        };
         let dots = dots(&far);
         let incoming = self
             .run_goes_on()
@@ -4912,7 +4917,7 @@ impl Studio {
                         return None;
                     }
                     flowchart_run::incoming(
-                        &graph,
+                        graph,
                         orientation,
                         node.id(),
                         z,
@@ -4972,8 +4977,10 @@ impl Studio {
             .collect();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
+        #[cfg(test)]
+        self.navigation.cards.set(0);
         let mut distant = Vec::new();
-        let items = graph.items.into_iter().map(|item| {
+        let items = graph.items.iter().cloned().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
@@ -5028,6 +5035,10 @@ impl Studio {
                     }
                 }
                 return place;
+            }
+            #[cfg(test)]
+            if matches!(item.kind, Kind::Node(..)) {
+                self.navigation.cards.update(|n| n + 1);
             }
             let is_end = matches!(item.kind, Kind::End);
             let ahead = match item.kind {
@@ -5306,6 +5317,7 @@ impl Studio {
         orientation: Orientation,
         z: f32,
         ink: impl Fn(crate::graph::Source<'_>, Option<usize>) -> flowchart_paint::Ink,
+        far: impl Fn((f32, f32), (f32, f32)) -> bool,
     ) -> AnyElement {
         let (bx, by, dx, dy) = match orientation {
             Orientation::Vertical => (0., -7., 4., 0.),
@@ -5320,7 +5332,7 @@ impl Studio {
             .map(|arrow| (arrow, (bx, by, dx, dy)))
             .chain(graph.returns.iter().map(|arrow| (arrow, side)))
             .chain(graph.rises.iter().map(|arrow| (arrow, rise)))
-            .filter(|_| flowchart_paint::show_arrowheads(z))
+            .filter(|(arrow, _)| flowchart_paint::show_arrowheads(z) && !far(arrow.tip, (8., 8.)))
             .map(|(arrow, (bx, by, dx, dy))| {
                 let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
                 let corners = [
@@ -5335,6 +5347,10 @@ impl Studio {
             graph
                 .segments
                 .iter()
+                .filter(|line| {
+                    let ((x, y), (u, v)) = (line.from, line.to);
+                    !far((x.min(u), y.min(v)), ((x - u).abs(), (y - v).abs()))
+                })
                 .map(|line| {
                     let ((x1, y1), (x2, y2)) = (line.from, line.to);
                     let mut ink = ink(line.source, line.arm);
@@ -5344,12 +5360,18 @@ impl Studio {
                 })
                 .collect(),
             arrows,
+            #[cfg(test)]
+            graph.segments.len()
+                + graph.arrows.len()
+                + graph.returns.len()
+                + graph.rises.len(),
         )
     }
 
     fn flowchart_paths(
         segments: Vec<(flowchart_paint::Line, flowchart_paint::Ink)>,
         arrows: Vec<(flowchart_paint::ArrowHead, flowchart_paint::Ink)>,
+        #[cfg(test)] route_count: usize,
     ) -> AnyElement {
         canvas(
             |_, _, _| {},
@@ -5359,11 +5381,14 @@ impl Studio {
                 // stable focus/hit geometry even when their routes are offscreen.
                 let mask = window.content_mask().bounds;
                 #[cfg(test)]
-                let mut counts = flowchart_paint::PaintCounts::default();
+                let mut counts = flowchart_paint::PaintCounts {
+                    total: route_count.max(segments.len() + arrows.len()),
+                    ..Default::default()
+                };
                 for ((from, to), ink) in segments {
                     #[cfg(test)]
                     {
-                        counts.total += 1;
+                        counts.built += 1;
                     }
                     let mut quad = flowchart_paint::connector_quad(from, to);
                     if ink.between_rows {
@@ -5396,7 +5421,7 @@ impl Studio {
                 for ([(x, y), (lx, ly), (rx, ry)], ink) in arrows {
                     #[cfg(test)]
                     {
-                        counts.total += 1;
+                        counts.built += 1;
                     }
                     // A conservative 1 DIP guard includes antialiased triangle edges.
                     let left = x.min(lx).min(rx) - 1.;
@@ -5735,7 +5760,8 @@ impl Studio {
                 );
                 let canvas = shell.layout.canvas;
                 let held = self.held_ground((canvas.w as f32 + right, canvas.h as f32 + under));
-                let graph = self.flow_graph(draft);
+                let layout = self.canvas_layout_graph(draft);
+                let graph = layout.borrow_dependent();
                 let viewport = self.graph_viewport_with_overview(shell);
                 let z = held.map_or_else(
                     || self.camera.scale(graph.size, viewport),

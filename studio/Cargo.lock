@@ -3527,6 +3527,7 @@ dependencies = [
  "lensweft-wait",
  "lensweft-web",
  "rustix",
+ "self_cell",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

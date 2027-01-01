@@ -494,13 +494,14 @@ pub(super) fn intersects_clip(
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PaintCounts {
+    pub(super) built: usize,
     pub(super) total: usize,
     pub(super) submitted: usize,
 }
 
 #[cfg(test)]
 thread_local! {
-    static LAST_PAINT: std::cell::Cell<PaintCounts> = const { std::cell::Cell::new(PaintCounts { total: 0, submitted: 0 }) };
+    static LAST_PAINT: std::cell::Cell<PaintCounts> = const { std::cell::Cell::new(PaintCounts { total: 0, submitted: 0, built:0 }) };
 }
 
 #[cfg(test)]

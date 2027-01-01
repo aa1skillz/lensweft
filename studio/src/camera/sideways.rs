@@ -34,7 +34,90 @@ fn fit_docked_lane(graph: &mut Graph<'_>, width: f32) {
     }
 }
 
+// A graph borrows the nodes in its source. Keep one immutable document for
+// its lifetime. Event handlers still validate against the live draft and visit.
+self_cell::self_cell!(
+    pub(in crate::studio) struct Layout {
+        owner: Source,
+        #[covariant]
+        dependent: Graph,
+    }
+);
+
+pub(in crate::studio) struct Source {
+    snapshot: Draft,
+    pin: DraftPin,
+    locale: Locale,
+    rows: Option<f32>,
+    lane: Option<f32>,
+    margin: [f32; 4],
+}
+
 impl Studio {
+    pub(in crate::studio) fn canvas_layout_graph(&self, draft: &Draft) -> Rc<Layout> {
+        use crate::model::GapLabel;
+        use lensweft_editor::{EditorSession, workflow::WorkflowDraft};
+        let nav = &self.navigation;
+        let mut saved = nav.layout.borrow_mut();
+        let rows = nav.rows.get();
+        let lane = nav
+            .dock_lane
+            .get()
+            .filter(|_| draft.direction() == Orientation::Vertical);
+        if let Some(layout) = saved.as_ref() {
+            let source = layout.borrow_owner();
+            let folds = &layout.borrow_dependent().folds;
+            if source.pin.matches_draft(&self.document_session, draft)
+                && source.locale == self.locale
+                && source.rows == rows
+                && source.lane == lane
+                && source.margin == nav.direction_margin
+                && folds.holders == draft.folded
+                && source.snapshot.folded_blocks == draft.folded_blocks
+                && folds.rooms == *nav.rooms.borrow()
+                && folds.ghost.as_ref() == self.ghost_place()
+                && folds.blocks == draft.folds().blocks
+            {
+                return layout.clone();
+            }
+        }
+        #[cfg(test)]
+        nav.layouts.update(|n| n + 1);
+        let mut snapshot = Draft::new(WorkflowDraft::new(
+            "",
+            EditorSession::new(draft.document().clone()),
+        ));
+        snapshot.folded_blocks.clone_from(&draft.folded_blocks);
+        let source = Source {
+            snapshot,
+            pin: DraftPin::for_draft(&self.document_session, draft),
+            locale: self.locale,
+            rows,
+            lane,
+            margin: nav.direction_margin,
+        };
+        let layout = Rc::new(Layout::new(source, |source| {
+            let mut graph = self.layout_from(draft, &source.snapshot);
+            // Labels live in workflow metadata, outside WorkflowDocument.
+            for item in &mut graph.items {
+                if let Kind::Slot(target) = &mut item.kind {
+                    let slot = &target.slot;
+                    target.label =
+                        if let Some(n) = slot.right.as_ref().and_then(|id| draft.node(id)) {
+                            GapLabel::Before(draft.anchor_title(n))
+                        } else if let Some(n) = slot.left.as_ref().and_then(|id| draft.node(id)) {
+                            GapLabel::After(draft.anchor_title(n))
+                        } else {
+                            GapLabel::First
+                        };
+                }
+            }
+            graph
+        }));
+        *saved = Some(layout.clone());
+        layout
+    }
+
     pub(super) fn direction_buttons(
         &self,
         height: Pixels,
@@ -178,6 +261,10 @@ impl Studio {
 
     /// The flowchart as it is painted.
     pub(in super::super) fn flow_graph<'a>(&self, draft: &'a Draft) -> Graph<'a> {
+        self.layout_from(draft, draft)
+    }
+
+    fn layout_from<'a>(&self, draft: &Draft, source: &'a Draft) -> Graph<'a> {
         let mut folds = draft.folds();
         // Do not count an entire long flow on every pan.
         let nodes = draft.root().nodes;
@@ -189,10 +276,10 @@ impl Studio {
         folds.ghost = self.ghost_place().cloned();
         let folds = Rc::new(folds);
         let mut graph = match self.navigation.rows.get() {
-            Some(width) => Graph::rows(draft.root(), width, folds),
+            Some(width) => Graph::rows(source.root(), width, folds),
             None => {
                 let orientation = draft.direction();
-                let mut graph = Graph::folded(draft.root(), orientation, folds);
+                let mut graph = Graph::folded(source.root(), orientation, folds);
                 if orientation == Orientation::Vertical
                     && let Some(width) = self.navigation.dock_lane.get()
                 {
