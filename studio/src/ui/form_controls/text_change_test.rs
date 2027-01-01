@@ -341,7 +341,27 @@ fn mounted_wave(app: &mut TestAppContext) {
             _ => "scalar-stage",
         };
         assert!(cx.debug_bounds(selector).is_some(), "{id}");
+        if name == "both" {
+            for (body, data) in [
+                ("segments-body-0", "logic-data-0"),
+                ("segments-body-1", "logic-data-1"),
+            ] {
+                let group = cx.debug_bounds(body).unwrap();
+                if let Some(button) = cx.debug_bounds(data) {
+                    assert!(
+                        group.right() <= button.left() && group.size.width > px(75.),
+                        "segments {group:?}, data {button:?}"
+                    );
+                }
+            }
+        }
         if let Some(dir) = &out {
+            // Leave numeric editors to exercise the grouped display. The
+            // focused editor intentionally shows its exact editable digits.
+            if id.starts_with("number.") || matches!(name, "if" | "compose") {
+                studio.update_in(cx, |s, w, c| w.focus(&s.picker.as_ref().unwrap().cancel, c));
+                settle(cx);
+            }
             for saved in [false, true] {
                 if saved {
                     if !matches!(name, "trim" | "add" | "replace") {

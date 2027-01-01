@@ -466,7 +466,17 @@ impl Visit {
                         )
                 },
                 |el| {
-                    el.child(div().flex_1().child(active.description(locale)))
+                    let one = row
+                        .literal()
+                        .is_some_and(|input| input.read(cx).value() == "1");
+                    let label = match (locale, one, active) {
+                        (Locale::En, true, Unit::Hours) => "hour",
+                        (Locale::En, true, Unit::Minutes) => "minute",
+                        (Locale::En, true, Unit::Seconds) => "second",
+                        (Locale::En, true, Unit::Milliseconds) => "millisecond",
+                        _ => active.description(locale),
+                    };
+                    el.child(div().flex_1().child(label))
                         .child(field_anatomy::value_mark(true, theme))
                 },
             )

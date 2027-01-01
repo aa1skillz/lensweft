@@ -98,9 +98,13 @@ impl Instrument<'_, '_> {
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
         if let Some(view) = segments(form, i, locale, t, cx) {
-            let mut controls = line()
-                .gap(px(3.))
-                .child(div().flex_1().min_w_0().child(view));
+            let mut controls = line().w_full().gap(px(3.)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(move || format!("segments-body-{i}"))
+                    .child(view),
+            );
             if !row.choices.is_empty() {
                 let offered = self
                     .studio
@@ -108,13 +112,17 @@ impl Instrument<'_, '_> {
                     .into_iter()
                     .filter(|(p, _)| matches!(p, one_field::Picked::Data(_)))
                     .collect();
-                controls = controls.child(self.studio.field_list(
+                // A list normally fills a choice row. Beside the segments it
+                // owns only the width of the data button.
+                let data = self.studio.field_list(
                     form,
                     i,
-                    Studio::data_button(button_base(t, ("boolean-data", i)), t, locale),
+                    Studio::data_button(button_base(t, ("boolean-data", i)), t, locale)
+                        .debug_selector(move || format!("logic-data-{i}")),
                     offered,
                     cx,
-                ));
+                );
+                controls = controls.child(data.flex_none().w(px(26.)));
             }
             return Some(
                 div()

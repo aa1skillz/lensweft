@@ -550,6 +550,26 @@ impl Studio {
         );
         let problem = form.problem.as_ref();
         let problem = problem.filter(|problem| problem.at == Spot::Result(at));
+        if matches!(form.kind, Kind::Compose(_)) && form.result[at].variable.is_none() {
+            return div()
+                .id(SharedString::from(format!("{id}-group")))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label)
+                        .child(field),
+                )
+                .children(problem.map(|problem| {
+                    problem_line("table-form-problem", problem.words, parts.theme)
+                }));
+        }
         parts
             .field_group(
                 SharedString::from(format!("{id}-group")),
@@ -606,6 +626,9 @@ impl Studio {
             )
             .when(matches!(form.kind, Kind::Script(_)), |side| {
                 side.gap_2().py_3()
+            })
+            .when(matches!(form.kind, Kind::Compose(_)), |side| {
+                side.gap(px(7.))
             })
             .children(blocks)
             .children(results)

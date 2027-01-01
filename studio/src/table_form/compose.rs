@@ -20,7 +20,7 @@ pub(super) const VERSION: u32 = lensweft_catalog::TEXT_FORMAT_PIECES_VERSION;
 pub(super) use crate::catalog::COMPOSE_NAME as NAME;
 pub(super) const GIVES: [Gives; 1] = [Gives {
     label: Msg::Source("Name for the text", "Tên của văn bản"),
-    name: Msg::Source("Text", "Văn bản"),
+    name: Msg::Source("text", "văn bản"),
 }];
 /// The letters that Properties shows of a long text.
 const SHOWN: usize = 400;
@@ -534,7 +534,7 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(more)
-                .children(preview)
+                .children(preview.map(|view| div().py(px(10.)).child(view)))
                 .into_any_element(),
         );
         blocks
