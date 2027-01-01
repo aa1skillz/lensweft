@@ -816,7 +816,7 @@ fn compare(
         || left.field.key != "left"
         || right.field.key != "right"
         || op.options != lensweft_catalog::NUMBER_COMPARE_OPERATORS
-        || (!logic && !op.choices.is_empty())
+        || !op.choices.is_empty()
     {
         return None;
     }

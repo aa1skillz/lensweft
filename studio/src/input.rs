@@ -63,10 +63,10 @@ pub(crate) enum StageInk {
     Trim,
     Pattern(gpui::WeakEntity<TextInput>),
     Filename,
-    Integer(crate::i18n::Locale),
+    Integer(crate::catalog::Locale),
 }
 
-pub(crate) fn grouped(n: i64, locale: crate::i18n::Locale) -> String {
+pub(crate) fn grouped(n: i64, locale: crate::catalog::Locale) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = if n < 0 {
         String::from("−")
@@ -76,8 +76,8 @@ pub(crate) fn grouped(n: i64, locale: crate::i18n::Locale) -> String {
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(match locale {
-                crate::i18n::Locale::En => ',',
-                crate::i18n::Locale::Vi => '.',
+                crate::catalog::Locale::En => ',',
+                crate::catalog::Locale::Vi => '.',
             });
         }
         out.push(c);
