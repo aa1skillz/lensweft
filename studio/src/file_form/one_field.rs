@@ -83,7 +83,7 @@ impl Row {
             .or_else(|| empty().map(LiteralEditor::entity))
     }
 
-    fn picked(&self) -> Picked {
+    pub(super) fn picked(&self) -> Picked {
         if let Some((id, _)) = self.selected() {
             let at = { self.choices.iter() }.position(|(known, _)| known == id);
             return at.map_or(Picked::Typed, Picked::Data);

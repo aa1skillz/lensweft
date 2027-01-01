@@ -882,7 +882,13 @@ fn compare(
         if !choices.is_empty() {
             let name = row
                 .selected()
-                .map(|(_, s)| s.split(" · ").next().unwrap_or(s).to_owned())
+                .map(|(_, s)| {
+                    field_anatomy::bare(s)
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(s)
+                        .to_owned()
+                })
                 .unwrap_or_else(|| {
                     locale
                         .label(Msg::Source("Earlier result", "Kết quả trước"))
@@ -1069,7 +1075,9 @@ fn mount(
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
     cx.simulate_input(first);
     if let Some(second) = second {
-        cx.simulate_keystrokes("tab");
+        // The date source chip is a separate stop before the offset.
+        cx.simulate_keystrokes(if stem == "date" { "tab tab" } else { "tab" });
+        draw(cx);
         cx.simulate_input(second);
     }
     let capture = |stem: &str, cx: &mut gpui::VisualTestContext| {
@@ -1090,9 +1098,23 @@ fn mount(
         }
     };
     if stem == "date" {
+        let check = |expected: &str, cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            studio.read_with(cx, |s, c| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                assert_eq!(
+                    form.date_stage.as_ref().unwrap().amount.read(c).value(),
+                    expected
+                );
+            });
+        };
+        check("-90", cx);
         capture("negative", cx);
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("300");
+        check("300", cx);
         capture("long", cx);
 
         draw(cx);
@@ -1124,5 +1146,72 @@ fn mount(
         let stage = form.date_stage.as_ref().unwrap();
         assert_eq!(stage.day.read(c).value(), "2027-01-15");
         assert_eq!(stage.amount.read(c).value(), "30");
+    });
+
+    // Reopen the serialized step, edit the mounted control and check the
+    // document transaction independently of the new-step transaction.
+    studio.update_in(cx, |s, w, c| s.submit(w, c));
+    draw(cx);
+    let (saved, selected) = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} add");
+        (draft.workflow_bytes(), draft.selected.clone())
+    });
+    let Ok(OpenedWorkflow::Editable(flow)) = decode(&saved) else {
+        panic!("reopen {id}")
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(flow);
+        draft.selected = selected.clone();
+        s.replace_document(Document::Editable(Box::new(draft)), "Saved", w, c);
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds(selector).is_some(), "saved {id}");
+    assert!(
+        cx.debug_bounds("properties-menu").is_some(),
+        "step menu for {id}"
+    );
+    capture(&format!("saved-{stem}"), cx);
+    studio.update_in(cx, |s, w, c| {
+        let picker = s.picker.as_ref().unwrap();
+        assert!(!picker.changed(c), "{id} clean");
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), saved);
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!()
+        };
+        w.focus(&form.first_focus(c), c);
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(match stem {
+        "date" => "2027-03-01",
+        "compact" => "Second invoice",
+        _ => "12",
+    });
+    draw(cx);
+    // The selected step applies on submission without an insertion footer.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.step_form_changed(c), "{id} draft");
+        s.submit(w, c);
+    });
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} Apply");
+        assert_eq!(draft.selected, selected);
+        assert_ne!(draft.workflow_bytes(), saved);
+    });
+    // Undo the workflow edit, outside the text editor's local history.
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0, "{id} Undo");
+        let mut expected: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+        expected["revision"] = actual["revision"].clone();
+        assert_eq!(actual, expected, "{id} restored");
     });
 }

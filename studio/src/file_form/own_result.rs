@@ -240,16 +240,10 @@ impl Studio {
         ui: (Theme, Locale),
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let own = form.rows.get(index)?.active_local()?;
-        let locale = ui.1;
-        let several = form.rows.iter().filter(|row| row.active_local().is_some());
-        let title = match several.count() {
-            1 => locale.label(TITLE).to_owned(),
-            _ => match locale {
-                Locale::En => format!("Save the {} as", name.to_lowercase()),
-                Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
-            },
-        };
+        let row = form.rows.get(index)?;
+        if row.field.role != FieldRole::Output {
+            return None;
+        }
         use crate::style::{Family, Icon};
         let (family, icon) = match form.rows[index].field.ty {
             FieldType::Boolean => (Family::Logic, Icon::Toggle),
@@ -260,6 +254,70 @@ impl Studio {
             _ => (Family::Text, Icon::FormatText),
         };
         let tone = ui.0.tone(family);
+        let Some(own) = row.active_local() else {
+            if !one_field::lists()
+                || !form.result_can_change(index)
+                || form
+                    .rows
+                    .iter()
+                    .filter(|r| r.field.role == FieldRole::Output)
+                    .count()
+                    != 1
+            {
+                return None;
+            }
+            let (theme, locale) = ui;
+            let offered = self.offered(form, index, locale);
+            let (_, value) = offered.iter().find(|(pick, _)| *pick == row.picked())?;
+            let title = locale.label(TITLE);
+            let trigger = button(theme, &row.focus)
+                .debug_selector(move || format!("r4-config-choice-{index}"))
+                .track_focus(&row.focus)
+                .aria_label(format!("{title} {value}"))
+                .h(px(28.))
+                .max_w(px(190.))
+                .px_2()
+                .gap_1()
+                .border_0()
+                .rounded_md()
+                .bg(rgb(tone.fill))
+                .text_color(rgb(tone.ink))
+                .child(icon.glyph(tone.ink))
+                .child(div().min_w_0().truncate().child(value.clone()))
+                .child(Icon::Down.glyph(tone.ink));
+            return Some(
+                field_anatomy::row()
+                    .debug_selector(move || format!("r4-config-field-row-{index}"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_color(rgb(theme.muted)).child(title))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .children(form.exact_control_reveal(&row.focus))
+                                    .child(self.field_list(form, index, trigger, offered, cx))
+                                    .children(self.result_switch(index, form, ui, cx)),
+                            ),
+                    ),
+            );
+        };
+        let locale = ui.1;
+        let several = form.rows.iter().filter(|row| row.active_local().is_some());
+        let title = match several.count() {
+            1 => locale.label(TITLE).to_owned(),
+            _ => match locale {
+                Locale::En => format!("Save the {} as", name.to_lowercase()),
+                Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
+            },
+        };
         let name = own.name.read(cx).value().to_owned();
         Some(
             field_anatomy::row()
@@ -392,7 +450,16 @@ impl Studio {
                     .border_color(gpui::transparent_black())
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.accent))
-                    .child(label)
+                    .when_else(
+                        one_field::lists() && want_new,
+                        |el| {
+                            el.w(px(24.))
+                                .border_0()
+                                .tooltip(super::super::commands::tip(theme, label))
+                                .child(Icon::Plus.glyph(theme.muted))
+                        },
+                        |el| el.child(label),
+                    )
                     .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                         stage(this, &key, w, c);
                     }))
