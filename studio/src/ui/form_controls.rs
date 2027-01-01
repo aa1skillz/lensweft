@@ -39,11 +39,13 @@ pub(crate) enum Stage {
     Date,
     Amount,
     Compare,
+    TextChange,
     Compact,
 }
 
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
+        ("text.trim" | "text.replace", 1) => Stage::TextChange,
         ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
         ("system.wait", 1 | 2) => Stage::Amount,
         ("number.compare" | "date.compare", 1) => Stage::Compare,

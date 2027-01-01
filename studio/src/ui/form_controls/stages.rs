@@ -1,15 +1,18 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "text_change.rs"]
+mod text_change;
 use crate::ui::form_controls::{Stage, stage_for};
 
 pub(super) fn render(
     form: &BindingForm,
-    _locale: Locale,
+    locale: Locale,
     theme: Theme,
     cx: &Context<Studio>,
 ) -> Option<AnyElement> {
     match stage_for(form.entry.id, form.entry.version) {
+        Stage::TextChange => text_change::render(form, locale, theme, cx),
         Stage::Date if form.entry.id == "date.add" => {
             let literal = |key: &str| {
                 form.rows
