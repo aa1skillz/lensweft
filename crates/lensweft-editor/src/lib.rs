@@ -589,6 +589,15 @@ pub enum Command {
         node_id: Id,
         name: String,
     },
+    /// Both at once, as one edit: what a saved loop goes through, and the name
+    /// of its item. If one of them cannot be, neither is changed.
+    ChangeForEach {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        items: Id,
+        name: String,
+    },
     /// Rename a declared variable. Its ID and everything bound to it stay.
     RenameVariable {
         workflow: Id,
@@ -748,6 +757,7 @@ impl Command {
             | Self::SetCall { revision, .. }
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
+            | Self::ChangeForEach { revision, .. }
             | Self::RenameVariable { revision, .. }
             | Self::SetSavedValue { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
@@ -1308,7 +1318,9 @@ impl EditorSession {
             command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
-            Command::SetBindingWithLocal { .. } | Command::ChangeAction { .. } => true,
+            Command::SetBindingWithLocal { .. }
+            | Command::ChangeAction { .. }
+            | Command::ChangeForEach { .. } => true,
             Command::InsertAction { action, .. } => {
                 typed_profile(action.id(), action.version())
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
@@ -1933,6 +1945,16 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.rename_for_each_item(&node_id, name)
+            }
+            Command::ChangeForEach {
+                workflow,
+                revision,
+                node_id,
+                items,
+                name,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.change_for_each(&node_id, items, name)
             }
             Command::RenameVariable {
                 workflow,

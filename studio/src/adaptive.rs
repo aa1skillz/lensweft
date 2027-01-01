@@ -79,7 +79,7 @@ impl Studio {
         self.blocked_beside_form(cx) || self.form_waits(cx) && !self.form_is_open()
     }
 
-    fn blocked_beside_form(&self, cx: &App) -> bool {
+    pub(super) fn blocked_beside_form(&self, cx: &App) -> bool {
         self.subflow_canvas.is_some()
             || self.in_memory.is_some()
             || self.property.is_some()

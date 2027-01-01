@@ -466,17 +466,17 @@ fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
         keys(cx, "ctrl-a");
         cx.simulate_input("Document");
         keys(cx, "enter");
-        // Each of the two is an edit of its own, as every plain field.
+        // Both go in together, so one undo takes both back.
         assert!(names(&studio, cx).contains(&"Document".to_owned()));
         assert_eq!(body(&studio, cx)[2]["items"], "lines");
-        assert_eq!(undo_depth(&studio, cx), 2);
+        assert_eq!(undo_depth(&studio, cx), 1);
         assert_eq!(
             body(&studio, cx)[2]["body"][0]["inputs"]["text"]["id"],
             "file"
         );
 
         studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
-        keys(cx, "ctrl-z ctrl-z");
+        keys(cx, "ctrl-z");
         assert!(names(&studio, cx).contains(&"File".to_owned()));
         let strip = |raw: &[u8]| {
             let mut value: Value = serde_json::from_slice(raw).unwrap();

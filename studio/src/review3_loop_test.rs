@@ -349,3 +349,134 @@ fn review3_cancelled_loop_edits_change_nothing_and_return_focus(app: &mut TestAp
         assert_eq!(undo_depth(&studio, cx), 0);
     }
 }
+
+/// The form that a chosen loop shows, with its list and its name together.
+fn loop_form_of(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Option<String>, String) {
+    studio.read_with(cx, |s, c| {
+        assert!(s.shows_step_form(), "the loop shows its form");
+        let Phase::Loop(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("the form of a loop")
+        };
+        let mut answers = form.answers(c);
+        let name = answers.pop().unwrap();
+        (answers.pop(), name)
+    })
+}
+
+/// Two lists, and a loop over the first one.
+fn two_lists(item: &str) -> Vec<u8> {
+    wire(
+        json!([
+            list("parts", "Parts"),
+            list("more", "More"),
+            text("part", item),
+            text("one", "One")
+        ]),
+        json!([
+            split("make", "parts", "a,b"),
+            split("make_more", "more", "c,d"),
+            each(
+                "loop",
+                "parts",
+                "part",
+                json!([trim("clean", "part", "one")])
+            )
+        ]),
+    )
+}
+
+/// Choose the other list and type another name, by key.
+fn change_both(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    draw(cx);
+    let list = cx.debug_bounds("loop-list-1").expect("the other list");
+    cx.simulate_click(list.center(), Default::default());
+    draw(cx);
+    tab_to(studio, cx, "the name", |s, c| {
+        let Phase::Loop(form) = &s.picker.as_ref()?.phase else {
+            return None;
+        };
+        form.controls(c).pop()
+    });
+    keys(cx, "ctrl-a");
+    cx.simulate_input(name);
+    draw(cx);
+    let typed = loop_form_of(studio, cx);
+    assert_eq!((typed.0.as_deref(), &*typed.1), (Some("more"), name));
+}
+
+#[gpui::test]
+fn review3_escape_on_the_form_of_a_loop_changes_nothing(app: &mut TestAppContext) {
+    for (locale, extent) in [(Locale::En, SIZES[0]), (Locale::Vi, SIZES[2])] {
+        let (studio, cx) = mount(app, &two_lists("Part"), locale, extent, View::Steps);
+        let before = bytes(&studio, cx);
+        tab_to_canvas(&studio, cx, "node-loop");
+        keys(cx, "enter");
+        if !studio.read_with(cx, |s, _| s.shows_step_form()) {
+            keys(cx, "ctrl-alt-b");
+        }
+        let opened = loop_form_of(&studio, cx);
+        assert_eq!(opened, (Some("parts".into()), "Part".into()));
+        change_both(&studio, cx, "Customer");
+        keys(cx, "escape");
+        assert_eq!(bytes(&studio, cx), before);
+        assert_eq!(undo_depth(&studio, cx), 0);
+        assert_eq!(selected(&studio, cx), "loop");
+        // The first Escape takes back what was typed and stays at the field.
+        // The next one goes back to the steps.
+        let inside = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+            studio.update_in(cx, |s, w, c| s.step_form_has_keys(w, c))
+        };
+        assert!(inside(&studio, cx));
+        assert_eq!(loop_form_of(&studio, cx), opened);
+        keys(cx, "escape");
+        assert!(!inside(&studio, cx), "the keyboard is with the steps again");
+        assert!(focus_is_painted(cx));
+        assert_eq!(bytes(&studio, cx), before);
+        if !studio.read_with(cx, |s, _| s.shows_step_form()) {
+            keys(cx, "ctrl-alt-b");
+        }
+        assert_eq!(loop_form_of(&studio, cx), opened);
+    }
+}
+
+#[gpui::test]
+fn review3_one_apply_on_a_loop_is_one_undo_or_no_change(app: &mut TestAppContext) {
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = mount(app, &two_lists("Part"), locale, SIZES[0], View::Steps);
+        let saved = (body(&studio, cx), names(&studio, cx));
+        select(&studio, cx, "loop");
+        // The name of a list that is there already cannot be.
+        change_both(&studio, cx, "More");
+        keys(cx, "enter");
+        assert_eq!(undo_depth(&studio, cx), 0, "neither of the two");
+        assert_eq!((body(&studio, cx), names(&studio, cx)), saved);
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.as_ref().unwrap().error.is_some(), "it says why");
+        });
+        // The form still fits the workflow, so a better name is enough.
+        keys(cx, "ctrl-a");
+        cx.simulate_input("Customer");
+        keys(cx, "enter");
+        assert_eq!(undo_depth(&studio, cx), 1, "one Apply");
+        assert_eq!(body(&studio, cx)[2]["items"], "more");
+        assert!(names(&studio, cx).contains(&"Customer".to_owned()));
+        keys(cx, "ctrl-z");
+        assert_eq!((body(&studio, cx), names(&studio, cx)), saved, "one Undo");
+    }
+}
+
+#[gpui::test]
+fn review3_another_list_leaves_an_imported_name_as_it_is(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, &two_lists("Part "), Locale::En, SIZES[0], View::Steps);
+    select(&studio, cx, "loop");
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    draw(cx);
+    let list = cx.debug_bounds("loop-list-1").expect("the other list");
+    cx.simulate_click(list.center(), Default::default());
+    draw(cx);
+    // It is kept when somebody goes on, as every plain form.
+    assert!(studio.update_in(cx, |s, w, c| s.leave_inline(w, c)));
+    assert_eq!(body(&studio, cx)[2]["items"], "more");
+    assert!(names(&studio, cx).contains(&"Part ".to_owned()));
+}

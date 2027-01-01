@@ -516,6 +516,13 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
             // There is nothing to apply before a column is chosen.
             assert!(cx.debug_bounds("table-form-apply").is_none());
             assert_eq!(bytes(&studio, cx), before);
+            // Something else in the form does not make up for it.
+            let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
+            presses::press(cx, "sort-0-down");
+            assert_eq!(presses::apply(&studio, cx), Some(choose), "Apply refuses it");
+            assert!(says(cx, choose), "and says what to do");
+            assert!(says(cx, &told), "{told} is still named");
+            assert_eq!(bytes(&studio, cx), before);
         }
 
         // The user renames the column that the step uses.
