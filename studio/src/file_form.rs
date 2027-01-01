@@ -82,6 +82,8 @@ mod saved_fields;
 mod saved_values;
 #[path = "file_form/shared_field_edit.rs"]
 mod shared_field_edit;
+#[path = "ui/form_controls/stages.rs"]
+mod stages;
 #[path = "file_form/step_form.rs"]
 mod step_form;
 #[path = "step_rows_view.rs"]
@@ -9226,6 +9228,9 @@ impl Studio {
             "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
+        if lists && !batch {
+            body = body.children(stages::render(form, locale, theme, cx));
+        }
         for (i, row) in form.rows.iter().enumerate() {
             let offered = match lists {
                 true => self.offered(form, i, locale),

@@ -456,7 +456,15 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
     keys(cx, "enter");
     cx.update(|_, cx| assert_eq!(switch.read(cx).draft(cx), Some(Draft::Switch(Some(false)))));
     cx.update(|window, cx| assert!(switch.read(cx).source.focus_handle(cx).is_focused(window)));
-    keys(cx, "tab space");
+    // Kit tabs into the selected segment. Home moves focus without selecting.
+    keys(cx, "tab home");
+    cx.update(|_, cx| {
+        assert_eq!(
+            cards[1][4].read(cx).draft(cx),
+            Some(Draft::Choice(Some("end_of_month".into())))
+        )
+    });
+    keys(cx, "space");
     cx.update(|_, cx| {
         assert_eq!(
             cards[1][4].read(cx).draft(cx),

@@ -33,6 +33,24 @@ pub(crate) enum Control {
     Text,
 }
 
+/// Layout choice only. A stage never grants authoring or execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Stage {
+    Date,
+    Amount,
+    Compare,
+    Compact,
+}
+
+pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
+    match (id, version) {
+        ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
+        ("system.wait", 1 | 2) => Stage::Amount,
+        ("number.compare" | "date.compare", 1) => Stage::Compare,
+        _ => Stage::Compact,
+    }
+}
+
 /// Resolve the canonical directed input before choosing a presentation.
 /// A missing descriptor or output must never become a literal editor.
 pub(crate) fn control_for(id: &str, version: u32, role: &Role, key: &str) -> Option<Control> {
@@ -131,6 +149,15 @@ mod tests {
     use lensweft_runtime::{
         csv::Delimiter, file_encoding::FileEncoding, portable_date::V1_DATE_PATTERNS,
     };
+
+    #[test]
+    fn stages_are_versioned() {
+        assert_eq!(stage_for("date.add", 1), Stage::Date);
+        assert_eq!(stage_for("date.add", 2), Stage::Compact);
+        assert_eq!(stage_for("system.wait", 2), Stage::Amount);
+        assert_eq!(stage_for("number.compare", 1), Stage::Compare);
+        assert_eq!(stage_for("unknown", 1), Stage::Compact);
+    }
 
     #[test]
     fn generated_choices_match_runtime_tokens() {
