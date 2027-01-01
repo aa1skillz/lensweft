@@ -277,15 +277,16 @@ fn arrows_walk_the_list_and_enter_takes_the_marked_action(app: &mut TestAppConte
             assert!(list.bottom() <= w.viewport_size().height);
         });
     }
-    // After the list comes what it leaves out, and the end is the end.
+    // Search recovery is only offered when there are no results.
     for _ in 0..2 {
         press(cx, &["down"]);
+        assert_eq!(focused(&studio, cx), order.last().copied());
         cx.update(|w, c| {
             let picker = studio.read(c).picker.as_ref().unwrap();
-            assert!(picker.show_every.is_focused(w));
+            assert!(!picker.show_every.is_rendered(w));
         });
     }
-    for _ in 0..=order.len() {
+    for _ in 0..order.len() {
         press(cx, &["up"]);
     }
     cx.update(|w, c| {
