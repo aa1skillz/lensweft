@@ -1741,18 +1741,36 @@ impl Studio {
                 };
                 let words = within.unwrap_or_else(|| words.to_owned());
                 let click = step.clone();
+                let offer = self.filter_repair(cx).map(|repair| {
+                    let label = match locale {
+                        Locale::En => format!("Use {} instead", repair.name),
+                        Locale::Vi => format!("Dùng {} thay thế", repair.name),
+                    };
+                    let button = Parts::new(theme, Density::Compact)
+                        .button("result-repair", Button::Secondary, label, None)
+                        .debug_selector(|| "result-repair".into());
+                    in_memory_run::pressed(button, cx, move |s, w, c| {
+                        s.accept_filter_repair(&repair, w, c)
+                    })
+                });
                 body.child(
-                    div().flex().child(
-                        Parts::new(theme, Density::Compact)
-                            .button("run-results-show-step", Button::Secondary, words, icon)
-                            .debug_selector(|| "run-results-show-step".into())
-                            .key_context("ActivateChoice")
-                            .track_focus(&results.focus.show)
-                            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                s.mend_run_step(&step, w, c)
-                            }))
-                            .on_click(cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c))),
-                    ),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Parts::new(theme, Density::Compact)
+                                .button("run-results-show-step", Button::Secondary, words, icon)
+                                .debug_selector(|| "run-results-show-step".into())
+                                .key_context("ActivateChoice")
+                                .track_focus(&results.focus.show)
+                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                    s.mend_run_step(&step, w, c)
+                                }))
+                                .on_click(
+                                    cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c)),
+                                ),
+                        )
+                        .children(offer),
                 )
             })
     }

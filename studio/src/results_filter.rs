@@ -189,3 +189,214 @@ impl Check {
         Some(Cells::Few { names, rows })
     }
 }
+
+/// An offer is about one failed run and one saved rule. The column reference
+/// itself must come from a fresh editor lease, never from the displayed text.
+#[derive(Clone, PartialEq)]
+pub(super) struct Repair {
+    identity: RunIdentity,
+    step: Id,
+    source: Id,
+    destination: Id,
+    pub name: String,
+}
+
+impl Studio {
+    pub(super) fn filter_repair(&self, cx: &App) -> Option<Repair> {
+        let results = self.current_results()?;
+        let report = &results.report;
+        if report.terminal != Terminal::Failed(lensweft_runtime::runtime_v1::Failure::MissingColumn)
+            || results.older
+            || results.stopped
+            || results.inside.is_some()
+            || results.item != Some(Item::Problem)
+            || results.page != Page::Results
+            || self.blocked(cx)
+            || self.step_form_changed(cx)
+        {
+            return None;
+        }
+        let step = results.failed_step()?;
+        let draft = self.document.editable()?;
+        if draft.selected.as_ref() != Some(step) || !draft.additional_steps.is_empty() {
+            return None;
+        }
+        let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = draft.node(step)?
+        else {
+            return None;
+        };
+        let TypedTableConfig::Filter(condition) = saved_typed_table(action)? else {
+            return None;
+        };
+        let [rule] = condition.rules.as_slice() else {
+            return None;
+        };
+        let missing = rule.column.saved_name()?;
+        if report.refused_column.as_deref() != Some(missing) {
+            return None;
+        }
+        let Input::Variable(source) = action.bindings().inputs.get("table")? else {
+            return None;
+        };
+        let destination = action.bindings().outputs.get("table")?;
+        let table = current_table(report, source)?;
+        if source == destination
+            || report.tables.iter().filter(|t| t.output == *source).count() != 1
+        {
+            return None;
+        }
+        let rows = report.first_rows.get(&table.node, source)?;
+        let names = all_column_names(report, source)?;
+        if names.contains(&missing)
+            || names.len() > 128
+            || rows.columns.iter().any(|c| c.cut)
+            || !names
+                .iter()
+                .copied()
+                .eq(rows.columns.iter().map(|c| c.text.as_str()))
+        {
+            return None;
+        }
+        let mut choices = names.iter().enumerate().filter(|(i, name)| {
+            if name.trim().is_empty()
+                || name.chars().any(char::is_control)
+                || name.chars().count() > 48
+            {
+                return false;
+            }
+            if name.eq_ignore_ascii_case(missing) {
+                return true;
+            }
+            if names.len() > 6 {
+                return false;
+            }
+            match rule.compare {
+                CellCompare::Number(format) => {
+                    !rows.rows.is_empty()
+                        && rows.rows.iter().all(|row| {
+                            row.get(*i).is_some_and(|c| {
+                                !c.cut && ExactNumber::parse(format, &c.text).is_some()
+                            })
+                        })
+                }
+                _ => names.len() == 1,
+            }
+        });
+        let (_, name) = choices.next()?;
+        choices.next().is_none().then(|| Repair {
+            identity: results.identity,
+            step: step.clone(),
+            source: source.clone(),
+            destination: destination.clone(),
+            name: (*name).to_owned(),
+        })
+    }
+
+    pub(super) fn accept_filter_repair(
+        &mut self,
+        offered: &Repair,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.filter_repair(cx).as_ref() != Some(offered) || self.saved_value_holds(w, cx) {
+            return;
+        }
+        // An unchanged auto-opened form may hold a temporary recalled schema.
+        if self.shows_step_form() {
+            self.close_picker(w, cx);
+        }
+        if self.apply_filter_repair(offered).is_some() {
+            self.table_published();
+            self.set_heard(Msg::ActionUpdated);
+        } else {
+            self.set_notice(
+                Msg::Source("Check the columns in the step.", "Kiểm tra cột trong bước."),
+                false,
+            );
+        }
+        cx.notify();
+    }
+
+    fn apply_filter_repair(&mut self, offer: &Repair) -> Option<()> {
+        use lensweft_editor::{
+            Scalar,
+            workflow::column_identity::authoring_provider::{
+                ColumnSpec, SavedTableTarget, TypedTableStage, TypedTableTarget,
+            },
+        };
+        let report = &self.current_results()?.report;
+        let names = all_column_names(report, &offer.source)?;
+        let columns = names
+            .into_iter()
+            .map(|name| ColumnSpec {
+                caption: name.to_owned(),
+                kind: Scalar::Text,
+                nullable: false,
+                available: true,
+            })
+            .collect::<Vec<_>>();
+        if self
+            .tabular_metadata
+            .as_ref()
+            .is_some_and(|m| !m.pin.matches(self))
+        {
+            return None;
+        }
+        let draft = self.document.editable_mut()?;
+        let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = draft.node(&offer.step)?
+        else {
+            return None;
+        };
+        let TypedTableConfig::Filter(mut condition) = saved_typed_table(action)? else {
+            return None;
+        };
+        let target = TypedTableTarget::Saved(SavedTableTarget {
+            workflow: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            node_id: offer.step.clone(),
+        });
+        let workflow = draft.workflow_draft_mut();
+        let session = &self.document_session;
+        // Reuse a live definition. Otherwise constrain a temporary schema to
+        // the complete header already read by this run. No file is reopened.
+        let mut temporary;
+        let known = if let Some(live) = &mut self.tabular_metadata {
+            &mut live.attachment
+        } else {
+            temporary =
+                workflow.define_columns_again(session, [(&offer.source, columns.as_slice())])?;
+            &mut temporary
+        };
+        let visit = known
+            .begin_typed_table_visit(workflow, session, &offer.source)
+            .ok()?;
+        let lease = known.typed_table_lease(workflow, session, &visit).ok()?;
+        let schema = known
+            .typed_table_schema(workflow, session, &visit, &lease)
+            .ok()?;
+        let choices = schema.typed_column_choices().ok()?;
+        let mut matches = choices.iter().filter(|c| c.caption() == offer.name);
+        condition.rules.first_mut()?.column = matches.next()?.reference().clone();
+        if matches.next().is_some() {
+            return None;
+        }
+        let request = TypedTableStage {
+            target: target.clone(),
+            destination: offer.destination.clone(),
+            declare: Vec::new(),
+            config: TypedTableConfig::Filter(condition),
+        };
+        let staged = known
+            .stage_typed_table(workflow, session, &visit, &lease, request)
+            .ok()?;
+        known
+            .apply_typed_table(workflow, session, &visit, &lease, &target, staged)
+            .ok()
+    }
+}

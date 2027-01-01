@@ -346,13 +346,25 @@ fn window_of<'a>(
     gpui::Entity<super::super::Studio>,
     &'a mut gpui::VisualTestContext,
 ) {
+    let (draft, report) = fixture(a, b, vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    report_window(app, draft, report)
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn report_window(
+    app: &mut gpui::TestAppContext,
+    draft: Draft,
+    report: RunReport,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &mut gpui::VisualTestContext,
+) {
     use super::super::{Document, DraftPin, Studio, results::Ended};
     use gpui::{px, size};
     use lensweft_runtime::run_control::RunIdentity;
     use std::{num::NonZeroU64, time::Duration};
 
-    let (draft, report) = fixture(a, b, vec![comparison("all")]);
-    assert_eq!(report.terminal, Terminal::Succeeded);
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -493,4 +505,46 @@ fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
         let says = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert_eq!(says.contains("khác nhau"), locale == Locale::Vi);
     }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[allow(dead_code, reason = "Shared runtime fixture builders")]
+#[rustfmt::skip]
+#[path = "../../crates/lensweft-runtime/tests/support/typed.rs"]
+mod filter_fixture;
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn results_missing_column_offers_one_typed_change_and_one_undo(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let condition = rule("a", "Total", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[condition], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nSO-7,1100\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let snapshot = |s: &super::super::Studio, _: &gpui::App| {
+        let draft = s.document.editable().unwrap();
+        (draft.editor().undo_depth(), draft.document().clone())
+    };
+    let (depth, before) = studio.read_with(cx, snapshot);
+    assert!(cx.debug_bounds("results-export-menu").is_none());
+    let button = cx
+        .debug_bounds("result-repair")
+        .expect("unique numeric replacement");
+    cx.simulate_click(button.center(), Default::default());
+    draw(cx);
+    let (now, changed) = studio.read_with(cx, snapshot);
+    assert_eq!(now, depth + 1);
+    assert_ne!(changed.body(), before.body());
+    assert!(cx.debug_bounds("result-repair").is_none());
+    studio.update_in(cx, |s, w, c| s.undo(w, c));
+    draw(cx);
+    let (after, restored) = studio.read_with(cx, snapshot);
+    assert_eq!(after, depth);
+    assert_eq!(restored.body(), before.body());
 }
