@@ -110,7 +110,7 @@ fn drawn(body: Vec<Json>) -> Sketch {
 }
 
 fn body_at(path: &Path) -> Option<u64> {
-    look_at(path, Locale::En).seen.body
+    look_at(path, Locale::En, None).unwrap().seen.body
 }
 
 /// A run of the file in this place, as it is now.
