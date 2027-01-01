@@ -219,40 +219,33 @@ type StopSlot = Rc<RefCell<Option<Entity<Stops>>>>;
 #[derive(Default)]
 pub(super) struct StopCache(RefCell<HashMap<usize, StopSlot>>);
 
-#[derive(gpui::IntoElement)]
-struct Bank {
-    slot: StopSlot,
-    handles: Vec<FocusHandle>,
-    offset: Point<Pixels>,
-}
-
-impl gpui::RenderOnce for Bank {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut slot = self.slot.borrow_mut();
-        if slot
-            .as_ref()
-            .is_none_or(|old| old.read(cx).0 != self.handles)
-        {
-            *slot = Some(cx.new(|_| Stops(self.handles)));
-        }
-        // The parent scrolls, but these empty keyboard targets need no moving
-        // layout. They have no mouse handlers or ink.
-        slot.as_ref().unwrap().clone().cached(
-            gpui::StyleRefinement::default()
-                .absolute()
-                .left(-self.offset.x)
-                .top(-self.offset.y)
-                .size(px(1.)),
-        )
-    }
+fn tab_stops(slot: StopSlot, handles: Vec<FocusHandle>) -> AnyElement {
+    canvas(
+        move |_, window, cx| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_none_or(|old| old.read(cx).0 != handles) {
+                *slot = Some(cx.new(|_| Stops(handles)));
+            }
+            // A stable absolute origin lets GPUI replay the native tab list even
+            // as the scroll container clamps its offset during this prepaint.
+            let mut view = slot
+                .as_ref()
+                .unwrap()
+                .clone()
+                .cached(gpui::StyleRefinement::default().size(px(1.)))
+                .into_any_element();
+            view.prepaint_as_root(Point::default(), size(px(1.), px(1.)).into(), window, cx);
+            view
+        },
+        |_, mut view, window, cx| view.paint(window, cx),
+    )
+    .absolute()
+    .size(px(1.))
+    .into_any_element()
 }
 
 impl StopCache {
-    pub(super) fn mount(
-        &self,
-        items: impl Iterator<Item = Place>,
-        offset: Point<Pixels>,
-    ) -> Vec<AnyElement> {
+    pub(super) fn mount(&self, items: impl Iterator<Item = Place>) -> Vec<AnyElement> {
         let mut views = Vec::new();
         let mut handles = Vec::new();
         let mut cache = self.0.borrow_mut();
@@ -264,14 +257,7 @@ impl StopCache {
                 return;
             }
             let slot = Rc::clone(cache.entry(end).or_default());
-            views.push(
-                Bank {
-                    slot,
-                    handles: std::mem::take(handles),
-                    offset,
-                }
-                .into_any_element(),
-            );
+            views.push(tab_stops(slot, std::mem::take(handles)));
         };
         for (at, item) in items.enumerate() {
             if at % 64 == 0 {

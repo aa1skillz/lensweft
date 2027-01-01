@@ -5253,7 +5253,7 @@ impl Studio {
                     .into_any_element(),
             )
         });
-        let items = layout.borrow_owner().stops.mount(items, offset);
+        let items = layout.borrow_owner().stops.mount(items);
         // The same world origin serves every distant Tab stop. Publish their
         // bounds in one prepaint instead of laying out a canvas inside each.
         let locations = (!distant.is_empty()).then(|| {

@@ -355,7 +355,7 @@ impl Studio {
     pub(in super::super) fn wheel_sideways(
         &mut self,
         event: &gpui::ScrollEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let most = self.scroll.max_offset();
@@ -366,7 +366,7 @@ impl Studio {
             let x = (from.x + delta.y).clamp(-most.x, px(0.));
             self.scroll.set_offset(point(x, from.y));
             cx.stop_propagation();
-            window.refresh();
+            cx.notify();
         }
     }
 
