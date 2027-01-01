@@ -362,7 +362,7 @@ impl Script {
             key: self.fresh(),
             name: ValueField::named(&returned.name, label, cx),
             ty: returned.ty,
-            to: ValueField::result(to, "", into, cx),
+            to: ValueField::result(to, "", into, false, cx),
             columns: returned.columns,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         };

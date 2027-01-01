@@ -1131,6 +1131,12 @@ A-10,90
     cx.simulate_keystrokes("right");
     wait(cx);
     assert_eq!(value(cx), moved + 1);
+    cx.simulate_keystrokes("ctrl-z");
+    wait(cx);
+    assert_eq!(value(cx), moved, "undo the keyboard step");
+    cx.simulate_keystrokes("ctrl-z");
+    wait(cx);
+    assert_eq!(value(cx), 500, "undo the whole drag");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)).2, before.2 + 1);

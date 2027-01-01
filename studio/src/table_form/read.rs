@@ -600,7 +600,7 @@ impl Studio {
         read.look = None;
         let input = read.path.input.clone();
         input.update(cx, |input, cx| input.restore_value(&path, window, cx));
-        window.focus(&input.focus_handle(cx), cx);
+        window.focus(&read.browse, cx);
         self.given_columns.choose_file(path);
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             form.preview.files = None;

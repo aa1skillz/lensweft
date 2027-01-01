@@ -339,17 +339,29 @@ impl ValueField {
         table: Option<Id>,
         name: &str,
         label: &'static str,
+        compact: bool,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let field = match table {
-            Some(id) => Some(RuleValue::Variable(id)),
-            None => Some(RuleValue::Literal(name.to_owned())),
-        };
-        let mut field = Self::new(field, "", label, cx);
-        field._watch = TextInput::observe_committed_changes(&field.input, cx, |studio, cx| {
+        let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
+        let input = cx.new(|cx| {
+            let typed = TextInput::new(theme, "", label, cx)
+                .with_value(if table.is_some() { "" } else { name })
+                .for_a_form(BESIDE);
+            if compact {
+                typed.result_name(crate::style::Family::Table)
+            } else {
+                typed
+            }
+        });
+        let watch = TextInput::observe_committed_changes(&input, cx, |studio, cx| {
             studio.table_form_settled(cx);
         });
-        field
+        Self {
+            input,
+            variable: table,
+            focus: cx.focus_handle().tab_stop(true),
+            _watch: watch,
+        }
     }
 
     /// Typed text of any number of lines, exactly as it is.

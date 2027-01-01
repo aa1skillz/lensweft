@@ -741,7 +741,12 @@ impl TextInput {
             self.selection_reversed,
         ));
     }
-    fn undo_stage_edit(&mut self, _: &UndoStageEdit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo_stage_edit(
+        &mut self,
+        _: &UndoStageEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_composing() {
             return;
         }
@@ -754,6 +759,21 @@ impl TextInput {
             window.notify_text_input_changed(&self.focus_handle);
             cx.notify();
         }
+    }
+
+    /// A completed gesture replaces the same draft that the keyboard edits.
+    pub(crate) fn replace_stage_value(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing() || self.value() == value {
+            return;
+        }
+        self.stage.get_or_insert(StageInk::Plain);
+        self.remember_stage_edit();
+        self.restore_value(value, window, cx);
     }
 
     pub(crate) fn stage_ink(&mut self, ink: StageInk) {

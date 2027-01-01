@@ -98,7 +98,7 @@ pub(super) fn render(
                             .map(u32::to_string)
                             .collect::<Vec<_>>()
                             .join("\n");
-                        draft.restore_value(&raw, w, c);
+                        draft.replace_stage_value(&raw, w, c);
                     });
                 });
             chips = chips.child(page_chip);

@@ -716,8 +716,13 @@ impl Studio {
         let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
-            let label = locale.label(kind.gives()[at].label);
-            ValueField::result(table, name, label, cx)
+            let compact = matches!(&kind, Kind::Read(_) | Kind::Filter(_));
+            let label = locale.label(if compact {
+                crate::ui::form_controls::save_as::TITLE
+            } else {
+                kind.gives()[at].label
+            });
+            ValueField::result(table, name, label, compact, cx)
         });
         let sources = match (kind.one_table(), self.picker.as_ref()) {
             (Some(_), Some(picker)) => self.readable_tables(picker),

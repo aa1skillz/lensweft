@@ -552,13 +552,25 @@ impl Studio {
         let problem = form.problem.as_ref();
         let problem = problem.filter(|problem| problem.at == Spot::Result(at));
         if compact {
+            let field = if form.result[at].variable.is_none() {
+                let name = form.result[at].input.read(cx).value();
+                let room = if form.results.is_empty() { "" } else { "     " };
+                crate::ui::form_controls::save_as::chip(
+                    &format!("{name}{room}"),
+                    (crate::style::Family::Table, Icon::Table),
+                    parts.theme,
+                    field,
+                )
+            } else {
+                div().w(px(172.)).min_w_0().child(field)
+            };
             return div()
                 .id(SharedString::from(format!("{id}-group")))
                 .flex_none()
                 .child(crate::ui::form_controls::save_as::row(
                     locale,
                     None,
-                    div().w(px(172.)).min_w_0().child(field),
+                    field,
                     parts.theme,
                 ))
                 .children(problem.map(|problem| {
@@ -843,6 +855,10 @@ impl Studio {
             };
             window.focus(&next, cx);
         });
+        let compact_result = matches!(
+            (&form.kind, place),
+            (Kind::Read(_) | Kind::Filter(_), Open::Result(_))
+        );
         let has_choices = !choices.items.is_empty();
         let button = has_choices.then(|| {
             let selector = choices.id.to_string();
@@ -880,9 +896,13 @@ impl Studio {
                 .debug_selector(move || selector)
                 .relative()
                 .child(field.input.clone())
-                .children(
-                    button.map(|button| div().absolute().right(px(5.)).top(px(5.)).child(button)),
-                )
+                .children(button.map(|button| {
+                    div()
+                        .absolute()
+                        .right(px(5.))
+                        .top(px(if compact_result { 1. } else { 5. }))
+                        .child(button)
+                }))
                 .into_any_element();
         };
         let held = file_form::field_anatomy::held(words, Some(named.kind), theme);

@@ -1,7 +1,7 @@
 //! The threshold slider reads completed preview data. It commits to the same
 //! buffer as typing, once per release.
 use super::*;
-use crate::style::Family;
+use crate::{input::UndoStageEdit, style::Family};
 use gpui::{RenderOnce, relative};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 
@@ -142,6 +142,7 @@ impl RenderOnce for Distribution {
         let min = self.values[0];
         let max = self.values[self.values.len() - 1];
         let (typed, input) = (self.threshold, self.input);
+        let undo = input.clone();
         let id: SharedString = format!("filter-limit-{:?}-{min}-{max}", input.entity_id()).into();
         let state = window.use_keyed_state(id, cx, |window, cx| {
             let slider = cx.new(|_| {
@@ -158,7 +159,7 @@ impl RenderOnce for Distribution {
                     if let SliderEvent::Release(value) = event {
                         limit.typed = value.start() as i32;
                         input.update(cx, |text, cx| {
-                            text.restore_value(&limit.typed.to_string(), window, cx)
+                            text.replace_stage_value(&limit.typed.to_string(), window, cx)
                         });
                     }
                     cx.notify();
@@ -224,6 +225,10 @@ impl RenderOnce for Distribution {
         div()
             .id("filter-distribution")
             .debug_selector(|| "filter-distribution".into())
+            .key_context("StageInput")
+            .on_action(move |action: &UndoStageEdit, window, cx| {
+                undo.update(cx, |input, cx| input.undo_stage_edit(action, window, cx));
+            })
             .flex()
             .flex_col()
             .gap_2()
