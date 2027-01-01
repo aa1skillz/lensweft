@@ -128,6 +128,7 @@ impl Instrument<'_, '_> {
                     .rounded_md()
                     .bg(rgb(t.tone(Family::Text).fill))
             } else {
+                let selected = row.selected();
                 let label: SharedString = if let Some(label) = selected_label(self.studio, row) {
                     label.into()
                 } else if row.field.ty == FieldType::Boolean && row.option().is_some() {
