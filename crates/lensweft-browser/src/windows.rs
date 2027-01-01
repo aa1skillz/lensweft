@@ -25,6 +25,8 @@ use windows_sys::Win32::{
 #[cfg(test)]
 mod audit;
 mod profile;
+#[cfg(test)]
+mod startup_tests;
 mod trust;
 pub mod watchdog;
 use watchdog::{phase, Phase};
@@ -168,22 +170,28 @@ fn launch(
     profile: &Path,
     headless: bool,
     origin: &Origin,
-    cancelled: &AtomicBool,
+    startup: &Startup,
 ) -> Result<(File, File, u32)> {
+    let cancelled = &startup.stop.cancelled;
     phase(Phase::Trust);
+    startup.check("executable trust");
     let (_pins, major) = trust::pin(&vendor, exe)?;
+    startup.check("policy before parent creation");
     trust::no_override(&vendor)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
     phase(Phase::Launch);
+    startup.check("browser pipes");
     let (input, writer) = pipe()?;
     let (reader, output) = pipe()?;
+    startup.check("suspended parent creation");
     let job = supervisor.upgrade().ok_or(Error::Stopped)?;
     let (parent, _thread) =
         suspended(exe, "", PROC_THREAD_ATTRIBUTE_JOB_LIST, job.as_raw_handle())?;
 
     drop(job);
+    startup.check("parent pipe handles");
     let mut remote = [null_mut(); 2];
     // SAFETY: only the never-resumed job member owns the duplicated handles.
     unsafe {
@@ -205,22 +213,26 @@ fn launch(
         #[cfg(test)]
         Vendor::Chrome => "--incognito",
     };
+    startup.check("profile path encoding");
     let dir = profile.to_str().ok_or(Error::Launch)?;
     let network = origin.switches();
     let args = format!(
         r#"{mode} {privacy} --remote-debugging-pipe --remote-debugging-io-pipes={},{} --user-data-dir="{dir}" --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-extensions --disable-component-extensions-with-background-pages --disable-breakpad --disable-crash-reporter --disable-logging --disable-default-apps --disable-features=msEdgeFirstRunExperience,msEdgeStartupBoost,PasswordManagerOnboarding {network} about:blank"#,
         remote[0] as usize, remote[1] as usize
     );
+    startup.check("policy before browser creation");
     trust::no_override(&vendor)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
+    startup.check("suspended browser creation");
     let (process, primary) = suspended(
         exe,
         &args,
         PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
         parent.as_raw_handle(),
     )?;
+    startup.check("browser job membership");
     let job = supervisor.upgrade().ok_or(Error::Stopped)?;
     // SAFETY: the owned primary thread is suspended. Verify inherited job
     // membership before allowing execution, then retire the dormant parent.
@@ -232,16 +244,19 @@ fn launch(
             TerminateProcess(process.as_raw_handle(), 1);
             return Err(Error::Cleanup);
         }
+        startup.check("suspended parent termination");
         check(TerminateProcess(parent.as_raw_handle(), 0))?;
         if cancelled.load(Ordering::Acquire) {
             return Err(Error::Stopped);
         }
+        startup.check("resume browser");
         if ResumeThread(primary.as_raw_handle()) != 1 {
             return Err(Error::Launch);
         }
     }
     drop(job);
     phase(Phase::Profile);
+    startup.check("browser process identity");
     let mut created = FILETIME::default();
     // SAFETY: process is still owned and all four time outputs are writable.
     let pid = unsafe {
@@ -252,16 +267,86 @@ fn launch(
             &mut FILETIME::default(),
             &mut FILETIME::default(),
         ))?;
-        GetProcessId(process.as_raw_handle())
-    };
-    let end = Instant::now() + Duration::from_secs(10);
-    while !cancelled.load(Ordering::Acquire) && Instant::now() < end {
-        if pid != 0 && trust::owns_history(profile, pid, created) {
-            return Ok((reader, writer, major));
+        let pid = GetProcessId(process.as_raw_handle());
+        if pid == 0 {
+            return Err(Error::Launch);
         }
-        thread::sleep(Duration::from_millis(100));
+        pid
+    };
+    let profile = profile.to_owned();
+    #[cfg(test)]
+    let began = Instant::now();
+    #[cfg(test)]
+    let delay = startup.history_delay;
+    await_history(&process, startup, move || {
+        #[cfg(test)]
+        if began.elapsed() < delay {
+            return false;
+        }
+        trust::owns_history(&profile, pid, created)
+    })?;
+    Ok((reader, writer, major))
+}
+
+fn await_history(
+    process: &OwnedHandle,
+    startup: &Startup,
+    mut probe: impl FnMut() -> bool + Send + 'static,
+) -> Result<()> {
+    startup.check("profile history ownership");
+    startup.waiting_for_history.store(true, Ordering::Release);
+    let ready = Arc::new(event()?);
+    let found = ready.clone();
+    let wake = startup.stop.wake.clone();
+    let cancelled = startup.stop.cancelled.clone();
+    let deadline = startup.deadline;
+    // Restart Manager can block inside an ownership probe. Keep process exit
+    // and cancellation observable even while that call is outstanding.
+    thread::spawn(move || {
+        while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+            if probe() {
+                signal(&found);
+                break;
+            }
+            // SAFETY: the worker owns a reference to the live event.
+            if unsafe { WaitForSingleObject(wake.as_raw_handle(), 100) } != WAIT_TIMEOUT {
+                break;
+            }
+        }
+    });
+    let handles = [
+        startup.stop.wake.as_raw_handle(),
+        process.as_raw_handle(),
+        ready.as_raw_handle(),
+    ];
+    let left = deadline.saturating_duration_since(Instant::now());
+    let millis = left.as_nanos().div_ceil(1_000_000) as u32;
+    // SAFETY: all three handles are live. If more than one is signaled,
+    // cancellation and exit take precedence over a successful probe.
+    let result =
+        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, millis) };
+    if result == WAIT_OBJECT_0 || startup.stop.cancelled.load(Ordering::Acquire) {
+        startup.check("profile history cancelled");
+        return Err(Error::Stopped);
     }
-    Err(Error::Launch)
+    match result {
+        result if result == WAIT_OBJECT_0 + 1 => {
+            startup.check("browser exited before profile history");
+            Err(Error::Launch)
+        }
+        result if result == WAIT_OBJECT_0 + 2 => {
+            if Instant::now() < deadline {
+                Ok(())
+            } else {
+                Err(Error::Launch)
+            }
+        }
+        WAIT_TIMEOUT => Err(Error::Launch),
+        _ => {
+            startup.check("profile history signal wait");
+            Err(Error::Launch)
+        }
+    }
 }
 
 const JOB_LIMIT: Duration = Duration::from_secs(5);
@@ -318,6 +403,7 @@ pub struct Stop {
     #[cfg(test)]
     job: std::sync::Weak<OwnedHandle>,
     request: mpsc::Sender<()>,
+    wake: Arc<OwnedHandle>,
     done: Arc<OnceLock<Result<()>>>,
     #[cfg(test)]
     pub profile: PathBuf,
@@ -326,9 +412,30 @@ pub struct Stop {
     pub cancelled: Arc<AtomicBool>,
     cleanup_failed: Arc<AtomicBool>,
 }
+
+fn event() -> Result<OwnedHandle> {
+    // SAFETY: an unnamed manual-reset event with default security and no inheritance.
+    let raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if raw.is_null() {
+        return Err(Error::Launch);
+    }
+    // SAFETY: successful creation transferred ownership.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn signal(event: &OwnedHandle) {
+    // SAFETY: the owned manual-reset event is live for this call.
+    unsafe { SetEvent(event.as_raw_handle()) };
+}
+
+fn cancel(flag: &AtomicBool, wake: &OwnedHandle) {
+    flag.store(true, Ordering::Release);
+    signal(wake);
+}
+
 impl Stop {
     pub fn stop(&self) -> Result<()> {
-        self.cancelled.store(true, Ordering::Release);
+        cancel(&self.cancelled, &self.wake);
         let _ = self.request.send(());
         let end = Instant::now() + JOB_LIMIT + DELETE_LIMIT + Duration::from_secs(1);
         while Instant::now() < end {
@@ -347,15 +454,54 @@ impl Stop {
 
 pub fn start(vendor: Vendor, headless: bool, origin: &Origin) -> Result<(Stop, File, File)> {
     let origin = origin.clone();
-    let exe = vendor.installed().ok_or(Error::Launch)?;
-    supervise(Duration::from_secs(25), move |job, path, cancelled| {
-        launch(job, vendor, &exe, &path, headless, &origin, &cancelled)
+    let exe = vendor
+        .installed()
+        .ok_or_else(|| startup_failure("browser installation", Error::Launch))?;
+    supervise(START_LIMIT, move |job, path, startup| {
+        launch(job, vendor, &exe, &path, headless, &origin, &startup)
     })
+}
+
+const START_LIMIT: Duration = Duration::from_secs(25);
+
+pub(super) fn startup_failure(_check: &'static str, error: Error) -> Error {
+    #[cfg(test)]
+    eprintln!("browser startup failed: {_check}");
+    error
+}
+
+#[derive(Clone)]
+struct Startup {
+    stop: Stop,
+    deadline: Instant,
+    waiting_for_history: Arc<AtomicBool>,
+    #[cfg(test)]
+    check: Arc<std::sync::Mutex<&'static str>>,
+    #[cfg(test)]
+    history_delay: Duration,
+}
+
+impl Startup {
+    fn check(&self, _name: &'static str) {
+        #[cfg(test)]
+        {
+            *self.check.lock().unwrap() = _name;
+        }
+    }
+
+    fn failure(&self, error: Error) -> Error {
+        #[cfg(test)]
+        let error = {
+            let check = *self.check.lock().unwrap();
+            startup_failure(check, error)
+        };
+        error
+    }
 }
 
 fn supervise(
     timeout: Duration,
-    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Arc<AtomicBool>) -> Result<(File, File, u32)>
+    launcher: impl FnOnce(std::sync::Weak<OwnedHandle>, PathBuf, Startup) -> Result<(File, File, u32)>
         + Send
         + 'static,
 ) -> Result<(Stop, File, File)> {
@@ -366,12 +512,14 @@ fn supervise(
         let _ = ready.send(profile::create(&std::env::temp_dir()));
     });
     let profile = prepared
-        .recv_timeout(timeout)
-        .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Cleanup)?;
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| startup_failure("profile preparation deadline", Error::Timeout))?
+        .map_err(|_| startup_failure("profile preparation", Error::Cleanup))?;
     let dir = profile.dir;
     let lease = profile._lease;
-    let job = Arc::new(job()?);
+    let job = Arc::new(job().map_err(|error| startup_failure("launch job creation", error))?);
+    let wake =
+        Arc::new(event().map_err(|error| startup_failure("cancellation event creation", error))?);
     let (request, rx) = mpsc::channel();
     let (tx, started) = mpsc::sync_channel(1);
     let done = Arc::new(OnceLock::new());
@@ -382,6 +530,7 @@ fn supervise(
         job: Arc::downgrade(&job),
         cancelled: cancelled.clone(),
         request,
+        wake: wake.clone(),
         done: done.clone(),
         #[cfg(test)]
         profile: dir.path().to_owned(),
@@ -389,15 +538,24 @@ fn supervise(
         major: 0,
     };
     let child_job = Arc::downgrade(&job);
-    let flag = cancelled.clone();
+    let startup = Startup {
+        stop: stop.clone(),
+        deadline,
+        waiting_for_history: Arc::new(AtomicBool::new(false)),
+        #[cfg(test)]
+        check: Arc::new(std::sync::Mutex::new("launcher start")),
+        #[cfg(test)]
+        history_delay: Duration::ZERO,
+    };
+    let launch_startup = startup.clone();
     let data = dir.path().join("data");
     thread::spawn(move || {
-        let _ = tx.send(launcher(child_job, data, flag));
+        let _ = tx.send(launcher(child_job, data, launch_startup));
     });
     // Neither CreateProcessW nor a blocked pipe can hold this supervisor.
     thread::spawn(move || {
         let _ = rx.recv_timeout(Duration::from_secs(90));
-        cancelled.store(true, Ordering::Release);
+        cancel(&cancelled, &wake);
         phase(Phase::Cleanup);
         let result = stop_job(&job);
         drop(job);
@@ -417,11 +575,20 @@ fn supervise(
             Ok((stop, r, w))
         }
         failure => {
-            stop.stop()?;
-            Err(match failure {
+            let error = startup.failure(match failure {
                 Ok(Err(e)) => e,
+                // Preserve the profile ownership refusal if the supervisor
+                // reaches the shared deadline before the wait reports it.
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if startup.waiting_for_history.load(Ordering::Acquire) =>
+                {
+                    Error::Launch
+                }
                 _ => Error::Timeout,
-            })
+            });
+            stop.stop()
+                .map_err(|error| startup_failure("startup cleanup", error))?;
+            Err(error)
         }
     }
 }

@@ -160,6 +160,7 @@ impl CodeDraft {
                         let editor = EditorState::new(window, cx)
                             .language(language.grammar(text.len()))
                             .line_number(true)
+                            .match_brackets(false)
                             .searchable(false)
                             .context_menu(false)
                             .default_value(text.clone());

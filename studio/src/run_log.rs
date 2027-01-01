@@ -6,8 +6,12 @@
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
-use lensweft_editor::Id;
+use lensweft_editor::{
+    Id,
+    workflow::typed_join::{MAX_COMPARE_VALUES, MAX_JOIN_PAIRS},
+};
 use lensweft_publication::{Mode, PublicationError, publish};
+use lensweft_runtime::runtime_v1::{CompareColumnKind, CompareColumnPlace, CompareSide};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -88,6 +92,7 @@ pub(crate) enum Error {
     FileTooLarge,
     /// A table does not have a column, or would have it twice.
     Column,
+    CompareColumn(CompareColumnPlace),
     /// A cell is no number or date where the step needs one.
     Cell,
     /// Two rows have one key where only one may have it.
@@ -118,13 +123,41 @@ impl Error {
     ];
 
     fn key(self) -> &'static str {
-        Self::ALL[self as usize].1
+        let error = match self {
+            Self::CompareColumn(_) => Self::Column,
+            error => error,
+        };
+        Self::ALL
+            .iter()
+            .find(|(kind, _)| *kind == error)
+            .expect("known error")
+            .1
     }
 
     fn from_key(key: &str) -> Option<Self> {
         let known = Self::ALL.iter().find(|(_, k)| *k == key);
         known.map(|(error, _)| *error)
     }
+}
+
+/// Only the kind, side and ordinal are recorded. Invalid or future positions
+/// give the same column error that an older entry had.
+fn compare_column(value: &Value) -> Option<CompareColumnPlace> {
+    let [kind, side, index] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let (kind, max) = match kind.as_u64()? {
+        0 => (CompareColumnKind::Match, MAX_JOIN_PAIRS),
+        1 => (CompareColumnKind::Value, MAX_COMPARE_VALUES),
+        _ => return None,
+    };
+    let side = match side.as_u64()? {
+        0 => CompareSide::Left,
+        1 => CompareSide::Right,
+        _ => return None,
+    };
+    let index = usize::try_from(index.as_u64()?).ok()?;
+    (index < max).then_some(CompareColumnPlace { kind, side, index })
 }
 
 /// The names of the files that the user chose for the run, without folders.
@@ -594,6 +627,9 @@ impl Run {
             "rows_read": self.rows_read,
             "rows_made": self.rows_made,
         });
+        if let Some(Error::CompareColumn(place)) = self.error {
+            value["compare_column"] = json!([place.kind as u8, place.side as u8, place.index]);
+        }
         if let Some(id) = &self.flow {
             value["workflow_id"] = json!(id.as_str());
         }
@@ -632,6 +668,7 @@ impl Run {
             flow.is_some(),
             place.is_some(),
             body.is_some(),
+            value.get("compare_column").is_some(),
         ];
         fields(
             value,
@@ -679,7 +716,13 @@ impl Run {
             step,
             // A kind of error that this version does not know.
             error: given("error")?
-                .map(|error| Error::from_key(text(error)?).ok_or(Problem::Newer))
+                .map(|error| {
+                    let error = Error::from_key(text(error)?).ok_or(Problem::Newer)?;
+                    Ok(match (error, compare_column(&value["compare_column"])) {
+                        (Error::Column, Some(place)) => Error::CompareColumn(place),
+                        (error, _) => error,
+                    })
+                })
                 .transpose()?,
             files: Files {
                 names: files.collect::<Result<_, _>>()?,
@@ -1137,6 +1180,47 @@ mod tests {
             files: Files::default(),
             rows_read: None,
             rows_made: None,
+        }
+    }
+
+    #[test]
+    fn compare_column_places_round_trip_in_numbers_only() {
+        let mut run = at(now(), "Orders");
+        run.end = End::Failed;
+        run.error = Some(Error::Column);
+        for place in [json!([0, 1, 7]), json!([1, 0, 15])] {
+            let mut row = run.encode();
+            row["compare_column"] = place.clone();
+            let log = json!({
+                "version": 1, "recording": true, "switched": 0, "cleared": 0, "runs": [row]
+            });
+            let loaded = Log::decode(log.to_string().as_bytes()).unwrap();
+            assert_eq!(loaded.runs[0].encode()["compare_column"], place);
+            assert_eq!(loaded.runs[0].encode()["error"], "column");
+        }
+    }
+
+    #[test]
+    fn old_entries_and_bad_compare_column_places_leave_the_failure_intact() {
+        let mut run = at(now(), "Orders");
+        run.end = End::Failed;
+        run.error = Some(Error::Column);
+        let old = run.encode();
+        assert_eq!(Run::decode(&old), Ok(run.clone()));
+        for place in [
+            json!([2, 0, 0]),
+            json!([0, 2, 0]),
+            json!([0, 0, 8]),
+            json!([1, 1, 16]),
+            json!([1, 1, -1]),
+            json!([0, 1]),
+            json!([1, 0, 1, 0]),
+            json!(["match", "B", "Price"]),
+            Value::Null,
+        ] {
+            let mut row = old.clone();
+            row["compare_column"] = place;
+            assert_eq!(Run::decode(&row), Ok(run.clone()));
         }
     }
 

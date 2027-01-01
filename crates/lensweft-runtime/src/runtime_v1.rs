@@ -28,7 +28,8 @@ mod set_text;
 mod stepwise;
 mod structured;
 pub use first_rows::{
-    CompareColumnProblem, DuplicateKeyRows, FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES,
+    CompareColumnKind, CompareColumnPlace, CompareColumnProblem, CompareSide, DuplicateKeyRows,
+    FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES,
 };
 pub use formula::evaluate_formula;
 pub use preview::StepPreview;
@@ -793,6 +794,14 @@ pub struct RunReport {
     pub outputs: Vec<(Id, Value)>,
 }
 
+impl RunReport {
+    /// The selected reference that Compare tables could not use, when this
+    /// failure ended the run.
+    pub fn compare_column_place(&self) -> Option<CompareColumnPlace> {
+        self.first_rows.compare_column_place
+    }
+}
+
 fn terminal(err: Failure, started: bool) -> Terminal {
     match err {
         Failure::Wait(WaitError::Stopped) => Terminal::Stopped,
@@ -1481,7 +1490,7 @@ struct Trace<'a> {
     refused_file: Option<String>,
     refused_column: Option<String>,
     /// The exact input table and reason when Compare could not use a column.
-    refused_column_table: Option<(Id, CompareColumnProblem)>,
+    refused_column_table: Option<(Id, CompareColumnProblem, CompareColumnPlace)>,
     refused_variable: Option<Id>,
     script_problem: Option<ScriptProblem>,
     caught: &'a mut Vec<Caught>,
@@ -1733,7 +1742,7 @@ fn execute(
                         let missing = operation.missing_column(values);
                         trace.refused_column = missing.map(|(column, _)| column.to_owned());
                         trace.refused_column_table = missing.and_then(|(_, table)| {
-                            table.map(|(id, problem)| (id.clone(), problem))
+                            table.map(|(id, problem, place)| (id.clone(), problem, place))
                         });
                     }
                     if *error == Failure::UnfitCell {
@@ -2940,7 +2949,10 @@ fn run_session(
             Ok((Flow::Jump(_), _)) => return Err(Failure::InvalidWorkflow),
             Err(err) => {
                 let table = trace.refused_column_table.as_ref();
-                if let Some((table, problem)) = table.filter(|_| err == Failure::MissingColumn) {
+                if let Some((table, problem, place)) =
+                    table.filter(|_| err == Failure::MissingColumn)
+                {
+                    trace.first_rows.compare_column_place = Some(*place);
                     trace
                         .first_rows
                         .set_compare_column_problem(document, table, *problem);
