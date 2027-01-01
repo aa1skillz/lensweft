@@ -72,6 +72,8 @@ pub(crate) fn choices(
         .content(move |_, window, cx| {
             let popover = cx.entity().downgrade();
             let menu = window.use_keyed_state(state_id.clone(), cx, |window, cx| {
+                let select_first = window.last_input_was_keyboard()
+                    && !items.iter().flatten().any(|item| item.checked);
                 let menu = PopupMenu::build(window, cx, |menu, _, _| {
                     items.iter().fold(
                         menu.action_context(focus.clone())
@@ -92,7 +94,16 @@ pub(crate) fn choices(
                     )
                 });
                 let menu_focus = menu.focus_handle(cx);
-                window.defer(cx, move |window, cx| window.focus(&menu_focus, cx));
+                window.defer(cx, move |window, cx| {
+                    window.focus(&menu_focus, cx);
+                    if select_first {
+                        // A keyboard-opened chooser without a current value
+                        // starts on its first item. Pointer opens stay neutral.
+                        if let Ok(first) = cx.build_action("ui::SelectFirst", None) {
+                            menu_focus.dispatch_action(first.as_ref(), window, cx);
+                        }
+                    }
+                });
                 window
                     .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
                         let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));

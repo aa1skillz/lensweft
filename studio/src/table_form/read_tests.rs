@@ -2,12 +2,24 @@
 use super::*;
 
 fn open_read(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+    open_read_with(
+        app,
+        locale,
+        json!([{"id":"where","name":"Where","type":"FilePath","scope":"input"}]),
+    )
+}
+
+fn open_read_with(
+    app: &mut TestAppContext,
+    locale: Locale,
+    variables: Value,
+) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = fixture(app, locale);
     exit(cx);
     let wire = json!({"schema_version":1,"workflow_id":"read","name":"Read","revision":1,
         "resources":[],"subflows":[],"layout":{"positions":{}},"body":[],
-        "variables":[{"id":"where","name":"Where","type":"FilePath","scope":"input"}]});
+        "variables":variables});
     studio.update_in(cx, |s, w, c| {
         let document = fresh_document(&serde_json::to_vec(&wire).unwrap());
         s.replace_document(document, "Read", w, c);
@@ -15,6 +27,37 @@ fn open_read(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut 
     settle(cx);
     add_read(cx);
     (studio, cx)
+}
+
+#[gpui::test]
+fn an_unset_table_chooser_starts_on_its_first_row_from_the_keyboard(app: &mut TestAppContext) {
+    let (studio, cx) = open_read_with(
+        app,
+        Locale::En,
+        json!([
+            {"id":"orders","name":"Orders","type":"DataTable","scope":"local"},
+            {"id":"backup","name":"Backup","type":"DataTable","scope":"local"},
+        ]),
+    );
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    let place = Open::Result(0);
+    let field = form(&studio, cx, |form, _| form.field_focus(place).unwrap());
+    cx.update(|window, cx| window.focus(&field, cx));
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(form(&studio, cx, |form, _| form.open), Some(place));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form(&studio, cx, |form, _| {
+        assert_eq!(form.open, None);
+        assert_eq!(
+            form.result[0].variable.as_ref().map(Id::as_str),
+            Some("orders")
+        );
+    });
+    cx.update(|window, _| assert!(field.is_focused(window)));
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
 
 fn add_read(cx: &mut VisualTestContext) {

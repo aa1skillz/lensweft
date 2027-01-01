@@ -198,7 +198,7 @@ fn broader_library_query(locale: Locale, query: &str) -> Option<&str> {
                 .into_iter()
                 .any(|lang| fold_search(lang.label(group.labels())) == scope)
         })?;
-    if !all.results(&query).is_empty()
+    if !all.results(query).is_empty()
         || !(Filter {
             locale,
             group: Some(family),
@@ -230,7 +230,7 @@ impl EmptyLibraryAction {
             locale,
             group: None,
         };
-        if query.trim().is_empty() || !filter.results(&query).is_empty() {
+        if query.trim().is_empty() || !filter.results(query).is_empty() {
             return None;
         }
         Some(
