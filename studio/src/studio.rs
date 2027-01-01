@@ -5251,7 +5251,7 @@ impl Studio {
                 None,
             ),
             Kind::Slot(target) => (target.key(), None, Some(target)),
-            Kind::Branch(_) | Kind::Join if self.faces.reader.passes(None) => {
+            Kind::Branch(_) if self.faces.reader.passes(None) => {
                 return Some(gpui::Empty.into_any_element());
             }
             _ => return None,
