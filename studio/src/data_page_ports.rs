@@ -139,9 +139,14 @@ impl AddPort {
     }
 
     pub(super) fn reveal_focus(&self, cx: &App) {
-        if let Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) = &self.default
-            && self.last_focus == field.input.focus_handle(cx)
-        {
+        let focus = match &self.default {
+            Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) => {
+                field.input.focus_handle(cx)
+            }
+            Some(PortDefault::Number(editor, _)) => editor.read(cx).number_focus(cx),
+            _ => return,
+        };
+        if self.last_focus == focus {
             self.scroll.scroll_to_bottom();
         }
     }
@@ -1107,9 +1112,7 @@ impl Studio {
                             let upper = anchor.top().min(fields.bottom()) - gap;
                             let below = (fields.bottom() - margin - lower).max(px(0.));
                             let above = (upper - fields.top() - margin).max(px(0.));
-                            let opens_below = below
-                                >= desired_height.min(row_height * 3. + menu_insets)
-                                || below >= above;
+                            let opens_below = below >= desired_height || below >= above;
                             let height =
                                 desired_height.min(if opens_below { below } else { above });
                             let y = if opens_below { lower } else { upper - height };
@@ -1218,9 +1221,21 @@ impl Studio {
                         .field_group(
                             "data-port-default-value",
                             label,
-                            div().w(px(118.)).child(editor.clone()),
+                            div().w(px(160.)).child(editor.clone()),
                             None,
                         )
+                        // A spin button can only expose a numeric value. Keep
+                        // incomplete text available to assistive technology.
+                        .when_some(editor.read(cx).draft(cx), |group, draft| {
+                            if let FieldDraft::Number(raw) = draft
+                                && !raw.is_empty()
+                                && raw.parse::<i64>().is_err()
+                            {
+                                group.aria_description(raw)
+                            } else {
+                                group
+                            }
+                        })
                         .debug_selector(|| "data-port-default-value".into()),
                 ),
                 Some(PortDefault::Date(field, calendar, _watch)) => {
