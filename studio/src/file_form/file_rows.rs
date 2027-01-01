@@ -60,14 +60,19 @@ impl PathBrowse {
             .and_then(|browse| browse.files.as_ref())
             .into_iter()
             .flat_map(|files| {
-                files.controls.iter().enumerate().flat_map(|(index, keys)| {
-                    Edit::ALL
-                        .into_iter()
-                        .zip(keys)
-                        .filter_map(move |(edit, key)| {
-                            edit.available(index, files.controls.len()).then_some(key)
-                        })
-                })
+                let len = files.controls.len();
+                files
+                    .controls
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(index, keys)| {
+                        Edit::ALL
+                            .into_iter()
+                            .zip(keys)
+                            .filter_map(move |(edit, key)| {
+                                edit.available(index, len).then_some(key)
+                            })
+                    })
             })
     }
 }
@@ -110,6 +115,7 @@ impl Studio {
                 .gap_1()
                 .child(
                     div()
+                        .id(("chosen-file-name", index))
                         .flex_1()
                         .min_w_0()
                         .truncate()
