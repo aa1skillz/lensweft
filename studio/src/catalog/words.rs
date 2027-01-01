@@ -229,6 +229,7 @@ const INPUTS: &[Words] = words! {
 /// A step with one result calls it that. Only these have several.
 #[rustfmt::skip]
 const RESULTS: &[Words] = words! {
+    "file.write_text" "file": "Saved file path" / "Đường dẫn tệp đã lưu";
     "date.components" "year": "Year" / "Năm";
     "date.components" "month": "Month" / "Tháng";
     "date.components" "day": "Day" / "Ngày";

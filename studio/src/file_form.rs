@@ -1496,22 +1496,21 @@ fn binding_display(
         if let Some(variable) = variables.iter().find(|v| v.id == *id)
             && let Some(scope) = binding_relationship(variable, field, locale)
         {
-            let kind = field_anatomy::csv_type_label(field, locale).unwrap_or(match field.ty {
-                FieldType::Text => "Text",
-                FieldType::Boolean => "Boolean",
-                FieldType::FilePath => "FilePath",
-                FieldType::DataTable => "DataTable",
-                FieldType::List => "List",
-                FieldType::Record => "Record",
-                FieldType::Date => "Date",
-                FieldType::BrowserSession => "BrowserSession",
-                _ => "",
+            let kind = field_anatomy::csv_type_label(field, locale).or_else(|| {
+                let words = match field.ty {
+                    FieldType::Text => Msg::Source("Text", "Văn bản"),
+                    FieldType::Boolean => Msg::Source("Yes or no", "Có hoặc không"),
+                    FieldType::FilePath => Msg::Source("File path", "Đường dẫn tệp"),
+                    FieldType::DataTable => Msg::Source("Table", "Bảng"),
+                    FieldType::List => Msg::Source("List", "Danh sách"),
+                    FieldType::Record => Msg::Source("Group of values", "Nhóm giá trị"),
+                    FieldType::Date => Msg::Source("Date", "Ngày"),
+                    FieldType::BrowserSession => Msg::Source("Open browser", "Trình duyệt đang mở"),
+                    _ => return None,
+                };
+                Some(locale.label(words))
             });
-            let hint = if kind.is_empty() {
-                scope.to_owned()
-            } else {
-                format!("{kind} · {scope}")
-            };
+            let hint = kind.map_or_else(|| scope.to_owned(), |kind| format!("{kind} · {scope}"));
             return (
                 format!("{{{}}}", variable_label(variable, names)),
                 Some(hint),

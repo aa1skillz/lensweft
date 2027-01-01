@@ -28,9 +28,6 @@ fn exact_declaration<'a>(
     Some(only)
 }
 
-pub(super) const OUTPUT_LABEL: Msg =
-    Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả");
-
 pub(super) fn output_field_for_entry(entry: &Entry) -> Option<&'static Field> {
     if !std::ptr::eq(entry, &*ENTRY) {
         return None;
@@ -319,7 +316,6 @@ impl Studio {
                 "Báo lỗi nếu đích đã tồn tại",
             ))),
             SavedField::new(saved.output)
-                .name(self.locale.label(OUTPUT_LABEL))
                 .passive("file-write-saved-result-passive")
                 .open(
                     editable_output(draft).map(|_| &*ENTRY),

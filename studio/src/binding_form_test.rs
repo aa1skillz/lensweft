@@ -2610,7 +2610,8 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
             let entry = binding_entry(action).unwrap();
             let label = form_label(entry, entry.fields().next().unwrap(), locale);
             let scope = locale.label(Msg::BindingFromInput);
-            format!("{label} · {{{NAME} · source_b}} · Text · {scope}")
+            let kind = locale.label(Msg::Source("Text", "Văn bản"));
+            format!("{label} · {{{NAME} · source_b}} · {kind} · {scope}")
         });
         assert!(
             accessible(cx, "Button", &expected),
