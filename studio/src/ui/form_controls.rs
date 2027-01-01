@@ -39,11 +39,19 @@ pub(crate) enum Stage {
     Date,
     Amount,
     Compare,
+    TextChange,
+    Scalar,
     Compact,
 }
 
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
+        ("text.trim" | "text.replace", 1) => Stage::TextChange,
+        (
+            "boolean.and" | "boolean.or" | "boolean.not" | "number.add" | "number.subtract"
+            | "number.multiply" | "number.divide" | "number.remainder",
+            1,
+        ) => Stage::Scalar,
         ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
         ("system.wait", 1 | 2) => Stage::Amount,
         ("number.compare" | "date.compare", 1) => Stage::Compare,
@@ -152,6 +160,10 @@ mod tests {
 
     #[test]
     fn stages_are_versioned() {
+        assert_eq!(stage_for("text.replace", 1), Stage::TextChange);
+        assert_eq!(stage_for("text.trim", 1), Stage::TextChange);
+        assert_eq!(stage_for("boolean.and", 1), Stage::Scalar);
+        assert_eq!(stage_for("number.divide", 2), Stage::Compact);
         assert_eq!(stage_for("date.add", 1), Stage::Date);
         assert_eq!(stage_for("date.add", 2), Stage::Compact);
         assert_eq!(stage_for("system.wait", 2), Stage::Amount);

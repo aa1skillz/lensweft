@@ -9260,17 +9260,14 @@ impl Studio {
             "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
-        let mut staged = 0;
-        if lists
-            && !batch
-            && let Some((count, stage)) = stages::render(self, form, locale, theme, window, cx)
-        {
-            body = body.child(stage);
-            staged = count;
+        let mut mounted = stages::Mounted::default();
+        if lists && !batch {
+            let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
+            body = body.children(view);
+            mounted = fields;
         }
         for (i, row) in form.rows.iter().enumerate() {
-            if i < staged {
-                // Keep one scroll item per binding for reveal_row.
+            if mounted.mounts(row.field) {
                 if i > 0 {
                     body = body.child(div().hidden());
                 }

@@ -33,6 +33,8 @@ Reuse rule: reuse an existing component, token or command route before writing a
 
 Studio is a tool people keep open all day. It should read as calm and finished: the work is prominent, the chrome is quiet, and every sentence is one a person would say. Tokens live in `studio/src/style.rs` (`metrics`, `Theme`); use them instead of new numbers or colours. The earlier R3 and R4 drawings no longer bind the look. Their behaviour rules (shared model, typed commands, stable IDs, one undo per change, previews that change nothing) still do.
 
+**Binding previews.** Select the stage by action ID and version. For Trim and Replace, mark the source spans and show the changed text below. Use a left-aligned equation for arithmetic and Boolean operations, stacking long operands. A draft preview only reads the form. An unresolved earlier result keeps its name, an unset Boolean stays unchosen and neither supplies an example value. Preview never writes a binding or grants execution.
+
 **Type.** Segoe UI Variable Text and Display use Windows fallback fonts for each script. The app ships no fonts. Allow a longer label to wrap at the same line height before reducing its size. Keep shortcuts in menus, tooltips and accessible descriptions.
 
 | Use | Token | Weight |

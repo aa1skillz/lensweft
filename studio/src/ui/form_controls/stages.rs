@@ -1,7 +1,44 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "scalar_stage.rs"]
+mod scalar_stage;
+#[path = "text_change.rs"]
+mod text_change;
 use crate::ui::form_controls::{Control, Stage, control_for, stage_for};
+
+/// Only inputs actually represented by the returned view leave the row loop.
+/// The same key may also name an output (e.g. text.trim).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Mounted(&'static [&'static str]);
+
+impl Mounted {
+    pub(super) fn mounts(self, field: &Field) -> bool {
+        field.role == FieldRole::Input && self.0.contains(&field.key)
+    }
+}
+
+const AMOUNT: Mounted = Mounted(&["duration"]);
+const COMPARE: Mounted = Mounted(&["left", "right", "operator"]);
+const DATE: Mounted = Mounted(&["value", "amount", "unit"]);
+
+#[derive(Clone, Copy)]
+struct Errors<'a> {
+    form: &'a BindingForm,
+    refusal: Option<(usize, &'static str)>,
+    theme: Theme,
+}
+
+impl Errors<'_> {
+    fn at(self, key: &str) -> Option<AnyElement> {
+        let (index, reason) = self.refusal?;
+        let field = self.form.rows.get(index)?.field;
+        (field.role == FieldRole::Input && field.key == key).then(|| {
+            inline_configuration_refusal::field_refusal(index, reason, self.theme)
+                .into_any_element()
+        })
+    }
+}
 
 pub(super) fn render(
     studio: &Studio,
@@ -10,25 +47,108 @@ pub(super) fn render(
     theme: Theme,
     window: &Window,
     cx: &Context<Studio>,
-) -> Option<(usize, AnyElement)> {
-    match stage_for(form.entry.id, form.entry.version) {
-        Stage::Date => Some((
-            3,
-            form.date_stage
-                .as_ref()?
-                .view(studio, form, locale, theme, window, cx),
-        )),
-        Stage::Amount if form.entry.wait_v2_insert() && form.rows.first()?.choices.is_empty() => {
-            Some((
-                1,
-                form.wait_display_units
-                    .as_ref()?
-                    .amount_stage(studio, form, locale, theme, cx)?,
-            ))
+    refusal: Option<(usize, &'static str)>,
+) -> (Option<AnyElement>, Mounted) {
+    let errors = Errors {
+        form,
+        refusal,
+        theme,
+    };
+    let view = match stage_for(form.entry.id, form.entry.version) {
+        Stage::TextChange => text_change::render(form, locale, theme, cx),
+        Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
+        Stage::Date => {
+            let Some(date) = &form.date_stage else {
+                return (None, Mounted::default());
+            };
+            return (
+                Some(date.view(studio, locale, theme, window, cx, errors)),
+                DATE,
+            );
         }
-        Stage::Compare => Some((3, compare(studio, form, locale, theme, cx)?)),
+        Stage::Amount
+            if form.entry.wait_v2_insert()
+                && form.rows.first().is_some_and(|r| r.choices.is_empty()) =>
+        {
+            if let Some(view) = form
+                .wait_display_units
+                .as_ref()
+                .and_then(|v| v.amount_stage(studio, form, locale, theme, cx))
+            {
+                return (
+                    Some(
+                        div()
+                            .flex_none()
+                            .child(view)
+                            .children(errors.at("duration"))
+                            .into_any_element(),
+                    ),
+                    AMOUNT,
+                );
+            }
+            None
+        }
+        Stage::Compare => {
+            if let Some(view) = compare(studio, form, locale, theme, cx) {
+                return (
+                    Some(
+                        div()
+                            .flex_none()
+                            .child(view)
+                            .children(COMPARE.0.iter().filter_map(|key| errors.at(key)))
+                            .into_any_element(),
+                    ),
+                    COMPARE,
+                );
+            }
+            None
+        }
         _ => None,
+    };
+    (view, Mounted::default())
+}
+
+#[test]
+fn every_catalog_input_has_one_owner() {
+    use lensweft_catalog::{ENTRIES, Kind, resolve};
+    let mut checked = 0;
+    for entry in ENTRIES {
+        for v in 1..=3 {
+            let Ok(profile) = resolve(entry.id, Some(v)) else {
+                continue;
+            };
+            let Kind::Action(action) = &profile.kind else {
+                continue;
+            };
+            let mounted = match (entry.id, v) {
+                ("date.add", 1) => DATE,
+                ("system.wait", 2) => AMOUNT,
+                ("number.compare", 1) => COMPARE,
+                _ => Mounted::default(),
+            };
+            for key in mounted.0 {
+                assert_eq!(
+                    action
+                        .fields
+                        .iter()
+                        .filter(|f| f.role == FieldRole::Input && f.key == *key)
+                        .count(),
+                    1
+                );
+            }
+            for field in action.fields {
+                let stage_count = mounted
+                    .0
+                    .iter()
+                    .filter(|&&key| key == field.key && field.role == FieldRole::Input)
+                    .count();
+                let rows = usize::from(!mounted.mounts(field));
+                assert_eq!(stage_count + rows, 1, "{}@{v}.{}", entry.id, field.key);
+                checked += usize::from(field.role == FieldRole::Input);
+            }
+        }
     }
+    assert!(checked > 400);
 }
 use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
 use gpui_component::{
@@ -154,12 +274,13 @@ impl DateStage {
     fn view(
         &self,
         studio: &Studio,
-        form: &BindingForm,
         locale: Locale,
         theme: Theme,
         window: &Window,
         cx: &Context<Studio>,
+        errors: Errors<'_>,
     ) -> AnyElement {
+        let form = errors.form;
         let row = &form.rows[0];
         let typed = row.is_typed();
         let offered = studio.offered(form, 0, locale);
@@ -264,6 +385,7 @@ impl DateStage {
                         },
                     ),
             )
+            .children(errors.at("value"))
             .when_some(day, |root, start| {
                 root.child(self.weeks(start, result.unwrap_or(start), locale, theme))
             })
@@ -308,6 +430,8 @@ impl DateStage {
                             })
                     })),
             )
+            .children(errors.at("amount"))
+            .children(errors.at("unit"))
             .when_some(source, |el, source| {
                 el.child(
                     div()
