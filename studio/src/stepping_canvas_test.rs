@@ -95,6 +95,24 @@ fn there(cx: &mut VisualTestContext, selector: &'static str) -> bool {
 }
 
 #[gpui::test]
+fn an_idle_held_canvas_does_not_request_another_frame(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.), quiet());
+    press(cx, "f10");
+    waits_for(&studio, cx, "first");
+    arrive(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.navigation.held.get().is_some());
+        assert!(s.scroll.max_offset().x >= px(1.));
+    });
+    assert!(!there(cx, "sideways-track"));
+    let callbacks = cx.update(|w, c| {
+        w.draw(c).clear(c);
+        w.simulate_next_frame(c)
+    });
+    assert_eq!(callbacks, 0);
+}
+
+#[gpui::test]
 fn the_step_that_waits_stays_at_one_place_of_the_window(app: &mut TestAppContext) {
     let (studio, cx) = mount(
         app,

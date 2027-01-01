@@ -938,7 +938,7 @@ impl Studio {
 
 pub(super) const FAMILY: &str = crate::style::FAMILY;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Shell {
     pub layout: Layout,
     /// What an open form takes of the canvas, at its right.

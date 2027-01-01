@@ -226,7 +226,7 @@ impl Studio {
         &self,
         draft: &Draft,
         node: &Node,
-        uses: &HashMap<&Id, data_page::Uses<'_>>,
+        passed: &[subflow_card::Passed],
         (line, zoom): ((f32, f32), f32),
         theme: Theme,
         cx: &Context<Self>,
@@ -240,7 +240,7 @@ impl Studio {
             .map(|(id, name)| (id, name, lensweft_editor::Scalar::DataTable))
             .collect();
         if tables.is_empty() {
-            tables = subflow_card::passed_on(draft, node, uses);
+            tables = passed.to_vec();
         }
         if tables.is_empty() {
             return None;

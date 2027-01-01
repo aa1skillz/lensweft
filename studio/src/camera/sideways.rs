@@ -150,7 +150,7 @@ impl Studio {
                 // once more when that changes whether the bar is needed.
                 canvas(
                     move |_, w, _| {
-                        if (after_layout.max_offset().x >= px(1.)) != wide {
+                        if !held && (after_layout.max_offset().x >= px(1.)) != wide {
                             w.on_next_frame(move |_, app| {
                                 let _ = owner.update(app, |_, cx| cx.notify());
                             });
