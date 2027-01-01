@@ -27,13 +27,17 @@ use gpui_component::{
 pub(crate) const KIT_SURFACE: &str = "LensweftKit";
 const LOCAL_TABLE_ESCAPE: &str = "LensweftLocalTableEscape";
 const KIT_SEARCH: &str = "LensweftSearch";
-const KIT_WIDGETS: [&str; 6] = [
+const KIT_WIDGETS: [&str; 10] = [
     "Input",
     "DataTable",
     "Dialog",
     "PopupMenu",
     "Popover",
     "PopoverContent",
+    "NumberInput",
+    "Select",
+    "List",
+    "TimeField",
 ];
 
 struct StudioKitStartup(bool);
@@ -154,6 +158,10 @@ pub(crate) fn init_studio_kit(cx: &mut App) {
     let original: Vec<_> = keymap.borrow().bindings().cloned().collect();
     gpui_component::init(cx);
     gpui_component::set_icon_resolver(cx, |path, _| match path {
+        "icons/plus.svg" => Some("plus.svg".into()),
+        "icons/close.svg" => Some("close.svg".into()),
+        "icons/search.svg" => Some("search.svg".into()),
+        "icons/calendar.svg" => Some("calendar.svg".into()),
         "icons/check.svg" => Some("check.svg".into()),
         "icons/chevron-down.svg" => Some("chevron-down.svg".into()),
         "icons/chevron-right.svg" => Some("chevron-right.svg".into()),

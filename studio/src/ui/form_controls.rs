@@ -1,5 +1,7 @@
 //! Presentation only. The enclosing form owns binding admission, drafts and commands.
 
+pub(crate) mod field;
+
 use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
