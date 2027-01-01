@@ -214,8 +214,79 @@ pub(super) struct TableForm {
     preview: Preview,
     /// In a small window: the rows are shown in place of the settings.
     shows_rows: bool,
+    /// There was something to show beside the fields. The room for it stays, so
+    /// that nothing jumps while the settings change.
+    grew: std::cell::Cell<bool>,
     tabs: [FocusHandle; 2],
-    leaving: leaving::Leaving,
+    before: leaving::Before,
+}
+
+impl TableForm {
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// The tables or the file that the step reads, for the card of a new step.
+    pub(super) fn given_words(&self, studio: &Studio, cx: &App) -> Option<String> {
+        if let Kind::Read(read) = &self.kind {
+            let path = match read.typed_path(cx) {
+                Some(path) => path,
+                None => match read.path.value(cx) {
+                    lensweft_editor::workflow::typed_table::RuleValue::Literal(path) => path,
+                    lensweft_editor::workflow::typed_table::RuleValue::Variable(id) => {
+                        return studio.value_name(&id);
+                    }
+                },
+            };
+            return Some(file_form::file_name(&path).to_owned());
+        }
+        let tables = match self.join() {
+            Some(join) => join.sources().map(Id::clone).to_vec(),
+            None => self.place.known.iter().map(|(id, _)| id.clone()).collect(),
+        };
+        let names: Vec<_> = tables
+            .iter()
+            .filter_map(|id| studio.value_name(id))
+            .collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+
+    pub(super) fn made_words(&self, cx: &App) -> Option<String> {
+        let first = self.result.first()?;
+        Some(first.input.read(cx).value().to_owned())
+    }
+
+    /// Two tables side by side.
+    pub(super) fn compares_two(&self) -> bool {
+        matches!(&self.kind, Kind::Join(join) if join.comparison.is_some())
+    }
+
+    /// Rows, code or a text to look at beside the fields. Before there is
+    /// anything the fields stand alone.
+    pub(super) fn shows_more(&self) -> bool {
+        self.grew.get()
+    }
+
+    pub(super) fn settle_room(&self, cx: &App) {
+        let now = match &self.kind {
+            Kind::Script(_) => true,
+            Kind::If(_) => false,
+            Kind::Compose(compose) => compose.has_text(cx),
+            Kind::Formula(formula) => formula.has_answer(),
+            _ => self.preview.shown.is_some(),
+        };
+        if now {
+            self.grew.set(true);
+        }
+    }
+
+    /// Rows come from files that Studio opens only when the user says so.
+    fn has_rows(&self) -> bool {
+        !matches!(
+            self.kind,
+            Kind::Script(_) | Kind::If(_) | Kind::Compose(_) | Kind::Formula(_)
+        )
+    }
 }
 
 /// The settings as the program takes them.
@@ -447,6 +518,10 @@ impl TableForm {
         blocks
     }
 
+    pub(super) fn first_field(&self, cx: &App) -> Option<FocusHandle> {
+        self.blocks(cx).into_iter().flatten().next()
+    }
+
     /// Everything that takes the keyboard, from the top to the end.
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let tabs = self.tabs.iter().cloned();
@@ -454,7 +529,6 @@ impl TableForm {
             .chain(self.script().into_iter().flat_map(|one| one.side_stops(cx)))
             .chain({ self.formula().into_iter() }.flat_map(|one| one.side_stops(cx)))
             .chain(self.preview.stops(cx))
-            .chain(self.leaving.discard.iter().cloned())
             .collect()
     }
 
@@ -463,6 +537,9 @@ impl TableForm {
         let blocks = self.blocks(cx);
         let mut blocks = blocks.iter();
         let held = blocks.position(|stops| stops.iter().any(|stop| stop.is_focused(window)));
+        // The button for the rows follows the last field.
+        let last = self.blocks(cx).len();
+        let held = held.or_else(|| self.preview.see.is_focused(window).then_some(last));
         if let Some(at) = held {
             self.scroll.scroll_to_item(at);
         }
@@ -586,6 +663,12 @@ fn new_result(draft: &Draft, at: usize, name: String, ty: Scalar) -> Variable {
 }
 
 impl Studio {
+    fn value_name(&self, id: &Id) -> Option<String> {
+        let variables = self.document.editable()?.document().variables();
+        let value = variables.iter().find(|value| &value.id == id)?;
+        Some(value.name.clone())
+    }
+
     /// Show the form with these settings: for a step at the place of the popup,
     /// or for the saved step that the popup was opened for.
     fn show_table_form(
@@ -654,10 +737,11 @@ impl Studio {
             scroll: ScrollHandle::new(),
             preview,
             shows_rows,
+            grew: std::cell::Cell::default(),
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            leaving: leaving::Leaving::default(),
+            before: leaving::Before::default(),
         };
-        form.leaving = leaving::Leaving::start(&form, cx);
+        form.before = leaving::Before::of(&form, cx);
         // The first thing that has to be chosen.
         let first = match &form.kind {
             Kind::Join(join) => join.first_focus(),
@@ -673,7 +757,10 @@ impl Studio {
         };
         picker.error = None;
         picker.table_form = Some(form);
-        self.show_chosen_step(window, cx);
+        // A new step shows its own place.
+        if !picker.adds() {
+            self.show_chosen_step(window, cx);
+        }
         self.refresh_preview(cx);
         cx.notify();
     }
@@ -709,7 +796,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn table_form(&self) -> Option<&TableForm> {
+    pub(super) fn table_form(&self) -> Option<&TableForm> {
         self.picker.as_ref()?.table_form.as_ref()
     }
 
@@ -727,7 +814,7 @@ impl Studio {
             && !self.file_busy
             && self.in_memory.is_none()
             && !form.is_composing(cx)
-            && picker.cancel.is_rendered(window)
+            && self.form_is_drawn(picker, window)
             && picker.target.slot == form.place.slot
             && self.table_selection_current()
             && form.place.pin.matches(self)
@@ -751,7 +838,7 @@ impl Studio {
     pub(super) fn table_form_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             form.problem = None;
-            form.leaving.edited = true;
+            form.before.edited = true;
             self.refresh_preview(cx);
             cx.notify();
         }
@@ -761,7 +848,7 @@ impl Studio {
     /// for no rows with it, so those that were stopped do not start again.
     pub(super) fn table_form_settled(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
-            form.leaving.edited |= form.leaving.result_changed(&form.result, cx);
+            form.before.edited |= form.before.result_changed(&form.result, cx);
             form.problem = None;
             if !matches!(form.preview.state, preview::State::Stopped(_)) {
                 self.refresh_preview(cx);
@@ -795,7 +882,7 @@ impl Studio {
         let problem = form.problem.take();
         let before = form.open;
         change(&mut form, window, cx);
-        form.leaving.edited |= setting;
+        form.before.edited |= setting;
         // Opening a list changes no setting.
         let same = form.open != before && form.open.is_some();
         if same {
@@ -832,7 +919,7 @@ impl Studio {
             return;
         };
         let locale = form.place.locale;
-        let destination = form.leaving.pending.clone();
+        let destination = self.picker.as_ref().and_then(|p| p.leaving.pending.clone());
         let result = if self.table_form_current(window, cx) {
             if form.preview.duplicate.is_some() {
                 if let Some(join) = form.join() {
@@ -899,7 +986,7 @@ impl Studio {
         if let Err(problem) = result {
             self.show_form_problem(problem, window, cx);
         } else if let Some(destination) = destination {
-            self.finish_table_form_leave(destination, window, cx);
+            self.finish_form_leave(destination, window, cx);
         }
     }
 
@@ -1154,7 +1241,7 @@ impl Studio {
     }
 
     /// The step of the form in its own words, for the first line of the form.
-    fn table_form_heading(&self, picker: &Picker, form: &TableForm) -> (String, String) {
+    pub(super) fn table_form_heading(&self, picker: &Picker, form: &TableForm) -> (String, String) {
         let locale = form.place.locale;
         let name = locale.label(form.kind.name());
         let saved = picker.saved_table.as_ref().and_then(|target| {

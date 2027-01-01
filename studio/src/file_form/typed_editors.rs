@@ -461,7 +461,7 @@ impl LiteralEditor {
         let name = label(field, locale);
         let input = cx.new(|cx| match kind {
             _ if super::web::field(field, "host") => {
-                TextInput::new(theme, "service.example.invalid", name, cx).with_value(&value)
+                TextInput::new(theme, "api.example.com", name, cx).with_value(&value)
             }
             _ if super::web::field(field, "path") => {
                 TextInput::new(theme, "/orders?limit=20", name, cx).with_value(&value)

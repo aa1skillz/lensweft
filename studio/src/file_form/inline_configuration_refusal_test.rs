@@ -11,6 +11,7 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(app);
     });
     let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     test.simulate_resize(size(px(352.), px(490.)));
     test.simulate_accessibility_activation();
     studio.update_in(test, |s, w, app| {
@@ -151,7 +152,7 @@ fn configuration_refusals_follow_exact_file_input_and_output(cx: &mut TestAppCon
 
     click(test, "commit-insert");
     studio.read_with(test, |s, app| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         assert_eq!(snapshot(s, app).1, before.1 + 1);
         let d = s.document.editable().unwrap();
         let Some(Node::Action {

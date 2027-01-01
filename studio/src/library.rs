@@ -26,7 +26,7 @@ mod test_presses;
 pub(super) use test_presses::{double_click, toggle_every_action};
 
 #[path = "library/discovery.rs"]
-mod discovery;
+pub(in crate::studio) mod discovery;
 pub(super) use discovery::*;
 
 pub(super) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
@@ -370,12 +370,12 @@ struct LibraryQueryFields {
 }
 
 impl Studio {
+    /// What the list has for these words when it shows everything.
     fn library_catalog_results(&self, cx: &App) -> Vec<&'static Entry> {
-        Filter {
-            locale: self.locale,
-            group: self.library_family(),
-        }
-        .results(self.library_search.value(cx))
+        let (locale, group) = (self.locale, self.library_family());
+        let query = self.library_search.value(cx);
+        let found = Filter { locale, group }.results(query);
+        listed(found, true, group.is_none(), query, locale)
     }
 
     /// The list offers what runs. The filter menu shows the rest too.
@@ -487,7 +487,7 @@ impl Studio {
     }
 
     pub(super) fn move_library(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked(cx)
+        if self.list_waits(cx)
             || self.document.editable().is_none()
             || !self.show_panel(Panel::Actions, window)
         {
@@ -525,7 +525,7 @@ impl Studio {
 
     fn library_search_navigation_current(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
-            && !self.blocked(cx)
+            && !self.list_waits(cx)
             && self.show_panel(Panel::Actions, window)
             && !self.library_search.is_composing(cx)
             && self.workbench.drag.is_none()
@@ -843,22 +843,19 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let target = draft.target_after_selection();
-        self.configure_library_entry(entry, revision, target, window, cx);
+        self.configure_library_entry(entry, revision, None, window, cx);
     }
 
+    /// A drop names its `place`. A press in the list names none.
     pub(super) fn configure_library_entry(
         &mut self,
         entry: &'static Entry,
         revision: u64,
-        target: Target,
+        place: Option<Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx)
+        if self.list_waits(cx)
             || !self.show_panel(Panel::Actions, window)
             || !self
                 .library_results(cx)
@@ -870,18 +867,37 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        if &target.slot.workflow != draft.document().id() {
+        if { place.as_ref() }.is_some_and(|it| &it.slot.workflow != draft.document().id()) {
             return;
         }
-        let target = match draft.drop_target(target, revision) {
-            Ok(target) => target,
-            Err(message) => {
-                self.set_status(message, true);
-                cx.notify();
-                return;
-            }
+        let named = match place.map(|place| draft.drop_target(place, revision)) {
+            Some(Err(message)) => return self.refuse_drop(message, cx),
+            Some(Ok(place)) => Some(place),
+            None => None,
+        };
+        if self.form_is_open() {
+            // Without a place of its own, the new step goes where the one that
+            // is filled in would go.
+            let adds = self.picker.as_ref().filter(|picker| picker.adds());
+            let place = named.or_else(|| adds.map(|picker| picker.target.clone()));
+            let place = place.map(Box::new);
+            self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
+            return;
+        }
+        let target = match named {
+            Some(place) => place,
+            None => match draft.drop_target(draft.target_after_selection(), revision) {
+                Ok(place) => place,
+                Err(message) => return self.refuse_drop(message, cx),
+            },
         };
         self.stage_entry(entry, target, window, cx);
+    }
+
+    /// The place is not there any more. The step goes to no other one.
+    pub(super) fn refuse_drop(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.set_status(message, true);
+        cx.notify();
     }
 
     /// Validate the actual destination for both the pointer and keyboard paths.
@@ -942,7 +958,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if self.blocked(cx) {
+        if self.list_waits(cx) {
             return element;
         }
         let in_loop = target.in_loop();
@@ -971,7 +987,7 @@ impl Studio {
                     this.configure_library_entry(
                         drag.entry,
                         drag.revision,
-                        target.clone(),
+                        Some(target.clone()),
                         window,
                         cx,
                     );
@@ -1563,7 +1579,7 @@ mod family_navigation_view_tests {
             draw(cx);
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(row.is_focused(w) && row.is_rendered(w) && s.picker.is_none());
+                assert!(row.is_focused(w) && row.is_rendered(w) && s.no_open_form());
                 assert_eq!(s.library_search.value(c), "text");
             });
             assert_eq!(studio.read_with(cx, snapshot), before);
@@ -1637,7 +1653,7 @@ mod family_navigation_view_tests {
             }
             toggle_library(cx);
 
-            // This action cannot be added, so it is not in the list at first.
+            // This action cannot be added, so no list has it.
             toggle_every_action(&studio, cx);
             cx.simulate_input("browser.back");
             settle(cx);
@@ -1645,53 +1661,14 @@ mod family_navigation_view_tests {
                 let s = studio.read(c);
                 let search = s.library_search.focus_handle(c);
                 assert!(search.is_focused(w) && search.is_rendered(w));
-                let rows = s.library_results(c);
-                let [entry] = rows.as_slice() else {
-                    panic!("SETUP: exact view-only browser action match");
-                };
-                assert_eq!(entry.id, "browser.back");
+                assert!(s.library_show_all && s.library_results(c).is_empty());
+                let entry = crate::catalog::registered_entry("browser.back", 1).unwrap();
                 assert!(!entry.can_insert());
                 let title = locale.label(entry.title);
-                let group = locale.label(entry.group.labels());
-                let passive_name = format!("{title} · {}", locale.label(Msg::ViewOnly));
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                let nodes = tree["nodes"].as_object().unwrap();
-                assert_eq!(
-                    nodes
-                        .values()
-                        .filter(|node| {
-                            node["aria"]["role"] == "Heading"
-                                && node["aria"]["level"] == 3
-                                && node["aria"]["label"] == group
-                        })
-                        .count(),
-                    1,
-                    "the catalog grouping must be navigable as a heading"
-                );
-                let labels: Vec<_> = nodes
-                    .values()
-                    .filter(|node| node["aria"]["label"] == passive_name)
-                    .collect();
-                assert_eq!(
-                    labels.len(),
-                    1,
-                    "the complete name and availability are one node"
-                );
-                assert_eq!(labels[0]["aria"]["role"], "Label");
-                assert!(
-                    labels[0]["aria"]["on_action"]
-                        .as_array()
-                        .is_none_or(|actions| actions
-                            .iter()
-                            .all(|action| { action != "Click" && action != "Focus" })),
-                    "view-only must not be advertised as a button or focus stop"
-                );
-                assert!(!nodes.values().any(|node| {
-                    node["aria"]["role"] == "Button"
-                        && node["aria"]["label"]
-                            .as_str()
-                            .is_some_and(|label| label.starts_with(title))
+                assert!(!tree["nodes"].as_object().unwrap().values().any(|node| {
+                    { node["aria"]["label"].as_str() }.is_some_and(|label| label.starts_with(title))
                 }));
                 let d = s.document.editable().unwrap();
                 (
@@ -1704,7 +1681,7 @@ mod family_navigation_view_tests {
             press(cx, "enter");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none() && search.is_focused(w));
+                assert!(s.no_open_form() && search.is_focused(w));
                 assert_eq!(s.library_search.value(c), "browser.back");
             });
 
@@ -1726,7 +1703,7 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(s.library_rows[&("text.trim", 1)].is_focused(w));
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "text.trim");
@@ -1787,14 +1764,14 @@ mod family_navigation_view_tests {
             assert!(cx.debug_bounds("library-clear-search").is_some());
             assert!(cx.debug_bounds("library-show-view-only").is_none());
             cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("browser.back");
+            cx.simulate_input("file.mkdir");
             cx.simulate_keystrokes("home shift-right");
             cx.run_until_parked();
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.library_results(c).is_empty());
                 assert!(matches!(s.library_catalog_results(c).as_slice(), [entry]
-                    if entry.id == "browser.back" && !entry.can_insert()));
+                    if entry.id == "file.mkdir" && entry.can_insert() && !runs(entry)));
             });
             assert!(cx.debug_bounds("library-clear-search").is_none());
             let show = cx
@@ -1811,15 +1788,12 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.library_search.focus_handle(c) == search);
-                assert!(s.library_show_all && s.picker.is_none());
-                assert_eq!(s.library_search.value(c), "browser.back");
+                assert!(s.library_show_all && s.no_open_form());
+                assert_eq!(s.library_search.value(c), "file.mkdir");
                 assert_eq!(s.library_search.selection(c), Some((0, 1)));
                 assert!(matches!(s.library_results(c).as_slice(), [entry]
-                    if entry.id == "browser.back" && !entry.can_insert()));
+                    if entry.id == "file.mkdir" && entry.can_insert() && !runs(entry)));
             });
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
-            cx.update(|_, c| assert!(studio.read(c).picker.is_none()));
             cx.simulate_keystrokes("ctrl-a");
             cx.simulate_input("text.trim");
             cx.simulate_keystrokes("enter");
@@ -1838,7 +1812,7 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && search.is_focused(w));
+                assert!(s.no_open_form() && search.is_focused(w));
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
@@ -1919,7 +1893,9 @@ mod family_navigation_view_tests {
                 let s = studio.read(c);
                 let entries = s.library_results(c);
                 assert!(runs > 0 && runs < entries.len());
-                assert!(entries.iter().any(|entry| !entry.can_insert()));
+                // "Every action" adds those that do not run yet. What nobody can
+                // add is in no list.
+                assert!(entries.iter().all(|entry| entry.can_insert()));
             });
             assert!(cx.debug_bounds("library-catalog-inventory").is_none());
             cx.simulate_input("browser.navigate");
@@ -1954,7 +1930,7 @@ mod family_navigation_view_tests {
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     assert_eq!(s.library_results(c).is_empty(), !on);
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert_eq!(s.library_search.value(c), "browser.navigate");
                     assert_eq!(s.library_search.selection(c), Some((0, 1)));
                     assert_eq!(s.library_search.focus_handle(c), search);
@@ -1993,7 +1969,7 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && !s.library_show_all);
+                assert!(s.no_open_form() && !s.library_show_all);
                 assert!(s.library_rows[&("text.trim", 1)].is_focused(w));
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "text.trim");
@@ -2113,7 +2089,7 @@ mod family_navigation_view_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(search.is_focused(w) && search.is_rendered(w) && s.picker.is_none());
+                assert!(search.is_focused(w) && search.is_rendered(w) && s.no_open_form());
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!(s.library_search.selection(c), None);
@@ -2144,7 +2120,7 @@ mod family_navigation_view_tests {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
                 let trim = &s.library_rows[&("text.trim", 1)];
-                assert!(s.picker.is_none() && trim.is_focused(w) && trim.is_rendered(w));
+                assert!(s.no_open_form() && trim.is_focused(w) && trim.is_rendered(w));
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!(d.target_after_selection().slot, slot);
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
@@ -2236,7 +2212,7 @@ mod family_navigation_view_tests {
             let offset = cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(caller.is_focused(w) && caller.is_rendered(w));
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 s.library_scroll.offset()
             });
             let keystroke = gpui::Keystroke::parse("ctrl-up").unwrap();
@@ -2257,7 +2233,7 @@ mod family_navigation_view_tests {
                 assert_eq!(s.library_scroll.offset(), offset);
                 assert_eq!(d.target_after_selection().slot, slot);
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
             });
             cx.simulate_keystrokes("ctrl-a");
             cx.simulate_input("text.trim");
@@ -2292,7 +2268,7 @@ mod family_navigation_view_tests {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
                 let trim = &s.library_rows[&("text.trim", 1)];
-                assert!(s.picker.is_none() && trim.is_focused(w) && trim.is_rendered(w));
+                assert!(s.no_open_form() && trim.is_focused(w) && trim.is_rendered(w));
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!(d.target_after_selection().slot, slot);
@@ -2384,7 +2360,7 @@ mod family_navigation_view_tests {
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.picker.is_none() && search.is_focused(w));
+            assert!(s.no_open_form() && search.is_focused(w));
             assert_eq!(s.library_search.value(c), "text");
             assert_eq!(s.library_search.selection(c), Some((0, 1)));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
@@ -2477,7 +2453,7 @@ mod family_navigation_view_tests {
                     let mut row = s.library_scroll.bounds_for_item(slot).unwrap();
                     row.origin += s.library_scroll.offset();
                     assert!(s.library_scroll.bounds().contains(&row.center()));
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                 });
             }
             cx.simulate_keystrokes("ctrl-up");
@@ -2596,7 +2572,7 @@ mod family_navigation_view_tests {
         assert!(cx.debug_bounds(marker(first)).is_none());
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(search.is_focused(w) && s.picker.is_none());
+            assert!(search.is_focused(w) && s.no_open_form());
         });
         cx.update(|w, c| {
             studio
@@ -2614,7 +2590,7 @@ mod family_navigation_view_tests {
             // It lies over the first row of the list, not in a strip of its own.
             let view = s.library_scroll.bounds();
             assert!(pinned.top() == view.top() && pinned.size.height < px(36.));
-            assert!(search.is_focused(w) && s.picker.is_none());
+            assert!(search.is_focused(w) && s.no_open_form());
         });
         cx.simulate_input("text.trim");
         cx.run_until_parked();
@@ -2668,7 +2644,7 @@ mod family_navigation_view_tests {
             cx.simulate_keystrokes("ctrl-pagedown ctrl-pageup");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(search.is_focused(w) && s.picker.is_none());
+                assert!(search.is_focused(w) && s.no_open_form());
                 assert_eq!(s.library_search.value(c), "text.trim");
             });
             cx.simulate_keystrokes("ctrl-a backspace");
@@ -2692,7 +2668,7 @@ mod family_navigation_view_tests {
                     assert!(focus.is_focused(w) && focus.is_rendered(w));
                     let viewport = s.library_scroll.bounds();
                     assert!(viewport.contains(&row.center()));
-                    assert!(s.library_search.value(c).is_empty() && s.picker.is_none());
+                    assert!(s.library_search.value(c).is_empty() && s.no_open_form());
                     let draft = s.document.editable().unwrap();
                     assert_eq!(
                         (draft.workflow_bytes(), draft.editor().history_state()),
@@ -2798,7 +2774,7 @@ mod empty_clear_tests {
                 assert!(search.is_rendered(w) && search.is_focused(w));
                 assert_eq!(workflow.original_bytes(), FUTURE);
                 assert!(s.library_results(c).is_empty());
-                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+                assert!(s.no_open_form() && s.settings.is_none() && !s.file_busy);
                 (s.document_session.clone(), search)
             });
             let hit = cx
@@ -2841,7 +2817,7 @@ mod empty_clear_tests {
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "");
                 assert!(!s.library_results(c).is_empty());
-                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+                assert!(s.no_open_form() && s.settings.is_none() && !s.file_busy);
             });
             cx.simulate_input("text.replace");
             refresh(cx);
@@ -2865,7 +2841,7 @@ mod empty_clear_tests {
                 };
                 assert!(Rc::ptr_eq(&session, &s.document_session));
                 assert_eq!(workflow.original_bytes(), FUTURE);
-                assert!(s.picker.is_none() && s.settings.is_none() && !s.file_busy);
+                assert!(s.no_open_form() && s.settings.is_none() && !s.file_busy);
             });
             assert!(!cx.did_prompt_for_paths());
         }
@@ -2947,7 +2923,7 @@ mod empty_clear_tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 assert_eq!(s.library_search.value(c), "other unknown scope / text.trim");
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
             });
             if dark {
                 cx.simulate_click(fresh.center(), Default::default());
@@ -2969,7 +2945,7 @@ mod empty_clear_tests {
                         .iter()
                         .any(|entry| entry.id == "text.trim" && entry.can_insert())
                 );
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(d.target_after_selection().slot, slot);
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
@@ -2988,7 +2964,7 @@ mod empty_clear_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && s.library_rows[&("text.trim", 1)].is_focused(w));
+                assert!(s.no_open_form() && s.library_rows[&("text.trim", 1)].is_focused(w));
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });

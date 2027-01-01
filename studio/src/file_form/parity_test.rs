@@ -1,7 +1,9 @@
 use super::*;
 
 const ACTIONS: [&str; 2] = ["text.trim", "text.replace"];
-const COMMON_SOURCES: &[&str] = &["input_text", "other_input", "prior_output"];
+/// Inputs of the workflow, then every earlier text result: the values a step
+/// makes for itself are among them.
+const COMMON_SOURCES: &[&str] = &["input_text", "other_input", "prior_output", "local_text"];
 
 fn literal(value: &str) -> Value {
     json!({"kind": "literal", "value": {"type": "Text", "value": value}})
@@ -114,7 +116,8 @@ fn assert_text_sources(
 fn stage_prior_output(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     dv21_click(cx, "ea-text-mode-0");
     // The two workflow Inputs precede the first earlier result.
-    for _ in COMMON_SOURCES {
+    let prior = COMMON_SOURCES.iter().position(|id| *id == "prior_output");
+    for _ in 0..=prior.unwrap() {
         dv21_click(cx, "ea-text-variable-0");
     }
     assert_prior_selected(studio, cx);
@@ -172,7 +175,13 @@ fn trim_replace_text_sources_match_add_and_undo(cx: &mut TestAppContext) {
             &studio,
             cx,
             action,
-            &["input_text", "other_input", "prior_output", "own_output"],
+            &[
+                "input_text",
+                "other_input",
+                "prior_output",
+                "own_output",
+                "local_text",
+            ],
         );
         stage_prior_output(&studio, cx);
         if action == "text.replace" {
@@ -347,15 +356,16 @@ fn trim_replace_edit_all_cycles_sources_against_the_staged_destination(cx: &mut 
             );
         });
 
-        for source in ["input_text", "other_input", "input_text"] {
+        for source in ["local_text", "input_text", "other_input", "local_text"] {
             dv21_click(cx, "ea-text-variable-0");
             studio.read_with(cx, |s, _| {
                 assert_eq!(dv21_form(s).rows[0].selected().unwrap().0.as_str(), source);
             });
         }
         destination(cx, "own_output");
-        dv21_click(cx, "ea-text-variable-0");
-        dv21_click(cx, "ea-text-variable-0");
+        for _ in 0..3 {
+            dv21_click(cx, "ea-text-variable-0");
+        }
         assert_prior_selected(&studio, cx);
         assert!(cx.debug_bounds("r4-prior-text-conflict").is_none());
         assert_eq!(snapshot(&studio, cx), before);

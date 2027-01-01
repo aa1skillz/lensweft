@@ -219,7 +219,7 @@ mod tests {
             assert!(cx.debug_bounds("library-catalog-inventory").is_none());
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(search.is_focused(w) && s.picker.is_none());
+                assert!(search.is_focused(w) && s.no_open_form());
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.workflow_bytes(), wire);
                 assert_eq!(d.editor().history_state(), history);
@@ -351,7 +351,7 @@ mod tests {
             assert_eq!(draft.workflow_bytes(), authored);
             assert_eq!(draft.editor().history_state(), history);
             assert_eq!(draft.editor().undo_depth(), undo);
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
         });
     }
 }

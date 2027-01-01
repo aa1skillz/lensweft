@@ -95,7 +95,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     test.simulate_keystrokes("shift-right shift-right shift-right");
     draw(test);
     test.update(|w, c| w.focus(&studio.read(c).separators[Side::Right as usize].clone(), c));
-    test.simulate_keystrokes("shift-left shift-left shift-left shift-left shift-left");
+    test.simulate_keystrokes("shift-left shift-left left left");
     draw(test);
     studio.read_with(test, |s, _| {
         assert_eq!(s.workbench.pref(Side::Left).size, 344);

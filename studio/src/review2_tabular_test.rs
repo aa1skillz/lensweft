@@ -43,7 +43,7 @@ fn reopening_a_one_column_deduplicate_keeps_the_keyboard_in_the_form(app: &mut T
     let owned = cx.update(|w, c| w.focused(c).is_some_and(|focus| focus.is_rendered(w)));
     cx.simulate_keystrokes("escape");
     settle(cx);
-    let closed = studio.read_with(cx, |s, _| s.picker.is_none());
+    let closed = studio.read_with(cx, |s, _| s.no_open_form());
     assert!(
         owned,
         "FOCUS_LOST_ON_REOPEN: no painted control has focus; Escape closed the form: {closed}"

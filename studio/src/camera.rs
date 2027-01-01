@@ -46,9 +46,6 @@ pub(super) fn after_designer_layout(
     cx.on_next_frame(w, move |_, w, c| c.on_next_frame(w, action));
 }
 
-/// Around the controls of the canvas.
-pub(super) const CONTROLS_ROOM: f32 = footer::VERTICAL_SPACE;
-
 const MIN: f32 = 0.4;
 const READABLE_FIT_MIN: f32 = 0.75;
 const MAX: f32 = 2.;
@@ -2300,8 +2297,7 @@ impl Studio {
     ) -> impl IntoElement {
         // Leave a small gap for the focus ring.
         let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
-        // The row goes on into the canvas, also below Properties.
-        let room = shell.layout.canvas.w as f32 + shell.corner;
+        let room = shell.layout.canvas.w as f32;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
         let partial = fit_feedback.filter(|(_, partial)| *partial);
         let fit_return = self.presented_fit_return(scale.is_some() && room >= 224., cx);
@@ -2312,7 +2308,7 @@ impl Studio {
         let overview = self.overview_hud(
             scale.is_some(),
             shell.graph_viewport(),
-            (shell.corner, height, footer.cell),
+            (height, footer.cell),
             theme,
             cx,
         );
@@ -3682,11 +3678,7 @@ mod selection_fit_tests {
             ] {
                 cx.simulate_resize(size(px(width), px(height)));
                 draw(cx);
-                // One row, in the canvas or in the free corner below Properties.
-                let below = cx.update(|w, c| {
-                    let shell = studio.read(c).measure_shell(w, c.text_scale_factor());
-                    shell.corner
-                });
+                // One row at the end of the canvas, beside the right panel.
                 let (pane, canvas) =
                     studio.read_with(cx, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
                 let bar = cx.debug_bounds("camera-footer").unwrap();
@@ -3695,7 +3687,7 @@ mod selection_fit_tests {
                 let footer = cx.debug_bounds("designer-camera-strip").unwrap();
                 assert!(!footer.intersects(&pane), "{width}: {bar:?}");
                 assert!(footer.contains(&bar.center()));
-                assert!(bar.right() <= canvas.right() + px(below - 6.));
+                assert!(bar.right() <= canvas.right() - px(6.));
                 assert!(bar.bottom() <= footer.bottom() && footer.bottom() <= canvas.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
                 let mut order = vec![
@@ -5322,11 +5314,7 @@ mod r3_aperture_producer_witness {
             let (pane, canvas) =
                 studio.read_with(test, |s, _| (s.flow_bounds().unwrap(), s.scroll.bounds()));
             assert!(!bar.intersects(&pane));
-            let below = test.update(|w, c| {
-                let s = studio.read(c);
-                s.measure_shell(w, c.text_scale_factor()).corner
-            });
-            assert!(bar.right() <= canvas.right() + px(below));
+            assert!(bar.right() <= canvas.right());
             test.simulate_click(ret.center(), Default::default());
             draw(test);
             assert!(test.debug_bounds("view.return-from-local-fit").is_none());
@@ -5411,7 +5399,7 @@ mod r3_aperture_producer_witness {
         let state = |cx: &mut VisualTestContext| {
             studio.read_with(cx, |s, c| {
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && s.reorder.is_none() && !c.has_active_drag());
+                assert!(s.no_open_form() && s.reorder.is_none() && !c.has_active_drag());
                 (
                     d.workflow_bytes(),
                     d.editor().history_state(),

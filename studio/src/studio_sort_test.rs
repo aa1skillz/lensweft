@@ -156,7 +156,7 @@ fn native_sort_defines_stages_applies_saves_undoes_and_cold_opens_without_author
         click(cx, "table-form-apply");
         let committed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(draft.editor().undo_depth(), before.1 + 1);
             let body = draft.document().body();
             let Node::Action { id, action } = &body[0] else {
@@ -224,7 +224,7 @@ fn native_sort_defines_stages_applies_saves_undoes_and_cold_opens_without_author
                 .expect("exact saved form reopens without any provider");
             assert_eq!(draft.workflow_bytes(), committed);
             assert_eq!(draft.editor().undo_depth(), 0);
-            assert!(s.tabular_metadata.is_none() && s.picker.is_none());
+            assert!(s.tabular_metadata.is_none() && s.no_open_form());
         });
         assert_eq!(std::fs::read(path).unwrap(), committed);
     }

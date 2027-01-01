@@ -43,7 +43,7 @@ impl Side {
     pub fn range(self) -> (i32, i32, i32) {
         match self {
             Side::Left => (200, 360, 248),
-            Side::Right => (260, 440, 310),
+            Side::Right => (300, 480, 360),
             Side::Bottom => (100, 300, 180),
         }
     }
@@ -718,6 +718,8 @@ mod tests {
 
     #[test]
     fn shared_vectors_match_js_model() {
+        // The form of a step needs 300 px, so a drag stops there and not at the
+        // 260 px of the first model.
         let text = include_str!("workbench/layout-vectors.json");
         let v: Value = serde_json::from_str(text).unwrap();
         let cases = v["cases"].as_array().unwrap();
@@ -797,10 +799,10 @@ mod tests {
             .toggle_panel(Side::Right, 1366, 768)
             .begin_drag(Side::Right)
             .drag_to(-500);
-        assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 260);
+        assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 300);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drag"));
-        assert_eq!(s.pref(Side::Right).size, 310);
+        assert_eq!(s.pref(Side::Right).size, 360);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drawer"));
         let (s, c) = s.escape();
@@ -884,7 +886,7 @@ mod r4_closed_panel_tests {
     fn a_wider_right_dock_takes_its_width_from_the_canvas() {
         let properties = State::default().solve_r4(1366, 768);
         let data = State::default().with_right_dock(414).solve_r4(1366, 768);
-        assert_eq!(properties.panel(Side::Right).size, 310);
+        assert_eq!(properties.panel(Side::Right).size, 360);
         assert_eq!(data.panel(Side::Right).size, 414);
         assert!(data.canvas.w < properties.canvas.w);
     }

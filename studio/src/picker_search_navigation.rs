@@ -22,8 +22,9 @@ impl ConfigurationReturn {
             && picker.target.slot == self.target.slot
             && picker.action_preview.is_none()
             && match &picker.phase {
-                Phase::Bindings(form) => !form.editing(),
+                Phase::Bindings(form) => !form.of_step(),
                 Phase::Loop(form) => !form.editing(),
+                Phase::Configure(_, form) => !form.changes_step(),
                 _ => false,
             }
             && !picker.is_composing(cx)
@@ -116,7 +117,7 @@ impl Studio {
             )
         } else {
             (
-                Msg::Source("Back to results", "Về kết quả"),
+                Msg::Source("Search again", "Tìm lại"),
                 Msg::Source(
                     "Discard this unadded configuration and return to the same search.",
                     "Bỏ cấu hình chưa thêm này và trở về cùng nội dung tìm kiếm.",
@@ -134,10 +135,12 @@ impl Studio {
             .debug_selector(|| "picker-configuration-back".into())
             .track_focus(&back.button)
             .key_context("ActivateChoice")
-            .px_1()
+            .size(px(adaptive::TOGGLE))
+            .justify_center()
             .aria_label(label)
             .aria_description(reason)
-            .child(label)
+            .tooltip(commands::tip(theme, label))
+            .child(Icon::Search.glyph(theme.muted))
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                 s.back_from_configuration(&key, w, c);
             }))
@@ -386,7 +389,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let draft = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(
                     (draft.workflow_bytes(), draft.editor().history_state()),
                     original
@@ -516,9 +519,8 @@ mod tests {
                 cx.simulate_click(back.center(), Default::default());
                 settle(cx);
             } else {
-                for _ in 0..3 {
-                    press(cx, "shift-tab", false);
-                }
+                // The way back stands in the head, before the first field.
+                press(cx, "shift-tab", false);
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     assert!(
@@ -562,7 +564,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -640,7 +642,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
-                    s.picker.is_none(),
+                    s.no_open_form(),
                     "Cancel closes, rather than returning to live results"
                 );
                 assert!(origin.is_focused(w) && origin.is_rendered(w));

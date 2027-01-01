@@ -164,12 +164,12 @@ impl Studio {
             .locale
             .label(Msg::Source("Open subflow", "Mở quy trình con"));
         let button = Parts::new(self.theme(), Density::Compact)
-            .action("open-subflow", Button::Primary, title)
+            .action("open-subflow", Button::Secondary, title)
             .debug_selector(|| "open-subflow".into())
             .track_focus(&self.open_subflow_focus)
             // Resolve edits on activation before focus-out can advance the pinned revision.
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .child(Icon::Canvas.glyph(self.theme().accent_on))
+            .child(Icon::Canvas.glyph(self.theme().muted))
             .child(title);
         in_memory_run::pressed(button, cx, move |studio, w, c| {
             if pin.matches(studio) && studio.open_subflow_focus.is_rendered(w) && {

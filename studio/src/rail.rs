@@ -164,7 +164,7 @@ impl Render for RailTip {
 
 impl Studio {
     pub(super) fn focus_workflow(&self, window: &mut Window, cx: &mut App) {
-        if self.picker.is_some() || self.menu.is_some() {
+        if self.form_waits(cx) || self.menu.is_some() {
             return;
         }
         if let Some(edit) = &self.property {

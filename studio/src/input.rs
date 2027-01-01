@@ -64,6 +64,8 @@ pub struct TextInput {
     label: &'static str,
     accessible_name: Option<SharedString>,
     path_focus: Option<[gpui::Subscription; 2]>,
+    /// A file: its name stands first while nobody types here.
+    names_file: bool,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
     log_query: bool,
@@ -73,6 +75,8 @@ pub struct TextInput {
     logical_line_navigation: bool,
     // Up to three lines, as tall as the text. Other hosts always show three.
     fit_lines: bool,
+    /// One line that grows with the text, up to four.
+    grows: bool,
     inline_slot: bool,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
@@ -122,6 +126,7 @@ impl TextInput {
             label,
             accessible_name: None,
             path_focus: None,
+            names_file: false,
             selected_range: 0..0,
             typed_brace: None,
             log_query: false,
@@ -130,6 +135,7 @@ impl TextInput {
             multiline: false,
             logical_line_navigation: false,
             fit_lines: false,
+            grows: false,
             inline_slot: false,
             field: None,
             lead: 12.,
@@ -194,15 +200,25 @@ impl TextInput {
     ) -> Self {
         let mut input =
             Self::multiline(theme, value, label, label, cx).with_initial_caret(value.len());
-        let focus = &input.focus_handle;
-        input.path_focus = Some([
+        input.names_file(window, cx);
+        input
+    }
+
+    /// The same for a field of a form.
+    pub(crate) fn for_a_file(mut self) -> Self {
+        self.names_file = true;
+        self
+    }
+
+    fn names_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = &self.focus_handle;
+        self.path_focus = Some([
             cx.on_focus_in(focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(focus, window, |this, _, _, cx| {
                 this.last_layout.clear();
                 cx.notify();
             }),
         ]);
-        input
     }
 
     pub fn multiline(
@@ -244,9 +260,17 @@ impl TextInput {
         cx.notify();
     }
 
+    /// A field of a form is as high as the text in it.
+    pub(crate) fn grow_with_text(&mut self) {
+        self.grows = true;
+    }
+
     fn visible_lines(&self) -> usize {
         if self.path_focus.is_some() {
             return 1;
+        }
+        if self.multiline && self.grows && !self.fit_lines {
+            return self.content.split('\n').take(4).count();
         }
         match (self.multiline, self.fit_lines) {
             (false, _) => 1,
@@ -412,6 +436,12 @@ impl TextInput {
         self.selection_reversed = false;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    /// Who goes on with a saved text writes after it.
+    pub(crate) fn caret_to_end(&mut self) {
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
     }
 
     pub(crate) fn clear_if_current(
@@ -1186,6 +1216,9 @@ impl Render for TextInput {
         // The system can change its colours while someone is typing here.
         self.theme = crate::ui::shown_theme(cx).unwrap_or(self.theme);
         let theme = self.theme;
+        if self.names_file && self.path_focus.is_none() {
+            self.names_file(window, cx);
+        }
         let summary = (self.path_focus.is_some()
             && !self.focus_handle.is_focused(window)
             && !self.content.is_empty())
@@ -1203,6 +1236,9 @@ impl Render for TextInput {
             .items_center()
             .h(px(
                 match (self.fit_lines, self.multiline, self.path_focus.is_some()) {
+                    (false, true, false) if self.grows => {
+                        36. + 20. * (self.visible_lines() - 1) as f32
+                    }
                     (true, _, _) => metrics::BUTTON + 20. * (self.visible_lines() - 1) as f32,
                     (false, true, false) => 76.,
                     _ => 36.,
@@ -1249,17 +1285,16 @@ impl Render for TextInput {
             .rounded(px(metrics::CONTROL_RADIUS))
             // Its edge is what says that one can type here.
             .border_color(rgb(theme.field_edge))
-            .bg(rgb(theme.canvas))
+            .bg(rgb(theme.workspace))
             .when_some(self.field, |input, room| {
                 input
                     .pl(px(self.lead))
                     .pr(px(room))
-                    .bg(rgb(theme.workspace))
                     .hover(move |style| style.border_color(rgb(theme.ink)))
             })
             .when_else(
                 self.inline_slot,
-                |el| el.border_0().px_0().bg(rgb(theme.workspace)),
+                |el| el.border_0().px_0(),
                 |el| el.focus(move |style| theme.typing(style)),
             )
             .line_height(px(20.))

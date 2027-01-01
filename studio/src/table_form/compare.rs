@@ -136,12 +136,13 @@ pub(in crate::studio::table_form) struct CompareForm {
     pub(super) unavailable: [Option<Msg>; 2],
 }
 
+/// Whether the left out columns were agreed to is a question before Apply, and
+/// no setting: the step does not keep it.
 #[derive(PartialEq)]
 pub(in crate::studio::table_form) struct DraftInputs {
     rows: CompareRows,
     columns: Vec<([Option<ColumnRef>; 2], JoinCompare)>,
     names: Vec<String>,
-    accepts_columns: bool,
 }
 
 /// Unambiguous names in first-table order with the same rules as suggestions.
@@ -463,7 +464,6 @@ impl CompareForm {
                 .map(|value| (value.pair.columns.clone(), value.pair.compare))
                 .collect(),
             names: self.names().map(|name| name.text(cx).to_owned()).collect(),
-            accepts_columns: self.columns_accepted || self.too_many == Some(false),
         }
     }
 
@@ -1189,7 +1189,7 @@ impl Studio {
                                 compare.columns_accepted = true;
                                 window.focus(&compare.add_value_focus, cx);
                                 form.problem = None;
-                                form.leaving.edited = true;
+                                form.before.edited = true;
                                 cx.notify();
                             }
                         }));

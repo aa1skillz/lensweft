@@ -25,6 +25,7 @@ fn mount(
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
     let wire = json!({
@@ -202,12 +203,7 @@ fn log_brace_drag_empty_keeps_literal_and_shows_no_data(app: &mut TestAppContext
     assert_picker_below(
         cx,
         "log-add-fields",
-        &[
-            "log-add-heading",
-            "log-add-message-label",
-            "cancel-insert",
-            "commit-insert",
-        ],
+        &["log-add-message-label", "cancel-insert", "commit-insert"],
     );
     assert!(cx.debug_bounds("log-data-empty").is_some());
     assert!(
@@ -243,7 +239,7 @@ fn log_brace_drag_add_card_edit_and_properties_repeat_typed_values(app: &mut Tes
     assert_picker_below(
         cx,
         "log-add-fields",
-        &["log-add-heading", "log-add-message-label", "cancel-insert"],
+        &["log-add-message-label", "cancel-insert"],
     );
     for choice in ["log-choice-0", "log-choice-1", "log-choice-2"] {
         assert!(cx.debug_bounds(choice).is_some());
@@ -383,7 +379,7 @@ fn mount_wrapped_log_add(app: &mut TestAppContext) -> (Entity<Studio>, &mut Visu
     cx.simulate_resize(size(px(640.), px(430.)));
     draw(cx);
     for literal in [
-        "Prepare the review data before composing this message ".to_owned(),
+        "Prepare the review data before composing this message, and send it to everybody who asked for it ".to_owned(),
         "W".repeat(240),
     ] {
         cx.simulate_input(&literal);

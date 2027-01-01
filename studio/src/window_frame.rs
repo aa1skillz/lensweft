@@ -253,16 +253,27 @@ impl Studio {
                     .occlude()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(self.bar_height.get()))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(dialog),
-            )
+            .child(self.under_bar(dialog))
             .into_any_element()
+    }
+
+    /// A form in the right panel stands beside the workflow: the bar above it
+    /// goes on working, and so does everything on it.
+    pub(super) fn beside_bar(&self, form: impl IntoElement) -> AnyElement {
+        match self.own_frame {
+            true => self.under_bar(form).into_any_element(),
+            false => form.into_any_element(),
+        }
+    }
+
+    fn under_bar(&self, child: impl IntoElement) -> Div {
+        div()
+            .absolute()
+            .top(px(self.bar_height.get()))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .child(child)
     }
 
     /// Lies under everything on the bar. Whatever acts has to cover it.

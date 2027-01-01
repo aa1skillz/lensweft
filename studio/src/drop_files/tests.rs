@@ -559,7 +559,7 @@ fn the_rule_in_the_head_of_results_is_one_edit_and_compares_again(app: &mut gpui
     wait_until(cx, second, |cx| says(cx).contains(second));
     assert!(cx.debug_bounds("results-use-rule").is_none());
     studio.read_with(cx, |studio, _| {
-        assert!(studio.picker.is_none(), "the form of the step was not left");
+        assert!(studio.no_open_form(), "the form of the step was not left");
     });
     assert_eq!(edits(cx).0, 2);
     studio.update_in(cx, |studio, window, cx| studio.undo(window, cx));

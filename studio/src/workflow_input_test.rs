@@ -18,6 +18,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
     cx.update(|w, _| w.activate_window());
     cx.run_until_parked();
     cx.update(|w, _| assert!(w.is_window_active()));
+    step_shown::one_field_at_a_time::turn_on();
     let (text, path) = studio.update(cx, |s, cx| {
         let draft = s.document.editable_mut().unwrap();
         for (name, ty) in [
@@ -98,12 +99,14 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
             )
         });
         cx.simulate_keystrokes("space");
-        for (expected, name) in [
-            (&back, "Back to results"),
-            (&cancel, "Cancel"),
-            (&add, "Add"),
+        // The way back stands in the head, before the first field.
+        for (key, expected, name) in [
+            ("tab", &cancel, "Cancel"),
+            ("tab", &add, "Add"),
+            ("tab", &back, "Back to results"),
+            ("shift-tab", &add, "Add"),
         ] {
-            cx.simulate_keystrokes("tab");
+            cx.simulate_keystrokes(key);
             cx.run_until_parked();
             cx.update(|window, app| {
                 let picker = studio.read(app).picker.as_ref().expect("binding form open");
@@ -124,7 +127,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         });
         cx.simulate_keystrokes("enter");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Node::Action {
                 action: step @ Action::Catalog(catalog),

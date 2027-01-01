@@ -66,14 +66,11 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
                 assert!(says(cx, &told), "{kind}: {told}");
             }
             if has_rows_beside(kind) {
-                let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
-                assert_eq!(presses::apply(&studio, cx), Some(choose), "{kind}");
+                // There is nothing to apply before a column is chosen.
+                assert!(cx.debug_bounds("table-form-apply").is_none(), "{kind}");
             } else {
                 assert!(says(cx, locale.label(RESELECT)), "{kind}");
-                for _ in 0..2 {
-                    click(cx, submit);
-                    assert!(says(cx, locale.label(RESELECT)), "{kind}: Stage refuses");
-                }
+                assert!(cx.debug_bounds(submit).is_none(), "{kind}");
             }
             assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
             assert_eq!(bytes(&studio, cx), before, "{kind}");
@@ -351,7 +348,7 @@ fn a_dropped_key_can_be_added_again_after_apply(app: &mut TestAppContext) {
         open_form(&studio, cx, true);
         presses::press(cx, "sort-1-remove");
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
         open_form(&studio, cx, true);
         assert_eq!(
             presses::all_columns(&studio, cx),
@@ -487,7 +484,7 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         presses::first_key(&studio, cx, 0, 0);
         assert_eq!(presses::apply(&studio, cx), None);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "{kind}: the new step is added");
+            assert!(s.no_open_form(), "{kind}: the new step is added");
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
         });
     }
@@ -524,7 +521,7 @@ fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppC
     let missing = format!("Item, {}", Locale::En.label(MISSING));
     open_form(&studio, cx, true);
     assert!(says(cx, &missing), "the field says which one");
-    assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
+    assert!(cx.debug_bounds("table-form-apply").is_none());
     keys(cx, "escape");
 
     open_columns(&studio, cx, "define-columns-raw");
@@ -589,7 +586,7 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
         let column = table_form::Open::Rule(1, table_form::Part::Column);
         presses::choose(&studio, cx, column, 0);
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
         let mine = columns(cx, "places").expect("defined");
         assert_eq!(columns(cx, "raw"), None);
 
@@ -624,8 +621,20 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
             assert_eq!(columns(cx, "places").map(|c| c.len()), Some(1));
         } else {
             assert_eq!(bytes(&studio, cx), now, "{change}: a stale form");
+            // The form of a chosen step looks at the table again.
+            studio.update(cx, |s, c| {
+                s.document.editable_mut().unwrap().selected = None;
+                c.notify();
+            });
+            settle(cx);
             assert_eq!(columns(cx, "raw"), None, "{change}");
-            assert_eq!(columns(cx, "places"), None, "{change}");
+            // The column that the user named by hand may come back with the look
+            // of the chosen step, and nothing else does.
+            let places = columns(cx, "places").unwrap_or_default();
+            assert!(
+                places.iter().all(|id| id.ends_with(":Name")) && places.len() <= 1,
+                "{change}: {places:?}"
+            );
             if change == "undo" {
                 choose_step(&studio, cx, "first");
                 open_form(&studio, cx, true);
@@ -662,11 +671,17 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
             })
         };
         let before = known(cx);
-        choose_step(&studio, cx, "first");
         for _ in 0..2 {
+            choose_step(&studio, cx, "first");
             open_form(&studio, cx, true);
             assert_ne!(known(cx), before);
             keys(cx, "escape");
+            // The form stays with its step and goes with it.
+            studio.update(cx, |s, c| {
+                s.document.editable_mut().unwrap().selected = None;
+                c.notify();
+            });
+            settle(cx);
             assert_eq!(known(cx), before, "Cancel leaves the definition alone");
         }
     }

@@ -76,7 +76,7 @@ impl Studio {
         }
         draft.selected = Some(node_id);
         draft.additional_steps.clear();
-        self.set_notice(crate::model::STEP_ADDED, false);
+        self.set_heard(crate::model::STEP_ADDED);
         self.close_picker(window, cx);
         if let Some(anchor) = edit_point {
             self.finish_insert_edit_point(anchor, window, cx);

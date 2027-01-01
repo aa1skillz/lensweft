@@ -4,6 +4,7 @@
 //! the workflow changes, and nothing here is saved or written to a log.
 use super::compare_preview::CompareRowsView;
 use super::*;
+use crate::parts::{Button, Density, Parts};
 use crate::studio::tabular_authoring::given::{long_column, long_column_words};
 use crate::ui::rows::RowsView;
 use gpui::AnyWindowHandle;
@@ -186,6 +187,14 @@ pub(super) struct Preview {
     reads: bool,
     /// The step is code of the user.
     pub(super) script: bool,
+    /// The one button for the rows, before there are any.
+    pub(super) see: FocusHandle,
+    /// It is on the screen.
+    pub(super) offered: std::cell::Cell<bool>,
+    /// The user asked for the rows: what is in the way is told.
+    pub(super) asked: bool,
+    /// The files that the settings name are opened as soon as they are known.
+    wants: bool,
     /// Stop, and show the rows after all.
     pub(super) press: FocusHandle,
     /// When it was last pressed: the second half of a double click does not undo
@@ -472,6 +481,10 @@ impl Preview {
             since: None,
             reads: true,
             script: false,
+            see: cx.focus_handle().tab_stop(true),
+            offered: std::cell::Cell::default(),
+            asked: false,
+            wants: false,
             press: cx.focus_handle().tab_stop(true),
             pressed: None,
             left: Vec::new(),
@@ -576,6 +589,10 @@ impl Preview {
 
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
+        if self.offered.get() {
+            stops.push(self.see.clone());
+            return stops;
+        }
         let waits = self.stage(cx).is_some_and(|stage| stage >= Stage::Words);
         if waits || matches!(self.state, State::Stopped(_)) {
             stops.push(self.press.clone());
@@ -1229,8 +1246,128 @@ impl Studio {
         }
     }
 
+    /// The one button for the rows. It says yes to the files that the settings
+    /// name, and asks for one that they do not.
+    fn see_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_rows_of_step();
+        let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+            return;
+        };
+        let preview = &mut form.preview;
+        (preview.asked, preview.wants) = (true, true);
+        if matches!(preview.state, State::Files) {
+            preview.wants = false;
+            let open = preview
+                .files
+                .as_ref()
+                .map(|files| files.to_open().collect());
+            let open: Vec<_> = open.unwrap_or_default();
+            for row in open {
+                self.open_run_file(&row, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    /// One button for the rows as long as there are none, so that the fields do
+    /// not stand beside an empty place.
+    pub(super) fn rows_offer(
+        &self,
+        form: &TableForm,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let preview = &form.preview;
+        preview.offered.set(false);
+        if !form.has_rows() || self.form_shows_more() {
+            return None;
+        }
+        let locale = form.place.locale;
+        let opens = preview.files.as_ref().is_some_and(Files::only_opens);
+        // It stays until there is something else to say.
+        let soon = match preview.state {
+            State::Waiting => true,
+            State::Files => !preview.asked || opens,
+            State::Working if preview.asked => {
+                preview.stage(cx).is_none_or(|stage| stage < Stage::Words)
+            }
+            _ => false,
+        };
+        if !self.step_form_entered() || soon {
+            preview.offered.set(true);
+            let words = locale.label(Msg::Source("See the rows", "Xem các hàng"));
+            let hint = locale.label(match form.kind {
+                Kind::Read(_) => ALLOW_FILE,
+                _ => Msg::Source(
+                    "Only the steps before this one run.",
+                    "Chỉ các bước trước bước này được chạy.",
+                ),
+            });
+            let button = Parts::new(theme, Density::Compact)
+                .button(
+                    "table-form-see-rows",
+                    Button::Secondary,
+                    words,
+                    Some(Icon::Table),
+                )
+                .debug_selector(|| "table-form-see-rows".into())
+                .track_focus(&preview.see)
+                .tooltip(commands::tip(theme, hint))
+                .on_click(cx.listener(|studio, _, window, cx| studio.see_rows(window, cx)));
+            return Some(
+                div()
+                    .id("table-form-offer")
+                    .flex()
+                    .flex_none()
+                    .child(button),
+            );
+        }
+        let quiet = match &preview.state {
+            State::Waiting => true,
+            // What is wrong with a saved step is told. That a run asks for a
+            // value first is only news to somebody who wants the rows.
+            State::None(words) => {
+                let asks = [ASKS, ASKS_HERE].map(|asks| locale.label(asks));
+                let given = preview.files.as_ref().is_some_and(Files::all_chosen);
+                let told = self.shows_step_form() || given;
+                !preview.asked && (!told || asks.contains(&words.as_ref()))
+            }
+            _ => false,
+        };
+        (!quiet).then(|| {
+            let width = px(super::form_place::FIELDS);
+            self.rows_body(form, width, theme, cx)
+                .id("table-form-offer")
+                .flex_none()
+        })
+    }
+
+    /// The button was pressed and made room for something else: the keyboard
+    /// goes on there.
+    pub(in crate::studio) fn settle_rows_offer(&self, window: &mut Window, cx: &mut App) {
+        let Some(form) = self.table_form() else {
+            return;
+        };
+        let preview = &form.preview;
+        if !preview.see.is_focused(window) || preview.offered.get() {
+            return;
+        }
+        let next = preview.stops(cx).into_iter().next();
+        let next = next.or_else(|| form.blocks(cx).into_iter().flatten().next());
+        if let Some(next) = next {
+            window.focus(&next, cx);
+        }
+    }
+
     /// Make the rows again, a moment after the last change.
-    pub(super) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        // Looking at a step reads no file.
+        if self.opens_quietly() || !self.step_form_entered() {
+            return;
+        }
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
@@ -1425,8 +1562,13 @@ impl Studio {
         }
         let chosen = preview.files.as_mut().expect("just made");
         if !chosen.all_chosen() {
+            let wants = std::mem::take(&mut preview.wants);
+            let open = chosen.to_open().filter(|_| wants).collect::<Vec<_>>();
             preview.state = State::Files;
             preview.shown = None;
+            for row in open {
+                self.open_run_file(&row, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -1747,7 +1889,7 @@ impl Studio {
             }
         };
         preview.since = None;
-        let held = held || preview.press.is_focused(window);
+        let held = held || preview.press.is_focused(window) || preview.see.is_focused(window);
         if held && let Some(focus) = preview.row_focus(cx) {
             window.focus(&focus, cx);
         }

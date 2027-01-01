@@ -106,6 +106,10 @@ pub struct Draft {
     pub view: View,
     pub selected: Option<Id>,
     pub(crate) additional_steps: HashSet<Id>,
+    /// What the step that is being added makes for its results.
+    new_values: Vec<Variable>,
+    /// The saved step that is changed, where a step would be added.
+    changed_step: Option<BindingTarget>,
     /// Steps that put away the ones inside them, in Steps only. Like the
     /// selection it is never part of the saved file or of Undo.
     pub(crate) folded: HashSet<Id>,
@@ -290,6 +294,8 @@ impl Draft {
             view: View::Flowchart,
             selected: None,
             additional_steps: HashSet::new(),
+            new_values: Vec::new(),
+            changed_step: None,
             folded: HashSet::new(),
             folded_blocks,
             marks: HashSet::new(),
@@ -600,27 +606,12 @@ impl Draft {
 
     /// The selected destination is existing or exactly one staged JSON Local.
     /// Both paths retain the canonical document-size diagnostic and one edit.
-    pub(super) fn insert_parse_json(
-        &mut self,
-        target: &Target,
-        action: Action,
-        local: Option<Variable>,
-    ) -> Result<(), Msg> {
-        if (action.id(), action.version()) != ("data.parse_json", 1)
-            || local
-                .as_ref()
-                .is_some_and(|local| local.scope != Scope::Local || local.ty != Scalar::Json)
-        {
+    pub(super) fn insert_parse_json(&mut self, target: &Target, action: Action) -> Result<(), Msg> {
+        if (action.id(), action.version()) != ("data.parse_json", 1) {
             return Err(Msg::FormStale);
         }
-        self.insert_configured_with_diagnostic(&target.slot, action, local)
-            .map_err(|error| match error {
-                DraftEditError::Edit(EditError::InvalidVariableName) => Msg::Source(
-                    "Enter a unique local data item name without control characters.",
-                    "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
-                ),
-                other => bounded_authoring_error(other),
-            })
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
+            .map_err(bounded_authoring_error)
     }
 
     /// Insert an existing Clipboard Read destination through the Editor's wire preflight.
@@ -895,12 +886,11 @@ impl Draft {
         &mut self,
         target: &Target,
         action: Action,
-        local: Option<Variable>,
     ) -> Result<(), DraftEditError> {
         if !lensweft_editor::workflow::excel_session::is_profile(action.id(), action.version()) {
             return Err(DraftEditError::Edit(EditError::InvalidBinding));
         }
-        self.insert_configured_with_diagnostic(&target.slot, action, local)
+        self.insert_configured_with_diagnostic(&target.slot, action, None)
     }
 
     pub(super) fn insert_map_columns(
@@ -937,6 +927,19 @@ impl Draft {
         action: Action,
         variable: Option<Variable>,
     ) -> Result<(), DraftEditError> {
+        if let Some(step) = self.changed_step.take() {
+            let mut variables = std::mem::take(&mut self.new_values);
+            variables.extend(variable);
+            return self
+                .workflow
+                .dispatch_with_diagnostic(Command::ChangeAction {
+                    workflow: step.workflow,
+                    revision: step.revision,
+                    node_id: step.node_id,
+                    action,
+                    variables,
+                });
+        }
         let prefix = if matches!(action, Action::Log { .. }) {
             "log"
         } else {
@@ -944,12 +947,14 @@ impl Draft {
         };
         let node_id = self.fresh_authored_id(prefix, self.document().revision());
         let slot = slot.clone();
-        let command = if let Some(variable) = variable {
+        let mut variables = std::mem::take(&mut self.new_values);
+        variables.extend(variable);
+        let command = if !variables.is_empty() {
             Command::InsertActionWithLocals {
                 slot,
                 node_id: node_id.clone(),
                 action,
-                variables: vec![variable],
+                variables,
             }
         } else {
             Command::InsertAction {
@@ -1019,6 +1024,48 @@ impl Draft {
             ty,
             scope: Scope::Local,
         }
+    }
+
+    /// One of several new values of a step: `nth` keeps their marks apart.
+    pub(super) fn new_value(&self, ty: Scalar, nth: usize) -> Variable {
+        let prefix = match nth {
+            0 => "var".to_owned(),
+            nth => format!("var{}", nth + 1),
+        };
+        Variable {
+            id: self.fresh_authored_id(&prefix, self.document().revision()),
+            ..self.local_variable(self.document().revision(), "", ty)
+        }
+    }
+
+    /// Every value of the workflow and the new ones of the step that is being
+    /// added.
+    pub(super) fn values(&self) -> Vec<Variable> {
+        [self.document().variables(), &self.new_values].concat()
+    }
+
+    /// What is added next becomes the settings of this saved step instead.
+    pub(super) fn with_changed_step<T>(
+        &mut self,
+        step: Option<BindingTarget>,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.changed_step = step;
+        let changed = change(self);
+        self.changed_step = None;
+        changed
+    }
+
+    /// The next step that is added makes these values, in the same edit.
+    pub(super) fn with_new_values<T>(
+        &mut self,
+        new: Vec<Variable>,
+        add: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.new_values = new;
+        let added = add(self);
+        self.new_values.clear();
+        added
     }
 
     pub fn binding_target(&self) -> Option<BindingTarget> {
@@ -2694,6 +2741,12 @@ impl Draft {
         let (sequence, _) = self.root().locate(anchor)?;
         let gap = if at_end { sequence.nodes.len() } else { 0 };
         Some(sequence.target(gap).slot)
+    }
+
+    /// The place of the chosen step, with what the steps before it made.
+    pub(super) fn target_of_selection(&self) -> Option<Target> {
+        let (sequence, index) = self.root().locate(self.selected.as_ref()?)?;
+        Some(sequence.target(index))
     }
 
     pub fn target_after_selection(&self) -> Target {

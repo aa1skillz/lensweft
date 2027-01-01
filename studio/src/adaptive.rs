@@ -14,9 +14,6 @@ pub(crate) const PANEL_HEAD: f32 = 44.;
 pub(crate) const TOGGLE: f32 = 32.;
 pub(crate) const TOGGLE_INSET: f32 = 6.;
 
-/// Properties need this height to leave the controls of the canvas their row.
-const PROPERTIES_LEAST: i32 = 260;
-
 /// Its button stands in the corner of the work area. Focus has none.
 pub(super) fn panel_is_closed(layout: &Layout, side: Side) -> bool {
     let docked = layout.panel(side).mode == Mode::Docked;
@@ -37,6 +34,9 @@ impl Panel {
         }
     }
 }
+
+/// Less than a card with some room around it shows no step.
+pub(super) const FORM_CANVAS: i32 = 300;
 
 impl Studio {
     pub(super) fn presentation(&self) -> State {
@@ -70,13 +70,22 @@ impl Studio {
     }
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
+        !self.opens_quietly() && (self.form_waits(cx) || self.blocked_beside_form(cx))
+    }
+
+    /// The list of actions goes on while a step is filled in. What is pressed
+    /// there leaves the form first.
+    pub(super) fn list_waits(&self, cx: &App) -> bool {
+        self.blocked_beside_form(cx) || self.form_waits(cx) && !self.form_is_open()
+    }
+
+    pub(super) fn blocked_beside_form(&self, cx: &App) -> bool {
         self.subflow_canvas.is_some()
             || self.in_memory.is_some()
             || self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
             || self.menu.is_some()
-            || self.picker.is_some()
             || self.palette.is_some()
             || self.settings.is_some()
             || self.file_busy
@@ -218,10 +227,17 @@ impl Studio {
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What had the keyboard went away, such as the button of a file that is
         // chosen now. The form goes on with its first control.
-        if let Some(picker) = &self.picker
+        // The one of the chosen step stands beside everything else, so it only
+        // answers for what was its own.
+        let focused = window.focused(cx);
+        let own = |picker: &Picker| {
+            let had = { focused.as_ref() }.is_some_and(|had| picker.stops(cx).contains(had));
+            had || !self.shows_step_form()
+        };
+        if let Some(picker) = { self.picker.as_ref() }.filter(|picker| own(picker))
             && let Some(form) = &picker.table_form
         {
-            let mut held = window.focused(cx).into_iter();
+            let mut held = focused.into_iter();
             if !held.any(|focused| focused.is_rendered(window)) {
                 let mut stops = form.stops(cx).into_iter();
                 let first = stops.find(|stop| stop.is_rendered(window));
@@ -270,7 +286,7 @@ impl Studio {
     }
 
     fn give_keys_to_the_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_none()
+        if !self.form_waits(cx)
             && self.palette.is_none()
             && self.settings.is_none()
             && self.menu.is_none()
@@ -458,7 +474,9 @@ impl Studio {
             // Centred in the ground between two sheets.
             .map(|line| match side {
                 Side::Left => line.top_0().bottom_0().w(px(HIT)).right(edge),
-                Side::Right => line.top_0().bottom_0().w(px(HIT)).left(edge),
+                // The form of the chosen step lies exactly on its panel, so
+                // all of the handle stands beside it.
+                Side::Right => line.top_0().bottom_0().w(px(HIT)).left(px(-HIT)),
                 Side::Bottom => line.left_0().right_0().h(px(HIT)).top(edge),
             })
             .child(
@@ -769,7 +787,11 @@ impl Studio {
             return Vec::new();
         }
         let closed = [Panel::Actions, Panel::Properties].into_iter();
-        let closed = closed.filter(|panel| panel_is_closed(layout, panel.side()));
+        // A form lies in the right panel, and has its button in its head.
+        let filled = self.form_is_open();
+        let closed = closed.filter(|panel| {
+            panel_is_closed(layout, panel.side()) && !(filled && *panel == Panel::Properties)
+        });
         let toggles = closed.map(|panel| {
             let button = self.panel_toggle(panel, false, theme, cx);
             let editable = self.document.editable().is_some();
@@ -790,20 +812,6 @@ impl Studio {
             }
         });
         toggles.collect()
-    }
-
-    /// Properties are as high as what they say while they only show a step. A
-    /// form in them has all the height.
-    pub(super) fn properties_hug(&self, layout: &Layout) -> bool {
-        layout.panel(Side::Right).mode == Mode::Docked
-            && !self.check_open()
-            && !self.stepping_beside()
-            && self.property.is_none()
-            // A list over the canvas moves nothing under it.
-            && !self.editing_inline()
-            && self.document.editable().is_some_and(|draft| {
-                draft.view == View::Flowchart && draft.additional_steps.is_empty()
-            })
     }
 
     /// How far the canvas goes on behind the panels: at the right behind
@@ -836,26 +844,22 @@ impl Studio {
         let side = panel.side();
         let solved = layout.panel(side);
         let progress = panel == Panel::Properties && self.stepping_beside();
-        let hug = panel == Panel::Properties && self.properties_hug(layout);
-        // The controls of the canvas have their row under Properties.
-        let foot = match panel == Panel::Properties && shell.corner > 0. {
-            true => shell.canvas_bar() + camera::CONTROLS_ROOM,
-            false => 0.,
-        };
-        let room = (layout.canvas.h - layout.gutter).max(0) as f32;
-        let most = px((room - foot).max(0.));
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .left_panel(self.document.editable(), solved.size as f32, theme, cx)
                 .into_any_element(),
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if progress => div().into_any_element(),
+            // Its form lies over the panel, and is the only one of the step.
+            (Panel::Properties, _) if self.shows_step_form() || self.form_lies_behind() => {
+                div().into_any_element()
+            }
             (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
-            (Panel::Properties, Document::Editable(draft)) => self
-                .properties_panel(draft, hug, theme, cx)
-                .into_any_element(),
+            (Panel::Properties, Document::Editable(draft)) => {
+                self.properties_panel(draft, theme, cx).into_any_element()
+            }
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
                 .child(
@@ -885,8 +889,10 @@ impl Studio {
             .when(progress, |d| d.mr(px(layout.gutter as f32)))
             .when(solved.mode == Mode::Docked && !progress, |d| {
                 let edge = px(layout.gutter as f32);
+                // The form over it has the shadow then.
+                let covered = panel == Panel::Properties && self.shows_step_form();
                 d.rounded(px(metrics::CARD_RADIUS))
-                    .shadow(self.theme().floats())
+                    .when(!covered, |d| d.shadow(self.theme().floats()))
                     .map(|d| match panel {
                         Panel::Actions => d.ml(edge),
                         Panel::Properties => d.mr(edge),
@@ -896,11 +902,10 @@ impl Studio {
                             true => layout.gutter as f32,
                             false => 0.,
                         };
-                        d.mb(px(below + foot))
+                        d.mb(px(below))
                     })
                     // The canvas goes on behind it.
                     .occlude()
-                    .when(hug, |d| d.self_start().max_h(most))
             })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the run view and would end at the panel's content.
@@ -923,7 +928,6 @@ impl Studio {
                     .when(!progress, |d| {
                         d.bg(rgb(theme.workspace)).rounded(px(metrics::CARD_RADIUS))
                     })
-                    .when(hug, |d| d.flex().flex_col().max_h(most))
                     .child(content),
             )
             .when(solved.mode == Mode::Docked, |d| {
@@ -957,9 +961,6 @@ pub(super) struct Shell {
     pub percent: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
-    /// What Properties take beside the canvas, when the controls of the canvas
-    /// stand in the free corner below them. 0: they stand in the canvas.
-    pub corner: f32,
 }
 
 impl Shell {
@@ -985,6 +986,7 @@ impl Studio {
         let scale = scale.clamp(1., 2.25);
         // The panels and the Canvas share what the notices leave.
         let above = self.disk_conflict_height(scale) as i32;
+        self.conflict_height.set(above as f32);
         let h = h - above - self.recheck_height.get().ceil() as i32;
         let font = metrics::BODY * scale;
         let caption = metrics::CAPTION * scale;
@@ -1077,10 +1079,13 @@ impl Studio {
         let widths = shell_bar::BarWidths::measure(captions, bar_end);
         // Beside an open form the canvas has all the room that is left, so the
         // step that is edited stays in sight.
-        let form = self.beside_table_form(window);
+        let form = self.beside_form(window);
         let mut state = self.presentation();
-        if form.is_some() {
-            state.prefs.iter_mut().for_each(|panel| panel.open = false);
+        if let Some(start) = form {
+            state.prefs[Side::Right as usize].open = false;
+            // The actions stay as long as the step beside them has room.
+            let left = &mut state.prefs[Side::Left as usize];
+            left.open &= start - left.size - 2 * crate::workbench::m::GUTTER >= FORM_CANVAS;
             state.drawer = None;
             state.results = None;
         }
@@ -1097,16 +1102,7 @@ impl Studio {
         let beside = form.map_or(0, |start| (end - start).max(0));
         layout.canvas.w -= beside;
         self.bar_height.set(chrome.tabs as f32);
-        // Below Properties, whatever they show: a second press finds the
-        // controls where the first did.
-        let flows = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
-        let docked = layout.panel(Side::Right).mode == Mode::Docked;
-        let corner = match flows && docked && layout.canvas.h >= PROPERTIES_LEAST {
-            true => (layout.panel(Side::Right).size + layout.gutter) as f32,
-            false => 0.,
-        };
         Shell {
-            corner,
             layout,
             beside,
             detail: widths.detail(w as f32),
@@ -1284,7 +1280,6 @@ mod tests {
             (crate::catalog::LOOP_ID, 1),
             (crate::catalog::IF_ID, 1),
             (crate::catalog::EXTRACT_JSON_ID, 2),
-            (crate::catalog::EXTRACT_JSON_ID, 1),
             ("data.parse_json", 1),
             ("data.lookup", 1),
             ("data.map_columns", 1),
@@ -1323,7 +1318,6 @@ mod tests {
             ("boolean.and", 1),
             (crate::catalog::SET_VARIABLE_ID, 3),
             (crate::catalog::SET_VARIABLE_ID, 2),
-            (crate::catalog::SET_VARIABLE_ID, 1),
             ("date.components", 1),
             ("date.weekday", 1),
             ("date.compare", 1),
@@ -1339,7 +1333,6 @@ mod tests {
             ("text.length", 1),
             ("text.case", 1),
             (crate::catalog::REGEX_ID, 1),
-            (crate::catalog::FORMAT_ID, 1),
             (crate::catalog::FORMAT_ID, 2),
             (crate::catalog::DATE_FORMAT_ID, 1),
             ("date.parse", 1),
@@ -1398,7 +1391,9 @@ mod tests {
         cx.simulate_keystrokes("enter");
         let check_versioned = |cx: &mut VisualTestContext, id, version, selector| {
             cx.run_until_parked();
-            let bounds = cx.debug_bounds(selector).unwrap();
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
@@ -1598,23 +1593,18 @@ mod tests {
                 cx.simulate_keystrokes("enter");
                 check(cx, id, selector);
                 studio.read_with(cx, |s, _| {
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
                 });
             }
         }
+        // Of an action with several versions only the newest is listed.
         cx.simulate_keystrokes("up");
         check_versioned(
             cx,
             crate::catalog::EXTRACT_JSON_ID,
             2,
             "library-data.extract_json@2",
-        );
-        cx.simulate_keystrokes("up");
-        check(
-            cx,
-            crate::catalog::EXTRACT_JSON_ID,
-            "library-data.extract_json",
         );
         cx.simulate_keystrokes("up");
         check(cx, "data.parse_json", "library-data.parse_json");
@@ -1685,8 +1675,6 @@ mod tests {
         check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 3, "library-var.set@3");
         cx.simulate_keystrokes("up");
         check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 2, "library-var.set@2");
-        cx.simulate_keystrokes("up");
-        check(cx, crate::catalog::SET_VARIABLE_ID, "library-var.set");
         for (id, selector) in [
             ("date.components", "library-date.components"),
             ("date.weekday", "library-date.weekday"),
@@ -1715,9 +1703,7 @@ mod tests {
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");
-        check(cx, crate::catalog::FORMAT_ID, "library-text.format");
-        cx.simulate_keystrokes("up");
-        check_versioned(cx, crate::catalog::FORMAT_ID, 2, "library-text.format");
+        check_versioned(cx, crate::catalog::FORMAT_ID, 2, "library-text.format@2");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::DATE_FORMAT_ID, "library-date.format");
         cx.simulate_keystrokes("up");
@@ -1790,9 +1776,9 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(studio.read_with(cx, |s, _| matches!(
             &s.picker.as_ref().unwrap().phase,
-            Phase::Bindings(form) if !form.editing()
+            Phase::Bindings(form) if !form.of_step()
         )));
-        cx.simulate_keystrokes("x tab tab space tab tab enter");
+        cx.simulate_keystrokes("x enter");
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(matches!(
@@ -1802,6 +1788,8 @@ mod tests {
             ));
             assert_eq!(draft.editor().undo_depth(), 1);
         });
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
             studio.update(cx, |s, c| {
                 s.locale = locale;
@@ -1838,7 +1826,7 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.file_focus[0].is_focused(w));
+                assert!(s.at_field(0, w, c));
                 assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
             });
         }
@@ -2673,7 +2661,7 @@ mod tests {
         cx.simulate_keystrokes("a");
         assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
         cx.simulate_keystrokes("escape");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()
             && s.workbench.drawer == Some(Side::Right)));
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {

@@ -811,7 +811,7 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
         s.document.editable().unwrap().editor().undo_depth()
     });
     // Properties says which table is which, and what makes a pair.
-    for words in ["First table: Unpaid", "Second table: Ledger", "Matched by: "] {
+    for words in ["First table", "Unpaid", "Second table", "Ledger", "Match rows by"] {
         assert!(says(cx, words), "{words}");
     }
     click(cx, "saved-table-edit");
@@ -919,7 +919,7 @@ fn compare_tables_one_column_has_only_the_match_pair(app: &mut TestAppContext) {
     assert!(says(cx, "0002") && says(cx, "0003"));
     assert!(!says(cx, "Comparison pair 1"));
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }
 
 #[gpui::test]
@@ -984,7 +984,7 @@ fn compare_tables_accepts_omitted_columns_by_key(app: &mut TestAppContext, key: 
     assert_eq!(focused_label(cx), "Add comparison column");
     assert_eq!(bytes(&studio, cx), before);
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     assert_ne!(bytes(&studio, cx), before);
 }
 
@@ -1006,7 +1006,7 @@ fn compare_tables_matches_rows_by_a_column_with_a_long_name(app: &mut TestAppCon
     );
     wait_for_comparison(cx, "1 same · 1 different");
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
     let rows = run_comparison(&studio, cx);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][..3], ["0002", "7", "8"]);
@@ -1044,7 +1044,7 @@ fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppCo
         cx.update(|w, _| assert!(stop.is_focused(w), "Tab stop {index}"));
     }
     keys(cx, "escape");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }
 
 #[gpui::test]
@@ -1116,7 +1116,7 @@ fn compare_tables_follows_a_renamed_source_in_saved_edit(app: &mut TestAppContex
     assert!(says(cx, "First table"));
     assert!(says(cx, column));
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }
 
 #[gpui::test]
@@ -1240,7 +1240,7 @@ fn compare_tables_reattaches_after_a_source_column_changes(app: &mut TestAppCont
     wait_for_comparison(cx, "2 same · 1 different");
     assert!(says(cx, "Left out of the second table (1) · AuditOnly"));
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }
 
 #[gpui::test]
@@ -1335,7 +1335,7 @@ fn form_switch_compare_applies_and_opens_read_csv(app: &mut TestAppContext) {
     });
     cx.simulate_click(at, gpui::Modifiers::default());
     settle(cx);
-    assert!(cx.debug_bounds("table-form-leave-question").is_some());
+    assert!(cx.debug_bounds("form-leave-question").is_some());
     click(cx, "table-form-apply");
     assert!(cx.debug_bounds("read-path").is_some());
     assert!(cx.update(|w, c| w.focused(c).is_some_and(|f| f.is_rendered(w))));
@@ -1935,5 +1935,5 @@ fn table_form_keeps_replacement_omissions_when_comparison_stops(app: &mut TestAp
     assert!(says(cx, "Stopped. You can press Apply without the rows."));
     assert!(!says(cx, "2 same · 1 different"));
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }

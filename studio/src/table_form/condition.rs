@@ -35,7 +35,7 @@ struct Known {
 
 /// What a row asks about.
 #[derive(Clone, Eq, PartialEq)]
-enum Source {
+pub(super) enum Source {
     Value(Id),
     /// The same answer in every run.
     Fixed(bool),
@@ -231,6 +231,14 @@ impl Condition {
     }
 
     /// The values of this kind that a rule can compare with.
+    /// What the rows hold, finished or not.
+    pub(super) fn draft_inputs(
+        &self,
+    ) -> (RuleMatch, impl Iterator<Item = (&Option<Source>, &RuleRow)>) {
+        let rows = self.rows.iter().map(|row| (&row.source, &row.rule));
+        (self.rule_match, rows)
+    }
+
     pub(super) fn values_of(&self, ty: Scalar) -> Vec<(Id, String)> {
         let fit = self.known.iter().filter(|one| one.ty == ty);
         fit.map(|one| (one.id.clone(), one.label.clone())).collect()
@@ -369,7 +377,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return;
         }
         let Some(draft) = self.document.editable() else {
@@ -417,7 +425,7 @@ impl Studio {
             let binding = lensweft_editor::Binding::ConditionV2(condition);
             let changed = draft.set_binding(&place, binding).map_err(|_| stale())?;
             if changed {
-                self.set_notice(Msg::ConditionChanged, false);
+                self.set_heard(Msg::ConditionChanged);
             }
         } else {
             let node_id = draft.fresh_authored_id("if", target.slot.revision);
@@ -430,7 +438,7 @@ impl Studio {
             inserted.map_err(|_: EditError| stale())?;
             draft.selected = Some(node_id);
             draft.additional_steps.clear();
-            self.set_notice(crate::model::STEP_ADDED, false);
+            self.set_heard(crate::model::STEP_ADDED);
         }
         self.close_picker(window, cx);
         if let Some(anchor) = anchor {
@@ -542,10 +550,24 @@ impl Studio {
             }
         });
         let list = self.choice(form, choices, &row.rule.focus[0], parts, pick, cx);
+        let compares = condition.compares(row);
+        // A yes or no answers by itself.
+        let yes = !compares && matches!(row.source, Some(Source::Value(_)));
         let card = RuleCard {
-            subject: div().flex_1().min_w_0().child(list),
-            readings: Some(condition.ways(row)).filter(|ways| ways.len() > 1),
-            compares: condition.compares(row),
+            subject: div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().child(list))
+                .children(yes.then(|| {
+                    div()
+                        .flex_none()
+                        .child(locale.label(Msg::Source("is true", "là đúng")))
+                })),
+            readings: Some(condition.ways(row)).filter(|ways| compares && ways.len() > 1),
+            compares,
             removes: condition.rows.len() > 1,
         };
         self.rule_card(form, at, &row.rule, card, parts, cx)

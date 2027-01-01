@@ -79,6 +79,8 @@ pub enum Kind<'a> {
     /// The name of an open block.
     Name(usize),
     Slot(Target),
+    /// The step that is being filled in. The workflow does not have it yet.
+    Ghost,
     Branch(Msg),
     Join,
 }
@@ -349,6 +351,24 @@ impl<'a> Graph<'a> {
     }
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
+        let p = match self.folds.ghost_at(&slot) {
+            true => self.ghost(p, c),
+            false => p,
+        };
+        self.place(slot, p, c)
+    }
+
+    /// The card of the step to come, and the line into it.
+    fn ghost(&mut self, p: f32, c: f32) -> f32 {
+        let (length, width) = self.node_size();
+        let card = p + Self::GAP;
+        self.line(p, c, card, c);
+        self.arrow(card, c);
+        self.push(card, c, length, width, Kind::Ghost);
+        card + length
+    }
+
+    fn place(&mut self, slot: Target, p: f32, c: f32) -> f32 {
         self.line(p, c, p + Self::GAP, c);
         let lead = Self::MIDDLE - Self::PLACE / 2.;
         self.push(p + lead, c, Self::PLACE, Self::PLACE, Kind::Slot(slot));

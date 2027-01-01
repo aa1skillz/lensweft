@@ -53,6 +53,8 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     if selector.starts_with("library-") {
         library::double_click(cx, point);
     } else {
+        // Only the window in front takes a press.
+        cx.update(|w, _| w.activate_window());
         cx.simulate_click(point, Default::default());
     }
     repaint(cx);
@@ -149,8 +151,8 @@ fn create(studio: &Entity<Studio>, cx: &mut VisualTestContext, locale: Locale) {
         search_picker(studio, cx, CREATE);
         click(cx, "picker-excel.create");
     }
-    assert!(cx.debug_bounds("excel-session-authoring-only").is_some());
-    assert!(cx.debug_bounds("excel-session-create-local-name").is_some());
+    says_only_that_it_cannot_run(studio, cx);
+    assert!(cx.debug_bounds("r4-config-local-name-0").is_some());
     cx.update(|w, c| {
         let form = form(studio.read(c), CREATE);
         shape(
@@ -275,7 +277,7 @@ fn refuse_after_close(
     assert_eq!(&state(studio, cx), closed);
     cx.simulate_keystrokes("escape");
     repaint(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
 }
 
 fn excel_session_journey(app: &mut TestAppContext, locale: Locale) {
@@ -285,6 +287,8 @@ fn excel_session_journey(app: &mut TestAppContext, locale: Locale) {
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_resize(size(
         px(if locale == Locale::Vi { 880. } else { 1320. }),
         px(800.),
@@ -304,7 +308,7 @@ fn excel_session_journey(app: &mut TestAppContext, locale: Locale) {
     create(&studio, cx, locale);
     click(cx, "commit-insert");
     let session = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let draft = s.document.editable().unwrap();
         let [created] = draft.document().body() else {
             panic!("one real Create");
@@ -336,7 +340,7 @@ fn excel_session_journey(app: &mut TestAppContext, locale: Locale) {
 
     search_picker(&studio, cx, READ);
     click(cx, "picker-excel.read_range");
-    assert!(cx.debug_bounds("excel-session-authoring-only").is_some());
+    says_only_that_it_cannot_run(&studio, cx);
     studio.read_with(cx, |s, _| {
         let form = form(s, READ);
         shape(
@@ -374,7 +378,7 @@ fn excel_session_journey(app: &mut TestAppContext, locale: Locale) {
     focus_row(&studio, cx, READ, 0, false);
     click(cx, "excel-session-read-range-session");
     focus_row(&studio, cx, READ, 3, false);
-    click(cx, "excel-session-read-range-table");
+    click(cx, "r4-switch-result-destination");
     type_row(&studio, cx, 2, RANGE);
     type_row(&studio, cx, 1, "   ");
     click(cx, "commit-insert");
@@ -542,6 +546,8 @@ fn excel_session_read_repairs_the_exact_refused_worksheet_or_range_before_add(
     });
     for locale in [Locale::En, Locale::Vi] {
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        crate::studio::step_shown::one_field_at_a_time::with_ready_results();
         cx.simulate_resize(size(
             px(if locale == Locale::Vi { 880. } else { 1320. }),
             px(800.),
@@ -558,7 +564,7 @@ fn excel_session_read_repairs_the_exact_refused_worksheet_or_range_before_add(
         focus_row(&studio, cx, READ, 0, false);
         click(cx, "excel-session-read-range-session");
         focus_row(&studio, cx, READ, 3, false);
-        click(cx, "excel-session-read-range-table");
+        click(cx, "r4-switch-result-destination");
         type_row(&studio, cx, 2, "   ");
         type_row(&studio, cx, 1, "   ");
         let (sheet, range) = match locale {

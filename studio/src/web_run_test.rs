@@ -763,7 +763,10 @@ fn web_studio_uses_one_consent_for_get_and_python(app: &mut TestAppContext) {
             test.update(|w, c| w.simulate_next_frame(c));
         }
     };
-    click(test, "saved-script-edit");
+    // The chosen step shows its form already; this goes into it.
+    studio.update_in(test, |s, w, c| s.edit_step(w, c));
+    web_draw(test);
+    web_draw(test);
     click(test, "script-try");
     web_wait(test, |test| test.debug_bounds("prompt-card").is_some());
     test.update(|w, _| {

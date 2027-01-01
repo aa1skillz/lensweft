@@ -42,7 +42,7 @@ fn blank_log_opens_properties_then_repairs_in_one_edit(cx: &mut TestAppContext) 
         press(cx, "enter");
         cx.update(|w, app| {
             let s = studio.read(app);
-            assert!(s.test_panel.is_none() && s.picker.is_none());
+            assert!(s.test_panel.is_none() && s.no_open_form());
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "repair");
             let input = &s.property.as_ref().unwrap().input;

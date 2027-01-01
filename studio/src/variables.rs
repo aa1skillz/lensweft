@@ -509,7 +509,7 @@ impl Studio {
         if self.file_busy
             || self.variables.is_some()
             || self.settings.is_some()
-            || self.picker.is_some()
+            || self.form_waits(cx)
             || self.property.is_some()
             || self.palette.is_some()
             || self.library_search.is_composing(cx)
@@ -5631,7 +5631,7 @@ mod tests {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none() && s.variables.is_none());
-                assert!(s.file_focus[1].is_focused(w));
+                assert!(s.at_field(1, w, app));
                 assert_eq!(
                     s.document
                         .editable()
@@ -5658,7 +5658,8 @@ mod tests {
                 if back_is_focused(cx) {
                     break;
                 }
-                cx.simulate_keystrokes("tab");
+                // It stands above the fields.
+                cx.simulate_keystrokes("shift-tab");
                 settle(cx);
             }
             assert!(back_is_focused(cx));
@@ -6350,7 +6351,9 @@ mod tests {
                 panic!("{action}: expected the live binding form");
             };
             assert!(!form.editing());
-            let output = form.controls(c).pop().expect("existing Output control");
+            // The way back to a new value comes after the list of those there.
+            let output = form.controls(c).into_iter().rev().nth(1);
+            let output = output.expect("existing Output control");
             assert!(output.is_rendered(w) && output.is_focused(w));
             let d = s.document.editable().unwrap();
             (
@@ -6362,8 +6365,14 @@ mod tests {
             )
         });
         cx.simulate_keystrokes(choose);
-        for (expected, label) in [(&back, "Back"), (&cancel, "Cancel"), (&add, "Add")] {
-            cx.simulate_keystrokes("tab");
+        // The way back stands in the head, before the first field.
+        for (key, expected, label) in [
+            ("tab", &cancel, "Cancel"),
+            ("tab", &add, "Add"),
+            ("tab", &back, "Back"),
+            ("shift-tab", &add, "Add"),
+        ] {
+            cx.simulate_keystrokes(key);
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let picker = s.picker.as_ref().expect("same live Insert configuration");
@@ -6430,19 +6439,14 @@ mod tests {
         cx.simulate_input("Đơn/007//");
         cx.simulate_keystrokes("tab");
         cx.simulate_input("/");
-        cx.simulate_keystrokes("enter");
-        studio.read_with(cx, |s, _| {
-            let picker = s
-                .picker
-                .as_ref()
-                .expect("Split must refuse an unselected List");
-            assert_eq!(picker.error, Some(Locale::En.label(Msg::SelectList)));
-            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
-        });
+        // The result starts as a value of its own. This is the way to the List
+        // that is there already.
+        cx.simulate_keystrokes("tab tab space");
+        cx.run_until_parked();
         // This is the first existing List choice, not the create-local option.
-        add_with_existing_local_output(&studio, cx, "text.split", "space");
+        add_with_existing_local_output(&studio, cx, "text.split", "tab");
         let (saved, wire) = studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let d = s.document.editable().unwrap();
             assert_eq!(d.editor().undo_depth(), 2);
             assert_eq!(d.document().variables().len(), before_variables.len() + 1);
@@ -6865,10 +6869,25 @@ mod tests {
                 cx.simulate_keystrokes("enter");
             } else {
                 cx.simulate_keystrokes(field_keys);
-                add_with_existing_local_output(&studio, cx, action, "space space");
+                let at = studio.read_with(cx, |s, _| {
+                    let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                        panic!("{action}: the form of an action")
+                    };
+                    let there = form.values_there();
+                    there.iter().position(|value| *value == id).unwrap()
+                });
+                // The first one is chosen at once, and each press goes on.
+                cx.update(|w, _| w.activate_window());
+                cx.run_until_parked();
+                let choose = format!("tab space{} tab", " space".repeat(at));
+                add_with_existing_local_output(&studio, cx, action, &choose);
             }
             studio.read_with(cx, |studio, _| {
-                assert!(studio.picker.is_none());
+                assert!(
+                    studio.no_open_form(),
+                    "{action} {:?}",
+                    studio.picker.as_ref().map(|p| p.error)
+                );
                 let draft = studio.document.editable().unwrap();
                 assert_eq!(draft.editor().undo_depth(), 2);
                 let Some(Node::Action {

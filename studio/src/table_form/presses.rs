@@ -179,7 +179,20 @@ fn bring(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<Pixe
     at
 }
 
+/// No form is open, or only the one that shows what the chosen step says.
+pub(in crate::studio) fn closed(cx: &mut VisualTestContext) -> bool {
+    let studio = cx.update(|w, _| w.root::<Studio>().flatten());
+    studio
+        .expect("Studio window")
+        .read_with(cx, |s, c| s.no_open_form() && !s.form_waits(c))
+}
+
 pub(in crate::studio) fn press(cx: &mut VisualTestContext, selector: &'static str) {
+    // There is nothing to apply while the form says what the step says.
+    if selector == "table-form-apply" && cx.debug_bounds(selector).is_none() {
+        assert!(closed(cx));
+        return;
+    }
     let at = bring(cx, selector);
     cx.simulate_click(at, Modifiers::default());
     settle(cx);

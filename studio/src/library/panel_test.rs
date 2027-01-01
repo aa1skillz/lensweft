@@ -126,7 +126,8 @@ fn the_plus_shows_the_place_and_adds_only_when_pressed(app: &mut TestAppContext)
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert_eq!(s.picker.as_ref().unwrap().target.key(), after);
-        assert_eq!(s.library_goes, Some(after), "the form still speaks of it");
+        assert_eq!(s.library_goes, None, "the dashed card shows it now");
+        assert!(s.ghost_place().is_some());
     });
     assert_eq!(written(&studio, cx), before, "the form is not applied yet");
 }
@@ -140,7 +141,7 @@ fn one_press_chooses_a_row_and_two_add_it(app: &mut TestAppContext) {
     settle(cx);
     cx.update(|w, c| {
         let s = studio.read(c);
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         assert_eq!(s.library_selected, Some(TRIM));
         assert!(s.library_rows[&TRIM].is_focused(w));
     });
@@ -344,7 +345,7 @@ fn a_press_on_the_pinned_family_name_reaches_no_row(app: &mut TestAppContext) {
     double_click(cx, name);
     settle(cx);
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none() && s.library_selected.is_none());
+        assert!(s.no_open_form() && s.library_selected.is_none());
     });
 }
 
@@ -384,7 +385,7 @@ fn no_key_of_the_canvas_works_on_the_filter(app: &mut TestAppContext) {
             cx.simulate_keystrokes(key);
             settle(cx);
             assert_eq!(written(&studio, cx), before, "{key} on {place}");
-            studio.read_with(cx, |s, _| assert!(s.picker.is_none(), "{key} on {place}"));
+            studio.read_with(cx, |s, _| assert!(s.no_open_form(), "{key} on {place}"));
         }
     };
     cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));

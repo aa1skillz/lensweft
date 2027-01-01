@@ -353,6 +353,7 @@ async fn authorize(
 
 impl Studio {
     fn toggle_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_step_form(window, cx);
         let Some(draft) = self.document.editable_mut() else {
             return;
         };

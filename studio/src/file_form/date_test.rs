@@ -57,6 +57,8 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let baseline = studio.update_in(cx, |s, window, app| {
         s.locale = locale;
@@ -114,11 +116,12 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
     #[cfg(debug_assertions)]
     assert!(cx.debug_bounds("date-boundary-choice").is_some());
     activate_month_choice(cx);
-    cx.simulate_keystrokes("tab space");
+    // The result has a ready name, which can be another one.
+    cx.simulate_keystrokes("tab ctrl-a");
     cx.simulate_input("Calendar result");
     submit(cx);
     let step = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.editor().undo_depth(), 1);
         draft.selected.clone().unwrap()
@@ -266,6 +269,7 @@ fn date_destination_scope(cx: &mut TestAppContext, locale: Locale, local: &str, 
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     studio.update_in(cx, |s, _, app| {
         s.locale = locale;
@@ -371,7 +375,7 @@ fn date_destination_scope(cx: &mut TestAppContext, locale: Locale, local: &str, 
     assert_choice(cx, "date_out", output);
     cx.simulate_keystrokes("escape");
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.workflow_bytes(), baseline);
         assert_eq!(draft.document().revision(), 7);
@@ -387,7 +391,7 @@ fn date_destination_scope(cx: &mut TestAppContext, locale: Locale, local: &str, 
     });
     cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.document().revision(), 8);
         assert_eq!(draft.editor().undo_depth(), 1);
@@ -482,6 +486,7 @@ fn date_boundary_memory_fixture(
         panic!("the exact Date Boundary contract must be authorable");
     };
     let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     test.simulate_resize(size(px(1320.), px(820.)));
     studio.update_in(test, |s, w, app| {
         s.locale = locale;
@@ -602,7 +607,7 @@ fn saved_date_boundary_choice_wraps_only_valid_enum_before_apply_in_memory(
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         studio.read_with(test, |s, app| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(snapshot(s, app), before);
         });
 
@@ -616,7 +621,7 @@ fn saved_date_boundary_choice_wraps_only_valid_enum_before_apply_in_memory(
         assert_stage(test, MonthBoundary::End, "fresh explicit stage must be End");
         click_date_boundary_control(test, "commit-insert");
         let after = studio.read_with(test, |s, app| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             snapshot(s, app)
         });
         let original: Value = serde_json::from_slice(&before.0).unwrap();
@@ -705,7 +710,7 @@ fn date_boundary_insert_requires_explicit_choice_and_keeps_unset_in_memory(
     test.simulate_keystrokes("escape");
     test.run_until_parked();
     studio.read_with(test, |s, _| {
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         let d = s.document.editable().unwrap();
         assert_eq!((d.workflow_bytes(), d.editor().history_state()), baseline);
     });
@@ -722,6 +727,7 @@ fn date_boundary_month_choice_waits_for_one_complete_native_gesture(cx: &mut Tes
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let wire = br#"{
         "schema_version":1,"workflow_id":"month_gesture","name":"Synthetic calendar","revision":7,

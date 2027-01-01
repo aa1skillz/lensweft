@@ -1299,7 +1299,7 @@ fn insert_keeps_the_actual_flowchart_gap_and_new_card_in_view(cx: &mut TestAppCo
     test.update(|w, c| {
         let s = studio.read(c);
         let draft = s.document.editable().unwrap();
-        assert!(s.picker.is_none());
+        assert!(s.no_open_form());
         assert_eq!(s.flow_bounds(), Some(viewport));
         assert!(draft.view == View::Flowchart && s.camera == camera);
         assert_eq!(draft.editor().undo_depth(), depth + 1);

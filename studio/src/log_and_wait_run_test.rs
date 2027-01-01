@@ -606,11 +606,11 @@ mod log_and_wait {
         click_on(cx, format!("steps-row-node-{}", log_id.as_str()).leak());
         cx.simulate_keystrokes("shift-f10 home enter");
         loop_draw(cx);
-        assert!(cx.debug_bounds("apply-message").is_some());
         cx.simulate_keystrokes("end");
         cx.simulate_input("!");
         loop_draw(cx);
-        click_on(cx, "apply-message");
+        // What was typed is kept when the field is left.
+        click_on(cx, format!("steps-row-node-{}", log_id.as_str()).leak());
         let edited = body(cx, 3);
         assert_ne!(edited, added);
         cx.simulate_keystrokes("ctrl-z");

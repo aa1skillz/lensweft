@@ -189,8 +189,9 @@ fn the_steps_of_a_subflow_are_opened_from_the_first_button(app: &mut TestAppCont
     let (_, cx) = run_month_end(app, folder.path(), &month_end(folder.path(), false), Locale::En);
     let bounds = |cx: &mut VisualTestContext, key| cx.debug_bounds(key).unwrap();
     let size = bounds(cx, "subflow-size");
-    let (open, edit) = (bounds(cx, "open-subflow"), bounds(cx, "edit-call-inputs"));
-    assert!(size.bottom() <= open.top());
+    let (open, edit) = (bounds(cx, "open-subflow"), bounds(cx, "call-inputs"));
+    // On one line: what it runs, and the way into it.
+    assert!(size.right() <= open.left() && size.top() < open.bottom());
     assert!((open.top(), open.left()) < (edit.top(), edit.left()));
 }
 

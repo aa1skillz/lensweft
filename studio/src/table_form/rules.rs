@@ -314,6 +314,26 @@ impl ValueField {
         }
     }
 
+    /// A file, with its name first.
+    pub(super) fn file(
+        value: Option<RuleValue>,
+        hint: &'static str,
+        name: &'static str,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let mut field = Self::new(value, hint, name, cx);
+        let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
+        let text = field.input.read(cx).value().to_owned();
+        field.input = cx.new(|cx| {
+            let input = TextInput::new(theme, hint, name, cx).with_value(&text);
+            input.for_a_form(BESIDE).for_a_file()
+        });
+        field._watch = TextInput::observe_committed_changes(&field.input, cx, |studio, cx| {
+            studio.table_form_changed(cx);
+        });
+        field
+    }
+
     /// The name for a new table, or one of the tables that are there.
     pub(super) fn result(
         table: Option<Id>,

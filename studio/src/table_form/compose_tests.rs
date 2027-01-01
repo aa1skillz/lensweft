@@ -130,7 +130,7 @@ fn words_and_values_are_one_step_that_comes_back_as_it_was(app: &mut TestAppCont
     assert!(due.iter().any(|(_, reads, _)| *reads), "{due:?}");
 
     // The same step again, and Apply changes nothing in it.
-    assert!(cx.debug_bounds("saved-text").is_some());
+    assert!(presses::closed(cx));
     click(cx, "saved-text-edit");
     let same = revision(&studio, cx);
     assert_eq!(presses::apply(&studio, cx), None);

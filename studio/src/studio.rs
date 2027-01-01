@@ -76,6 +76,12 @@ mod dropped_run;
 mod empty_workflow;
 #[path = "flow_summary.rs"]
 mod flow_summary;
+#[path = "form_leaving.rs"]
+mod form_leaving;
+#[path = "form_place.rs"]
+mod form_place;
+#[path = "ghost_card.rs"]
+mod ghost_card;
 #[path = "home.rs"]
 mod home;
 #[path = "paste_places.rs"]
@@ -98,6 +104,8 @@ mod step_menu;
 mod step_name;
 #[path = "step_open.rs"]
 mod step_open;
+#[path = "step_shown.rs"]
+pub(crate) mod step_shown;
 #[path = "step_summary.rs"]
 mod step_summary;
 #[path = "stop_marks.rs"]
@@ -192,6 +200,9 @@ mod in_memory_run_visit;
 #[path = "json_literal_inspection_test.rs"]
 mod json_literal_inspection_test;
 #[cfg(test)]
+#[path = "keep_before_run_test.rs"]
+mod keep_before_run_test;
+#[cfg(test)]
 #[path = "lab_run.rs"]
 mod lab_run;
 #[path = "live_presentation.rs"]
@@ -200,6 +211,9 @@ pub(crate) mod live_presentation;
 mod lower_panel;
 #[path = "onboarding.rs"]
 mod onboarding;
+#[cfg(test)]
+#[path = "one_place_test.rs"]
+mod one_place_test;
 #[path = "operations.rs"]
 mod operations;
 #[path = "palette.rs"]
@@ -650,6 +664,8 @@ pub struct Studio {
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
+    /// What the notice about the file on the disk takes above the workbench.
+    conflict_height: std::cell::Cell<f32>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
     /// We draw the window buttons ourselves. Tests can ask for either form.
@@ -748,12 +764,13 @@ pub struct Studio {
     step_menu_focus: FocusHandle,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
+    step_form: step_shown::StepForm,
     message_focus: FocusHandle,
     condition_focus: FocusHandle,
     typed_condition_editor: Option<typed_condition_editor::TypedConditionEditor>,
     typed_condition_opener_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     scope_disclosure: properties_scope::Disclosure,
-    file_focus: [FocusHandle; 5],
+    file_focus: [FocusHandle; binding_lens::FIELDS],
     edit_all_focus: FocusHandle,
     /// Where a press closed an inline field, for the control under it.
     inline_left: Option<Point<Pixels>>,
@@ -822,6 +839,8 @@ pub struct Studio {
     panel_focus: [FocusHandle; 2],
     status: Notice,
     notice_epoch: u64,
+    /// The open form had rows or code beside its fields at the last frame.
+    form_was_wide: bool,
     toast: shell_bar::Toast,
     error: bool,
 }
@@ -946,6 +965,7 @@ struct Picker {
     standalone_repair: Option<draft_test::StandaloneRepairReturn>,
     cancel: FocusHandle,
     submit: FocusHandle,
+    leaving: form_leaving::Leaving,
     error: Option<&'static str>,
 }
 
@@ -953,7 +973,7 @@ impl Focusable for Phase {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Search(search) => search.focus_handle(cx),
-            Self::Bindings(form) => form.controls(cx)[0].clone(),
+            Self::Bindings(form) => form.first_focus(cx),
             Self::Configure(_, form) => form.input.focus_handle(cx),
             Self::Loop(form) => form.first_focus(cx),
             Self::Call(form) => form.first_focus(),
@@ -964,6 +984,11 @@ impl Focusable for Phase {
 impl Picker {
     fn searching(&self) -> bool {
         !self.authorizing_tabular_insert() && matches!(self.phase, Phase::Search(_))
+    }
+
+    /// Nothing is chosen in it yet.
+    fn only_searches(&self) -> bool {
+        self.searching() && self.action_preview.is_none()
     }
 
     /// A loop form without any list has nothing to add.
@@ -1157,6 +1182,7 @@ impl Studio {
             disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
+            conflict_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             own_frame: window_frame::PAINTED,
@@ -1243,6 +1269,7 @@ impl Studio {
             step_menu_focus: cx.focus_handle().tab_stop(true),
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
+            step_form: step_shown::StepForm::new(cx),
             message_focus: cx.focus_handle().tab_stop(true),
             condition_focus: cx.focus_handle().tab_stop(true),
             typed_condition_editor: None,
@@ -1303,6 +1330,7 @@ impl Studio {
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             status: Notice::Label(Msg::SampleHint),
             notice_epoch: 0,
+            form_was_wide: false,
             toast: Default::default(),
             error: false,
         }
@@ -1380,6 +1408,14 @@ impl Studio {
         self.error = error;
     }
 
+    /// What the chosen card and the form show already. A screen reader says it,
+    /// and nothing lies over the workflow.
+    fn set_heard(&mut self, key: Msg) {
+        self.status = Notice::Heard(self.locale.label(key).into());
+        self.notice_epoch += 1;
+        self.error = false;
+    }
+
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
         self.status = Notice::Detail(status.into());
         self.notice_epoch += 1;
@@ -1411,6 +1447,7 @@ impl Studio {
         // A refused value stays pending, so the question below still asks.
         self.leave_inline(window, cx);
         let refused = !self.keep_saved_value(window, cx);
+        self.leave_step_form(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(
                 picker.phase,
@@ -1584,7 +1621,7 @@ impl Studio {
         if self.editing_child()
             || self.file_busy
             || self.open_file_request.is_some()
-            || self.picker.is_some()
+            || self.form_waits(cx)
             || self.property.is_some()
         {
             return;
@@ -1747,6 +1784,10 @@ impl Studio {
             }
             return;
         }
+        // What stands in the form of a step belongs in the file.
+        if !self.leave_inline(window, cx) {
+            return;
+        }
         let request = if save_as {
             SaveRequest::ChooseDestination
         } else {
@@ -1775,7 +1816,7 @@ impl Studio {
     ) -> Option<Result<(), WorkflowError>> {
         if self.subflow_canvas.is_some()
             || self.file_busy
-            || self.picker.is_some()
+            || self.form_waits(cx)
             || self.property.is_some()
         {
             return None;
@@ -1932,20 +1973,27 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy
-            || self.picker.is_some()
-            || self.property.is_some()
-            || self.document.editable().is_none()
-            || self.settings.is_some()
-            || self.palette.is_some()
-            || self.library_search.is_composing(cx)
-        {
+        match (self.opens_quietly(), search) {
+            (true, _) => {}
+            (false, true) => self.leave_step_form_behind(window, cx),
+            (false, false) => self.leave_step_form(window, cx),
+        }
+        if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
             return;
         }
-        self.close_menu(window, cx);
-        self.cancel_resize();
-        self.restore_columns();
-        cx.stop_active_drag(window);
+        if !self.opens_quietly() {
+            let other = self.property.is_some()
+                || self.settings.is_some()
+                || self.palette.is_some()
+                || self.library_search.is_composing(cx);
+            if other {
+                return;
+            }
+            self.close_menu(window, cx);
+            self.cancel_resize();
+            self.restore_columns();
+            cx.stop_active_drag(window);
+        }
         let theme = self.theme();
         let phase = if search {
             Phase::Search(Rc::new(ActionSearch::new(cx)))
@@ -2004,6 +2052,7 @@ impl Studio {
             standalone_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
+            leaving: form_leaving::Leaving::default(),
             error: None,
         });
         cx.notify();
@@ -2023,6 +2072,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stay_in_step_form(explicitly_cancelled, window, cx);
+        self.forget_step_form();
+        let covered = self.form_is_open();
         if let Some(picker) = self.picker.take() {
             let composing = picker.is_composing(cx);
             if let Some(predicate) = &picker.predicate {
@@ -2074,20 +2126,19 @@ impl Studio {
                 cx.notify();
                 return;
             }
-            window.focus(
-                picker
-                    .restore_focus
-                    .as_ref()
-                    // The panels come back with the next frame.
-                    .filter(|f| f.is_rendered(window) || picker.table_form.is_some())
-                    .unwrap_or_else(|| {
-                        picker
-                            .restore_panel
-                            .map(|panel| self.trigger(panel.side(), window))
-                            .unwrap_or(&self.focus)
-                    }),
-                cx,
-            );
+            let otherwise = picker
+                .restore_panel
+                .map(|panel| self.trigger(panel.side(), window))
+                .unwrap_or(&self.focus)
+                .clone();
+            match picker.restore_focus {
+                Some(before) if before.is_rendered(window) => window.focus(&before, cx),
+                // The panel under the form comes back with the next frame.
+                Some(before) if covered && self.show_panel(Panel::Properties, window) => {
+                    window.focus(&before, cx);
+                }
+                _ => window.focus(&otherwise, cx),
+            }
             cx.notify();
         }
     }
@@ -2101,7 +2152,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !window.is_window_active()
-            || !self.trigger(Side::Right, window).is_focused(window)
+            // Under the form the button of the panel was not there yet.
+            || !(self.trigger(Side::Right, window).is_focused(window)
+                || self.focus.is_focused(window))
             || !receipt.matches(self)
             || self.blocked(cx)
             || self.binding_lens.is_some()
@@ -2209,7 +2262,7 @@ impl Studio {
             if let (Some((visit, previous)), Some(picker)) = (search_refusal, self.picker.as_mut())
                 && picker.cancel == visit
                 && picker.error == Some(previous)
-                && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+                && matches!(&picker.phase, Phase::Bindings(form) if !form.of_step())
             {
                 // The old Search refusal does not describe the newly staged
                 // action. Failed offers and current form errors still own
@@ -2217,13 +2270,14 @@ impl Studio {
                 picker.error = None;
             }
             if let Some(picker) = self.picker.as_mut()
-                && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+                && matches!(&picker.phase, Phase::Bindings(form) if !form.of_step())
             {
                 picker.configuration_return = returning;
             }
             return;
         }
         let theme = self.theme();
+        let returning = self.configuration_search_return(entry, window, cx);
         let Some(picker) = self
             .picker
             .as_mut()
@@ -2244,11 +2298,21 @@ impl Studio {
                 cx,
             )),
         );
+        picker.configuration_return = returning;
         window.focus(&picker.phase.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = self.picker.as_ref();
+        let next = picker.and_then(|picker| picker.leaving.pending.clone());
+        self.submit_form(window, cx);
+        if let Some(next) = next.filter(|_| self.picker.is_none()) {
+            self.finish_form_leave(next, window, cx);
+        }
+    }
+
+    fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_busy
             || self
                 .picker
@@ -2283,7 +2347,7 @@ impl Studio {
         });
         let edit_point = self.picker.as_ref().and_then(|picker| match &picker.phase {
             Phase::Configure(..) => self.capture_insert_edit_point(&picker.target, window),
-            Phase::Bindings(form) if !form.editing() => {
+            Phase::Bindings(form) if !form.of_step() => {
                 self.capture_insert_edit_point(&picker.target, window)
             }
             _ => None,
@@ -2300,7 +2364,7 @@ impl Studio {
             };
             let locale = picker.filter.locale;
             let file = form.chosen_table_file(cx);
-            let said = if form.editing() {
+            let said = if form.of_step() {
                 Msg::ActionUpdated
             } else {
                 crate::model::STEP_ADDED
@@ -2319,7 +2383,7 @@ impl Studio {
                         if let Some(message) = form.batch_label(locale, true) {
                             self.set_status(message, false);
                         } else {
-                            self.set_notice(said, false);
+                            self.set_heard(said);
                         }
                     }
                     self.close_picker(window, cx);
@@ -2359,7 +2423,9 @@ impl Studio {
             cx,
         ) {
             Ok(()) => {
-                self.set_notice(Msg::AddedLog, false);
+                if !form.changes_step() {
+                    self.set_heard(Msg::AddedLog);
+                }
                 self.close_picker(window, cx);
                 if let Some(anchor) = edit_point {
                     self.finish_insert_edit_point(anchor, window, cx);
@@ -2374,7 +2440,7 @@ impl Studio {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(cx) || self.property.is_some() {
             return;
         }
         self.close_menu(window, cx);
@@ -2403,7 +2469,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(cx) || self.property.is_some() {
             return;
         }
         if (self.close_menu(window, cx) || self.camera_focus.contains_focused(window, cx))
@@ -2507,7 +2573,10 @@ impl Studio {
         {
             return;
         }
-        if let Some(picker) = &self.picker {
+        if self.tab_in_step_form(backward, window, cx) {
+            return;
+        }
+        if let Some(picker) = self.picker.as_ref().filter(|_| self.form_waits(cx)) {
             if let Some(grouping) = &picker.grouping {
                 let mut owned = grouping.focus_controls();
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
@@ -2518,7 +2587,9 @@ impl Studio {
                 return;
             }
             if let Some(form) = &picker.table_form {
-                let mut owned = form.stops(cx);
+                let mut owned = self.stops_in_head(window);
+                owned.extend(form.stops(cx));
+                owned.extend(picker.leaving.discard.clone());
                 // A value has a button for variables only when there are some.
                 owned.retain(|stop| stop.is_rendered(window));
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
@@ -2560,10 +2631,12 @@ impl Studio {
                 Phase::Loop(form) => form.controls(cx),
                 Phase::Call(form) => form.controls(cx),
             };
-            if let Some(focus) = self.configuration_back_focus(window, cx) {
-                controls.push(focus);
-            }
+            // The head comes before the fields, so the last field leads to
+            // Cancel and Add.
+            controls.splice(0..0, self.configuration_back_focus(window, cx));
             if !picker.searching() {
+                controls.splice(0..0, self.stops_in_head(window));
+                controls.extend(picker.leaving.discard.clone());
                 controls.push(picker.cancel.clone());
                 if picker.offers_commit() {
                     controls.push(picker.submit.clone());
@@ -2579,17 +2652,8 @@ impl Studio {
                     self.reveal_picker_result(picker, &results, index);
                     cx.notify();
                 }
-            } else if let Phase::Configure(_, form) = &picker.phase {
-                form.editor.reveal_focus(&form.input, window, cx);
-                cx.notify();
-            } else if let Phase::Bindings(form) = &picker.phase {
-                form.reveal_focus(window, cx);
-                cx.notify();
-            } else if let Phase::Loop(form) = &picker.phase {
-                form.reveal_focus(window);
-                cx.notify();
-            } else if let Phase::Call(form) = &picker.phase {
-                form.reveal_focus(window, cx);
+            } else {
+                picker.reveal_focus(window, cx);
                 cx.notify();
             }
             return;
@@ -2918,7 +2982,7 @@ impl Studio {
     }
 
     fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(cx) || self.property.is_some() {
             return;
         }
         // A value of the workflow that cannot be is repaired first.
@@ -3149,7 +3213,7 @@ impl Studio {
         if !w.is_window_active()
             || self.file_busy
             || self.settings.is_some()
-            || self.picker.is_some()
+            || self.form_waits(cx)
             || self.palette.is_some()
             || !self.show_panel(Panel::Properties, w)
             || !self.showing_json_text_edit(draft)
@@ -3467,13 +3531,13 @@ impl Studio {
     fn properties_panel(
         &self,
         draft: &Draft,
-        hug: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         if self.check_open() {
             return self.check_panel(draft, theme, cx);
         }
+        self.tab_stops_at_ways(true);
         if !draft.additional_steps.is_empty() {
             let content = self.shared_properties(draft, theme, cx);
             return div()
@@ -3482,9 +3546,14 @@ impl Studio {
                 .size_full()
                 .flex_none()
                 .child(self.properties_head(self.group_heading(draft), theme, cx))
-                .child(self.properties_body(draft, false, content, theme, cx));
+                .child(self.properties_body(draft, content, theme, cx));
         }
-        let content = if let Some(parts) = log_parts::editing_parts(draft) {
+        let shown = { self.only_shows_step(draft) }
+            .then(|| self.shown_action_step(draft, theme, cx))
+            .flatten();
+        let content = if let Some(shown) = shown {
+            shown
+        } else if let Some(parts) = log_parts::editing_parts(draft) {
             div()
                 .p_3()
                 .children(self.step_notes(draft, theme, cx))
@@ -3717,10 +3786,8 @@ impl Studio {
             .flex()
             .flex_col()
             .w_full()
-            .map(|panel| match hug {
-                true => panel.flex_initial().min_h_0(),
-                false => panel.flex_none().h_full(),
-            })
+            .flex_none()
+            .h_full()
             .child(self.properties_head(self.step_title(draft, theme, cx), theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
@@ -3760,13 +3827,12 @@ impl Studio {
             .when_some(self.use_return_button(theme, cx), |pane, action| {
                 pane.child(div().flex_none().px_3().py_1().child(action))
             })
-            .child(self.properties_body(draft, hug, content, theme, cx))
+            .child(self.properties_body(draft, content, theme, cx))
     }
 
     fn properties_body(
         &self,
         draft: &Draft,
-        hug: bool,
         content: Div,
         theme: Theme,
         cx: &Context<Self>,
@@ -3791,10 +3857,7 @@ impl Studio {
         div()
             .relative()
             .flex()
-            .map(|body| match hug {
-                true => body.flex_initial(),
-                false => body.flex_1(),
-            })
+            .flex_1()
             .min_h_0()
             // Keep a stable gutter beside, never over, the typed controls.
             // Keeping the width fixed also avoids wrapping/overflow oscillation.
@@ -4109,7 +4172,7 @@ impl Studio {
             matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         // At a stop only one card is lit: the one that waits.
-        let selected = draft.step_selected(&id) && self.navigation.held.get().is_none();
+        let selected = self.marks_step(draft, &id) && self.navigation.held.get().is_none();
         let (element, control) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
         let painted = DraftPin::for_draft(&self.document_session, draft);
@@ -4941,6 +5004,7 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
+                Kind::Ghost => self.ghost_card(z, theme, cx),
                 // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
                     if (label == crate::graph::LOOP_CAPTION
@@ -5239,6 +5303,9 @@ impl Studio {
                             last,
                             below_branch,
                         };
+                        let ghost = (self.ghost_place() == Some(&target.slot))
+                            .then(|| self.ghost_row(theme, cx))
+                            .flatten();
                         let slot = self.slot(target, place, theme, cx);
                         let content = if last && self.in_memory.is_none() {
                             // The end of the workflow stands a little apart.
@@ -5255,6 +5322,15 @@ impl Studio {
                         };
                         let thin = !last || self.in_memory.is_some();
                         let content = content.w_full().child(slot);
+                        let content = match ghost {
+                            Some(ghost) => div()
+                                .w_full()
+                                .min_w_0()
+                                .when(thin, |row| row.pl(px(level.start())))
+                                .child(ghost)
+                                .child(content),
+                            None => content,
+                        };
                         let start = if thin { 0. } else { level.start() };
                         (rails.into_any_element(), start, content.into_any_element())
                     }
@@ -5296,7 +5372,7 @@ impl Studio {
                         let quiet = passed[depth];
                         passed.truncate(depth + 1);
                         passed.push(quiet);
-                        let selected = draft.chooses(&block);
+                        let selected = draft.chooses(&block) && self.ghost_place().is_none();
                         let node = steps.last().expect("a block has steps");
                         let rails = steps_place::rails(
                             level,
@@ -5328,7 +5404,7 @@ impl Studio {
                         ..
                     } => {
                         let quiet = passed[level.depth()];
-                        let selected = draft.step_selected(node.id());
+                        let selected = self.marks_step(draft, node.id());
                         let rails = steps_place::rails(
                             level,
                             rails,
@@ -5641,7 +5717,7 @@ impl Studio {
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
                         .bottom_0()
-                        .right(shell.camera_footer_gap() - px(shell.corner))
+                        .right(shell.camera_footer_gap())
                         .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()
@@ -5708,7 +5784,7 @@ impl Studio {
                     .label(Msg::Source("Edit step", "Sửa bước"))
                     .to_owned(),
             ),
-            Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
+            Phase::Bindings(form) if form.of_step() => Some(form.edit_title(locale)),
             Phase::Call(_) => Some(locale.label(call_form::TITLE).to_owned()),
             Phase::Loop(form) if form.editing() => Some(
                 locale
@@ -5718,64 +5794,45 @@ impl Studio {
             _ => None,
         };
         let add = locale.label(Msg::AddAction);
-        let browser_binding = match &picker.phase {
-            Phase::Bindings(form) if form.has_browser_picker_heading() => Some(form),
-            _ => None,
-        };
         let mode = edit.as_deref().unwrap_or(add);
-        let title = browser_binding.map_or_else(
+        let head = (!searching).then(|| self.picker_head(picker, theme));
+        let title = head.as_ref().map_or_else(
             || mode.to_owned(),
-            |form| format!("{mode} · {}", locale.label(form.entry.title)),
+            |(_, name)| match name == mode {
+                true => name.clone(),
+                false => format!("{mode} · {name}"),
+            },
         );
-        let browser_step = browser_binding
-            .and_then(|form| form.browser_picker_step(self.document.editable()?, locale));
+        let short = locale.label(form_place::ADD);
         let commit = if preview.is_some() {
             locale.label(Msg::Source("Configure", "Cấu hình"))
         } else if edit.is_some() {
             locale.label(Msg::Apply)
         } else {
-            add
+            short
         };
         let batch_label = match &picker.phase {
             Phase::Bindings(form) => form.batch_label(locale, false),
             _ => None,
         };
         let commit = batch_label.as_deref().unwrap_or(commit).to_owned();
-        let cancel = if batch_label.is_some() {
+        let cancel = if picker.leaving.pending.is_some() {
+            locale.label(Msg::TableFormKeepEditing)
+        } else if batch_label.is_some() {
             locale.label(Msg::CancelEscape)
         } else if preview.is_some() {
             locale.label(Msg::Back)
         } else {
             locale.label(Msg::Cancel)
         };
-        let margin = px(metrics::SPACE_12 * 2.);
-        let viewport = window_frame::dialog_size(window);
-        let edit_all_width = match &picker.phase {
-            Phase::Bindings(form) => form.edit_all_sheet_width(),
-            Phase::Call(_) => Some(px(picker_list::FORM)),
-            _ => None,
-        };
-        let wide_sheet =
-            edit_all_width.is_some() && viewport.width >= px(900.) && viewport.height >= px(540.);
-        let sheet_width = if wide_sheet {
-            edit_all_width.unwrap_or(px(picker_list::FORM))
-        } else {
-            px(picker_list::FORM)
-        };
-        let field_cap = if wide_sheet { px(420.) } else { px(264.) };
+        let hosted = self.form_is_open();
+        let bounds = self.form_bounds(window);
         let spot = self.picker_spot(picker, window);
-        let (width, height) = if edit_all_width.is_none() {
-            (spot.room.width, spot.room.height)
-        } else {
-            (
-                (viewport.width - margin).clamp(px(0.), sheet_width),
-                (viewport.height - margin).max(px(0.)),
-            )
+        let (width, height) = match hosted {
+            true => (bounds.size.width, bounds.size.height),
+            false => (spot.room.width, spot.room.height),
         };
         let place = self.picker_place(&picker.target, locale);
-        let caption = browser_step
-            .as_deref()
-            .or_else(|| edit.is_none().then_some(place.as_str()));
         // Steps that this place and these words can take beside the actions.
         let offers =
             (table_choice.is_some() || !predicate_offers.is_empty() || grouping_offer.is_some())
@@ -5795,9 +5852,7 @@ impl Studio {
             .debug_selector(|| "insert-picker".into())
             .role(Role::Dialog)
             .aria_label(title.clone())
-            .when_some(browser_binding.and(caption), |dialog, context| {
-                dialog.aria_description(context.to_owned())
-            })
+            .when(!searching, |dialog| dialog.aria_description(place.clone()))
             .when(
                 searching && picker.search_results(cx).iter().any(|row| row.can_insert()),
                 |dialog| {
@@ -5809,6 +5864,7 @@ impl Studio {
                         )))
                 },
             )
+            .on_action(cx.listener(Self::escape_question))
             .key_context(if searching {
                 "ActionPicker ActionSearch"
             } else if batch_label.is_some() {
@@ -5839,34 +5895,11 @@ impl Studio {
                             .tooltip(commands::tip(theme, &place))
                             .child(place),
                     )
+                    .into_any_element()
             } else {
-                div()
-                    .flex_none()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(
-                        div()
-                            .when(browser_binding.is_some(), |title| {
-                                title.debug_selector(|| "browser-picker-title".into())
-                            })
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(metrics::TITLE))
-                            .child(title),
-                    )
-                    .when_some(caption, |header, context| {
-                        header.child(
-                            div()
-                                .when(browser_binding.is_some(), |caption| {
-                                    caption.debug_selector(|| "browser-picker-context".into())
-                                })
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(context.to_owned()),
-                        )
-                    })
+                let (icon, name) = head.unwrap_or_else(|| (div(), title.clone()));
+                let again = self.configuration_back_button(picker, theme, cx);
+                self.head_of_form(icon, (name, place), again, theme, cx)
             })
             .when(searching, |form| {
                 form.child(
@@ -5914,7 +5947,7 @@ impl Studio {
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, field_cap, locale, theme, cx))
+                    form.child(self.binding_fields(bindings, height, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
@@ -5933,32 +5966,14 @@ impl Studio {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&form.scroll)
-                        .gap_2()
-                        .p_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .py_1()
-                                .debug_selector(|| "log-add-heading".into())
-                                .child(Icon::Log.glyph(theme.ink))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(locale.label(LOG.title)),
-                                ),
-                        )
+                        .gap_1()
+                        .px_4()
+                        .py_2()
                         .child(
                             div()
                                 .debug_selector(|| "log-add-message-label".into())
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(format!(
-                                    "{} · {}",
-                                    locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                                    locale.label(Msg::Required)
-                                )),
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI))),
                         )
                         .child(self.log_insert_controls(form, theme, cx)),
                 )
@@ -5981,103 +5996,114 @@ impl Studio {
             // Escape and a press outside close the search.
             .when(!searching, |form| {
                 let browser_strategy_open = self.browser_strategy_menu().is_some();
-                form.child(
-                    ui::dialog::footer()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
-                        .when(preview.is_some(), |footer| {
-                            footer.child(self.picker_preview_edit_search(picker, theme, cx))
-                        })
-                        .when_some(
-                            self.configuration_back_button(picker, theme, cx),
-                            |footer, back| footer.child(back),
-                        )
-                        .child(
-                            crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
-                                .debug_selector(|| "cancel-insert".into())
-                                .key_context(if browser_strategy_open {
-                                    "ActivateChoice"
-                                } else {
-                                    "PickerCancel"
-                                })
-                                .track_focus(&picker.cancel)
-                                .px_3()
-                                .aria_label(cancel)
-                                .child(cancel)
-                                .when(browser_strategy_open, |button| {
-                                    // Escape can dismiss the menu while the Cancel button has focus.
-                                    let painted = picker.cancel.clone();
-                                    button.on_action(cx.listener(
-                                        move |this, _: &ActivateChoice, window, cx| {
-                                            if this.picker.as_ref().is_some_and(|current| {
-                                                current.cancel == painted
-                                                    && painted.is_rendered(window)
-                                                    && !current.is_composing(cx)
-                                            }) && !this.dismiss_picker_action_preview(window, cx)
-                                            {
-                                                this.cancel_picker(window, cx);
-                                            }
-                                        },
-                                    ))
-                                })
-                                .on_click(cx.listener({
-                                    let painted = picker.cancel.clone();
-                                    move |this, _, window, cx| {
+                let asked = picker.leaving.pending.is_some();
+                let row = ui::dialog::footer()
+                    .when(preview.is_some(), |footer| {
+                        footer.child(self.picker_preview_edit_search(picker, theme, cx))
+                    })
+                    .children(self.discard_button(picker, theme, cx))
+                    .child(
+                        crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .debug_selector(move || {
+                                let id = if asked { "form-keep" } else { "cancel-insert" };
+                                id.into()
+                            })
+                            .key_context(if browser_strategy_open {
+                                "ActivateChoice"
+                            } else {
+                                "PickerCancel"
+                            })
+                            .track_focus(&picker.cancel)
+                            .px_3()
+                            .aria_label(cancel)
+                            .child(cancel)
+                            .when(browser_strategy_open, |button| {
+                                // Escape can dismiss the menu while the Cancel button has focus.
+                                let painted = picker.cancel.clone();
+                                button.on_action(cx.listener(
+                                    move |this, _: &ActivateChoice, window, cx| {
                                         if this.picker.as_ref().is_some_and(|current| {
-                                            current.cancel == painted && painted.is_rendered(window)
+                                            current.cancel == painted
+                                                && painted.is_rendered(window)
+                                                && !current.is_composing(cx)
                                         }) && !this.dismiss_picker_action_preview(window, cx)
                                         {
-                                            this.cancel_picker(window, cx);
+                                            this.cancel_or_keep(window, cx);
                                         }
+                                    },
+                                ))
+                            })
+                            .on_click(cx.listener({
+                                let painted = picker.cancel.clone();
+                                move |this, _, window, cx| {
+                                    if this.picker.as_ref().is_some_and(|current| {
+                                        current.cancel == painted && painted.is_rendered(window)
+                                    }) && !this.dismiss_picker_action_preview(window, cx)
+                                    {
+                                        this.cancel_or_keep(window, cx);
                                     }
-                                })),
-                        )
-                        .when_some(predicate, |footer, predicate| {
-                            footer.child(crate::ui::dialog::primary_with_hover(
-                                theme,
-                                self.native_predicate_submit_button(picker, predicate, theme, cx),
-                            ))
-                        })
-                        .when_some(grouping, |footer, grouping| {
-                            footer.child(crate::ui::dialog::primary_with_hover(
-                                theme,
-                                self.native_grouping_submit(picker, grouping, theme, cx),
-                            ))
-                        })
-                        .when(
-                            !searching
-                                && !picker.authorizing_tabular_insert()
-                                && picker.offers_commit(),
-                            |footer| {
-                                footer.child(
-                                    crate::ui::dialog::primary(
-                                        theme,
-                                        button_base(theme, "commit-insert"),
-                                    )
-                                    .debug_selector(|| "commit-insert".into())
-                                    .key_context("PickerCommit")
-                                    .track_focus(&picker.submit)
-                                    .aria_label(commit.clone())
-                                    .child(commit)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            if matches!(
-                                                this.picker.as_ref().map(|picker| &picker.phase),
-                                                Some(Phase::Configure(..))
-                                            ) {
-                                                this.submit(window, cx);
-                                            } else {
-                                                window.dispatch_action(Box::new(Submit), cx);
-                                            }
-                                        },
-                                    )),
+                                }
+                            })),
+                    )
+                    .when_some(predicate, |footer, predicate| {
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_predicate_submit_button(picker, predicate, theme, cx),
+                        ))
+                    })
+                    .when_some(grouping, |footer, grouping| {
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_grouping_submit(picker, grouping, theme, cx),
+                        ))
+                    })
+                    .when(
+                        !searching
+                            && !picker.authorizing_tabular_insert()
+                            && picker.offers_commit(),
+                        |footer| {
+                            footer.child(
+                                crate::ui::dialog::primary(
+                                    theme,
+                                    button_base(theme, "commit-insert"),
                                 )
-                            },
-                        ),
-                )
+                                .debug_selector(|| "commit-insert".into())
+                                .key_context("PickerCommit")
+                                .track_focus(&picker.submit)
+                                .aria_label(commit.clone())
+                                .child(commit)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if matches!(
+                                            this.picker.as_ref().map(|picker| &picker.phase),
+                                            Some(Phase::Configure(..))
+                                        ) {
+                                            this.submit(window, cx);
+                                        } else {
+                                            window.dispatch_action(Box::new(Submit), cx);
+                                        }
+                                    },
+                                )),
+                            )
+                        },
+                    );
+                form.children(self.form_foot(picker, row, theme, cx))
             });
+        if hosted {
+            let form = form.absolute().left(bounds.left()).top(bounds.top());
+            let form = self.step_form_scope(form.h(bounds.size.height));
+            return div()
+                .absolute()
+                .inset_0()
+                .children(self.beside_layer(picker, window, cx))
+                .child(if self.shows_step_form() {
+                    form.into_any_element()
+                } else {
+                    let over = usize::from(!picker.family_menu_open);
+                    deferred(form).with_priority(over).into_any_element()
+                })
+                .into_any_element();
+        }
         div()
             .absolute()
             .inset_0()
@@ -6096,32 +6122,7 @@ impl Studio {
                     ),
             )
             .child(
-                deferred(if edit_all_width.is_some() {
-                    // Edit All is a bounded centered sheet, never a
-                    // click-anchor popover that drifts over the canvas footer.
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .debug_selector({
-                                    let call = matches!(picker.phase, Phase::Call(_));
-                                    move || {
-                                        if call {
-                                            "call-input-sheet"
-                                        } else {
-                                            "r4-edit-all-sheet"
-                                        }
-                                        .into()
-                                    }
-                                })
-                                .child(form),
-                        )
-                        .into_any_element()
-                } else {
+                deferred(
                     div()
                         .absolute()
                         .inset_0()
@@ -6132,9 +6133,8 @@ impl Studio {
                                 .position(spot.at)
                                 .snap_to_window_with_margin(px(metrics::SPACE_12))
                                 .child(form),
-                        )
-                        .into_any_element()
-                })
+                        ),
+                )
                 // While open, paint the stock deferred family menu after
                 // its Picker parent at the same priority, not behind it.
                 .with_priority(usize::from(!picker.family_menu_open)),
@@ -6148,6 +6148,13 @@ impl Render for Studio {
         self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
+        if let Some(picker) = &mut self.picker {
+            picker.settle_answers(cx);
+        }
+        if self.ghost_place().is_some() && self.picker.as_mut().is_some_and(Picker::takes_place) {
+            self.show_ghost(window, cx);
+        }
+        self.settle_form_room(window, cx);
         self.settle_library(window, cx);
         self.settle_folds(window, cx);
         if !cx.has_active_drag() {
@@ -6249,6 +6256,7 @@ impl Studio {
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_step_details(window, cx);
+        self.settle_step_form(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
         self.refresh_data(window, cx);
@@ -6308,6 +6316,8 @@ impl Studio {
         } else {
             self.measure_shell(window, scale)
         };
+        let step_form = self.shows_step_form();
+        let behind = self.draw_form_behind(window, cx);
         // The bar stays as it is when the lens takes a part of the workbench.
         let lens_width = self.docked_lens_width(window);
         let bar_shell = lens_width.map(|_| self.measure_shell(window, scale));
@@ -6351,6 +6361,7 @@ impl Studio {
                 }),
             )
             .capture_key_up(cx.listener(Self::run_key_up))
+            .capture_any_mouse_down(cx.listener(Self::press_beside_step_form))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -6566,10 +6577,10 @@ impl Studio {
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }
-                if this.picker.is_none() && this.stop_placing(window, cx) {
+                if !this.form_waits(cx) && this.stop_placing(window, cx) {
                     return;
                 }
-                if this.picker.is_none() && this.dismiss_results(window, cx) {
+                if !this.form_waits(cx) && this.dismiss_results(window, cx) {
                     return;
                 }
                 if this.dismiss_library_family_menu(window, cx)
@@ -6579,9 +6590,22 @@ impl Studio {
                 {
                     return;
                 }
-                if let Some(picker) = &this.picker {
+                if let Some(picker) = &this.picker
+                    && (this.form_waits(cx) || this.step_form_has_keys(window, cx))
+                {
+                    let over = (this.workbench.drawer == Some(Side::Right)
+                        || Self::compact(window))
+                        && !this.form_waits(cx)
+                        && !picker.changed(cx);
                     if !picker.is_composing(cx) && !this.dismiss_browser_strategy(window, cx) {
-                        this.cancel_picker(window, cx);
+                        if over {
+                            // It only shows the step, and goes with the panel
+                            // that lies over the workflow.
+                            this.leave_step_form(window, cx);
+                            this.dismiss_layout(window, cx);
+                        } else {
+                            this.cancel_picker(window, cx);
+                        }
                     }
                     return;
                 }
@@ -6688,6 +6712,15 @@ impl Studio {
                             .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
+            // The chosen step is part of the workspace: menus, commands and
+            // settings open over it. A form that adds a step stands above all.
+            .when_some(
+                self.picker
+                    .as_ref()
+                    .filter(|_| step_form && !self.editing_inline()),
+                |root, picker| root.child(self.beside_bar(self.picker(picker, theme, window, cx))),
+            )
+            .children(behind.map(|form| self.beside_bar(form)))
             .when(self.menu.is_some(), |root| {
                 root.child(
                     div()
@@ -6724,8 +6757,16 @@ impl Studio {
                 root.child(self.below_bar(self.command_palette(palette, theme, cx)))
             })
             .when_some(
-                self.picker.as_ref().filter(|_| !self.editing_inline()),
-                |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
+                self.picker
+                    .as_ref()
+                    .filter(|_| !step_form && !self.editing_inline()),
+                |root, picker| {
+                    let form = self.picker(picker, theme, window, cx);
+                    root.child(match self.form_is_open() {
+                        true => self.beside_bar(form),
+                        false => self.below_bar(form),
+                    })
+                },
             );
         self.canvas_controls
             .get_mut()

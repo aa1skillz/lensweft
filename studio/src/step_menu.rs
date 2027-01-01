@@ -24,12 +24,22 @@ impl Studio {
         binding_entry(action).or_else(|| file_form::all_fields_entry(draft))
     }
 
+    /// The panel shows every field of a step, so there is no second place for
+    /// them. The tests of the sheet that several steps share still open it.
+    fn has_the_old_sheet() -> bool {
+        #[cfg(test)]
+        return super::step_shown::one_field_at_a_time::is_on();
+        #[cfg(not(test))]
+        false
+    }
+
     /// Only what does something for this step.
     pub(super) fn step_menu_entries(draft: &Draft) -> Vec<Cmd> {
         if !draft.additional_steps.is_empty() {
             return Vec::new();
         }
         let form = Self::all_fields_form(draft).map(|_| Cmd::AllFields);
+        let form = form.filter(|_| Self::has_the_old_sheet());
         let uses = binding_lens::fields_with_uses(draft).map(Cmd::WhereUsed);
         let about = file_form::describes_action(draft).then_some(Cmd::AboutStep);
         form.into_iter().chain(uses).chain(about).collect()
@@ -352,6 +362,9 @@ mod tests {
     #[gpui::test]
     fn a_long_name_and_a_text_of_several_lines_stay_inside_their_fields(cx: &mut TestAppContext) {
         let (_, cx) = open(cx, 640., 430.);
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        settle(cx);
         for (field, words) in [
             ("file-edit-0", concat!("field-words ", name!())),
             ("file-edit-1", concat!("field-words ", lines!())),

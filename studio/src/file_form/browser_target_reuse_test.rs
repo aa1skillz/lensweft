@@ -226,7 +226,7 @@ fn assert_saved(
     let (key, _, _) = read_kind(action);
     studio.read_with(cx, |s, _| {
         assert!(
-            s.picker.is_none(),
+            s.no_open_form(),
             "picker error {:?}",
             s.picker.as_ref().and_then(|p| p.error)
         );
@@ -720,5 +720,5 @@ fn browser_copy_rejects_retired_visit_and_respects_composition(app: &mut TestApp
     assert!(cx.update(|w, _| cancel.is_focused(w)));
     keys(cx, "escape");
     assert_eq!(state(&studio, cx), before);
-    studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+    studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 }

@@ -149,6 +149,28 @@ pub(super) struct CallForm {
 }
 
 impl CallForm {
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub(super) fn answers(&self, cx: &App) -> Vec<String> {
+        let said = |port: &Port| {
+            let source = match &port.source {
+                Source::Unset => "-".to_owned(),
+                Source::Fixed => "=".to_owned(),
+                Source::Variable(id) => id.as_str().to_owned(),
+            };
+            let words = port.field.as_ref().map(|field| field.read(cx).value());
+            let text = port.text.as_ref().map(|text| text.words());
+            format!("{source} {words:?} {text:?} {}", port.boolean)
+        };
+        self.ports.iter().map(said).collect()
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
     fn new(
         draft: &Draft,
         pin: DraftPin,
@@ -420,8 +442,7 @@ impl CallForm {
                 .iter()
                 .any(|focus| focus.is_focused(window))
             {
-                // The subflow title is the first child of the scroll area.
-                self.scroll.scroll_to_item(index + 1);
+                self.scroll.scroll_to_item(index);
                 if let Some(picker) = picker
                     && let Some(index) = picker
                         .controls
@@ -456,7 +477,8 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() {
+        // The chosen step shows its form also in a window that is not in front.
+        if self.blocked(cx) || !self.may_open_form(window) {
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
@@ -505,7 +527,7 @@ impl Studio {
         match result {
             Ok(changed) => {
                 if changed {
-                    self.set_notice(Msg::ActionUpdated, false);
+                    self.set_heard(Msg::ActionUpdated);
                 }
                 self.close_picker(window, cx);
             }
@@ -722,12 +744,6 @@ impl Studio {
             .p_3()
             .when(!form.ports.is_empty(), |pane| pane.pb_2())
             .gap_2()
-            .child(
-                div()
-                    .mb_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(form.title.clone()),
-            )
             .when(form.ports.is_empty(), |pane| {
                 pane.child(div().id("call-no-inputs").track_focus(&form.empty).child(
                     self.locale.label(Msg::Source(

@@ -93,6 +93,7 @@ mod tests {
         ] {
             let (studio, test) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             test.simulate_resize(viewport);
             test.simulate_accessibility_activation();
             let wire = serde_json::to_vec(&json!({
@@ -159,7 +160,7 @@ mod tests {
                 }));
                 let s = studio.read(app);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(d.workflow_bytes(), before);
                 assert_eq!(d.editor().undo_depth(), 0);
             });

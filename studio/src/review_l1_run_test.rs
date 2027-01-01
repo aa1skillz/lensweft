@@ -212,12 +212,12 @@ mod review_l1 {
         draft.selected = Some(Id::new("say").unwrap());
         let (studio, cx) = loop_mount(app, draft, Locale::En, (1440., 900.));
         assert!(
-            cx.debug_bounds("log-message-source").is_some(),
-            "control: the source button is on screen"
+            cx.debug_bounds("log-text-slot").is_some(),
+            "control: the message is on screen"
         );
         studio.update_in(cx, |s, w, c| s.focus_properties_entry(w, c));
         loop_draw(cx);
-        cx.update(|w, c| assert!(studio.read(c).file_focus[0].is_focused(w), "FOCUS_LOST"));
+        cx.update(|w, c| assert!(studio.read(c).step_form_has_keys(w, c), "FOCUS_LOST"));
     }
 
     /// The worker is held in the event that ends the wait, then in the next

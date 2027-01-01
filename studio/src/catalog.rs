@@ -411,7 +411,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLock::new(|| {
+pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -597,11 +597,14 @@ static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLock::new(|| 
             lensweft_catalog::HTTP_GET_VERSION,
             Group::Data,
         ),
-        pure::version(
-            lensweft_catalog::HTTP_REQUEST_ID,
-            lensweft_catalog::HTTP_TABLE_VERSION,
-            Group::Data,
-        ),
+        Entry {
+            title: Msg::Source("Get a table over HTTP", "Lấy bảng qua HTTP"),
+            ..pure::version(
+                lensweft_catalog::HTTP_REQUEST_ID,
+                lensweft_catalog::HTTP_TABLE_VERSION,
+                Group::Data,
+            )
+        },
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),

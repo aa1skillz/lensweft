@@ -171,19 +171,13 @@ fn press(
 }
 
 fn open_form(studio: &Entity<Studio>, cx: &mut VisualTestContext, mouse: bool) {
-    if !mouse && !cx.update(|w, c| studio.read(c).edit_all_focus.is_focused(w)) {
-        // Close a docked panel first, so that the shortcut opens it.
+    if !studio.read_with(cx, |s, _| s.shows_step_form()) {
         keys(cx, "ctrl-alt-b");
     }
-    if cx.debug_bounds("properties-scroll").is_none() {
-        keys(cx, "ctrl-alt-b");
-    }
-    if mouse {
-        click(cx, "saved-table-edit");
-    } else {
-        press(studio, cx, "Edit step", |s, _| {
-            s.edit_all_focus.clone()
-        });
+    if !mouse {
+        // Enter on the step goes to its first field.
+        cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
+        keys(cx, "enter");
     }
     studio.read_with(cx, |s, _| {
         assert!(s.picker.as_ref().unwrap().authorizing_tabular_insert());
@@ -342,7 +336,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         }
         keys(cx, "escape");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none() && !s.document.editable().unwrap().is_dirty());
+            assert!(s.no_open_form() && !s.document.editable().unwrap().is_dirty());
             assert_eq!(undo(s), 0);
         });
         assert_eq!(bytes(&studio, cx), opened);
@@ -388,7 +382,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
             assert_eq!(bytes(&studio, cx), before, "nothing changes before Apply");
             submit(cx);
             studio.read_with(cx, |s, _| {
-                assert!(s.picker.is_none(), "Apply closes the form");
+                assert!(s.no_open_form(), "Apply closes the form");
                 assert_eq!(undo(s), 1, "one Apply is one Undo");
             });
             let applied = bytes(&studio, cx);
@@ -519,9 +513,15 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
             open_form(&studio, cx, false);
             assert!(says(cx, &told), "{told}");
             let before = bytes(&studio, cx);
+            // There is nothing to apply before a column is chosen.
+            assert!(cx.debug_bounds("table-form-apply").is_none());
+            assert_eq!(bytes(&studio, cx), before);
+            // Something else in the form does not make up for it.
             let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
+            presses::press(cx, "sort-0-down");
             assert_eq!(presses::apply(&studio, cx), Some(choose), "Apply refuses it");
             assert!(says(cx, choose), "and says what to do");
+            assert!(says(cx, &told), "{told} is still named");
             assert_eq!(bytes(&studio, cx), before);
         }
 
@@ -573,7 +573,7 @@ fn names_can_be_added_to_those_of_the_workflow(app: &mut TestAppContext) {
         presses::choose(&studio, cx, column, 2);
         assert_eq!(presses::columns(&studio, cx), ["Region", "Price"]);
         assert_eq!(presses::apply(&studio, cx), None);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         // The step is saved with the live columns now. More names change
         // nothing for it either.
         open_columns(&studio, cx, "define-columns-raw");
@@ -709,7 +709,7 @@ fn a_dropped_key_of_a_join_result_can_be_chosen_again(app: &mut TestAppContext) 
     let before = zip(cx);
     presses::press(cx, "sort-1-remove");
     assert_eq!(presses::apply(&studio, cx), None);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()), "applied");
     open_form(&studio, cx, true);
     let after = zip(cx);
     for (column, _) in &after {

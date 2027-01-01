@@ -387,7 +387,7 @@ impl Studio {
 
     fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The same guards as Save: an open form or edit is finished first.
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(cx) || self.property.is_some() {
             return;
         }
         let Some(path) = self

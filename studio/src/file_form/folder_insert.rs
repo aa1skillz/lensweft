@@ -4,23 +4,6 @@ use lensweft_catalog::Field;
 use lensweft_editor::{Action, Bindings, Input, Variable};
 
 impl ActionPresentation {
-    /// Read-only Configure check for an exact required output of this Insert profile.
-    /// Availability never chooses a destination: Apply still validates the selected ID.
-    pub(super) fn has_required_insert_destination(
-        &self,
-        field: &Field,
-        variables: &[Variable],
-    ) -> bool {
-        self.authoring == CatalogAuthoring::BindingFormInsertOnly
-            && field.required
-            && variables.iter().any(|candidate| {
-                candidate.validate_reference(field).is_ok()
-                    && self
-                        .selected_writable_destination(field, variables, &candidate.id)
-                        .is_some()
-            })
-    }
-
     pub(super) fn file_mkdir_insert_fields(&self) -> Option<[&'static Field; 2]> {
         if (self.identity.id, self.identity.version) != (crate::catalog::FILE_MKDIR_ID, 1)
             || self.authoring != CatalogAuthoring::BindingFormInsertOnly
@@ -118,6 +101,16 @@ mod tests {
     use lensweft_catalog::{FieldType, Role};
     use lensweft_editor::{Id, Scalar, Scope};
 
+    fn can_write(factory: &ActionPresentation, field: &Field, variables: &[Variable]) -> bool {
+        factory.authoring == CatalogAuthoring::BindingFormInsertOnly
+            && variables.iter().any(|candidate| {
+                candidate.validate_reference(field).is_ok()
+                    && factory
+                        .selected_writable_destination(field, variables, &candidate.id)
+                        .is_some()
+            })
+    }
+
     #[test]
     fn folder_products_share_exact_required_destination_with_explicit_apply() {
         let profiles = [
@@ -157,15 +150,13 @@ mod tests {
             let local = declaration("local", Scope::Local, scalar);
             let output = declaration("workflow_out", Scope::Output, scalar);
             let declarations = [input.clone(), wrong.clone(), local.clone(), output.clone()];
-            assert!(!factory.has_required_insert_destination(field, &[]));
-            assert!(!factory.has_required_insert_destination(field, &[input, wrong]));
-            assert!(factory.has_required_insert_destination(field, std::slice::from_ref(&local)));
-            assert!(factory.has_required_insert_destination(field, std::slice::from_ref(&output)));
+            assert!(!can_write(&factory, field, &[]));
+            assert!(!can_write(&factory, field, &[input, wrong]));
+            assert!(can_write(&factory, field, std::slice::from_ref(&local)));
+            assert!(can_write(&factory, field, std::slice::from_ref(&output)));
             // SDK defense for synthetic rosters; persisted workflow IDs already must be unique.
-            assert!(
-                !factory.has_required_insert_destination(field, &[local.clone(), local.clone()])
-            );
-            assert!(factory.has_required_insert_destination(field, &declarations));
+            assert!(!can_write(&factory, field, &[local.clone(), local.clone()]));
+            assert!(can_write(&factory, field, &declarations));
             assert!(
                 factory
                     .selected_writable_destination(field, &declarations, &local.id)
@@ -192,13 +183,13 @@ mod tests {
                 required: true,
                 choices: lensweft_catalog::Choices::Unspecified,
             };
-            assert!(!factory.has_required_insert_destination(&detached, &declarations));
+            assert!(!can_write(&factory, &detached, &declarations));
             if let Some(source) = factory
                 .fields()
                 .iter()
                 .find(|row| row.identity.role == &Role::Input)
             {
-                assert!(!factory.has_required_insert_destination(source.descriptor, &declarations));
+                assert!(!can_write(&factory, source.descriptor, &declarations));
             }
             assert!(present(ActionIdentity { id, version: 2 }).is_err());
         }

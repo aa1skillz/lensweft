@@ -59,6 +59,7 @@ fn map_saved_source_rebinds_only_a_distinct_declared_input_in_batch_v(cx: &mut T
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     let mut seed = json!({
@@ -169,6 +170,7 @@ fn map_saved_mapping_rebinds_only_an_opaque_declared_record_in_batch_v(cx: &mut 
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     let mut seed = json!({
@@ -289,6 +291,7 @@ fn saved_map_inputs_search_existing_directed_declarations_only(cx: &mut TestAppC
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let seed = json!({
         "schema_version":1,"workflow_id":"map_search","name":"Map",
@@ -430,6 +433,7 @@ fn saved_map_destination_search_stages_only_existing_writable_datatables(cx: &mu
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let seed = json!({
         "schema_version":1,"workflow_id":"map_dest_search","name":"Map",
@@ -596,6 +600,7 @@ fn saved_map_mapping_ignores_a_held_record_result_across_query_repaint(cx: &mut 
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     cx.update(|w, _| w.activate_window());
@@ -760,6 +765,7 @@ fn saved_map_output_search_and_choice_do_not_alias_distinct_local_ids(cx: &mut T
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     cx.update(|w, _| w.activate_window());
@@ -1013,6 +1019,7 @@ fn saved_map_destination_ignores_a_held_datatable_result_across_query_repaint(
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     cx.update(|w, _| w.activate_window());

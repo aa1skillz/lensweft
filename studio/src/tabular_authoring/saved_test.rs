@@ -54,6 +54,14 @@ fn reject_stale(
         ColumnChange, SchemaChange,
     };
     let before = studio.read_with(cx, |s, _| snapshot(s));
+    let rules = |s: &Studio| {
+        let picker = s.picker.as_ref().expect("keep the form open");
+        picker
+            .predicate
+            .as_ref()
+            .map(|p| p.draft_choices_for_test().1)
+    };
+    let had = studio.read_with(cx, |s, _| rules(s));
     let point = cx.debug_bounds(submit).unwrap().center();
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     studio.update(cx, |s, c| {
@@ -89,9 +97,7 @@ fn reject_stale(
             presses::refused(s).or(picker.error),
             Some(s.locale.label(tabular_authoring::saved::STALE))
         );
-        if let Some(p) = &picker.predicate {
-            assert_eq!(p.draft_choices_for_test().1, 1);
-        }
+        assert_eq!(rules(s), had, "what was chosen stays");
     });
     assert!(cx.debug_bounds(submit).is_some());
     exit(cx);
@@ -174,6 +180,7 @@ fn journey(app: &mut TestAppContext, id: &str) {
         assert_eq!(reopened.editable().unwrap().workflow_bytes(), after.0);
         if width == 1440. {
             properties(cx);
+            click(cx, change);
             click(cx, submit);
             reject_stale(&studio, cx, submit, "source");
         }
@@ -302,6 +309,8 @@ fn join(app: &mut TestAppContext) {
         if width == 1440. {
             properties(cx);
             assert!(cx.debug_bounds("join-older").is_none(), "version 2 now");
+            let part = table_form::PairPart::Column(0);
+            presses::choose(&studio, cx, table_form::Open::Pair(0, part), 0);
             reject_stale(&studio, cx, "table-form-apply", "right");
         }
         cx.simulate_keystrokes("ctrl-z");
@@ -372,7 +381,8 @@ fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first
                 presses::columns(&studio, cx),
                 ["Unknown column, not in this table"]
             );
-            assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
+            // Nothing was changed, so there is nothing to apply.
+            assert!(cx.debug_bounds("table-form-apply").is_none());
             presses::first_rule(&studio, cx, (0, 0), FIRST_TEXT);
             assert_eq!(presses::apply(&studio, cx), None);
         } else {

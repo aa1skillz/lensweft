@@ -143,11 +143,6 @@ pub(super) fn properties(
             .gap_1()
             .child(
                 div()
-                    .text_size(px(metrics::CAPTION))
-                    .child(studio.locale.label(REQUEST_INPUT_NO_EXECUTION)),
-            )
-            .child(
-                div()
                     .id("request-input-values-caption")
                     .debug_selector(|| "request-input-v2-saved-values-caption".into())
                     .role(Role::Label)

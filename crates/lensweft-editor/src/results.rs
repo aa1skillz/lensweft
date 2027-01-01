@@ -43,6 +43,15 @@ fn value_type(ty: &FieldType) -> Option<Scalar> {
 }
 
 impl Action {
+    /// A new step without something that it needs. A saved one can be loaded
+    /// like that, so that it can be repaired.
+    pub(super) fn misses_an_input(&self) -> bool {
+        match self {
+            Self::Log { message } => message.trim().is_empty(),
+            Self::Catalog(step) => step.incomplete_input() || step.new_file_list_folder_is_blank(),
+        }
+    }
+
     /// The type of a new value that this saved step can write its result to
     /// instead. `None` where the result of the step cannot be changed alone.
     pub fn new_result_type(&self, key: &str) -> Option<Scalar> {
@@ -141,6 +150,43 @@ impl EditorSession {
                 local_id,
             },
         );
+        Ok(())
+    }
+
+    /// The saved step takes these settings, if a new step at its place could
+    /// have them.
+    pub(super) fn change_action(
+        &mut self,
+        node_id: &Id,
+        action: Action,
+        results: Vec<Variable>,
+    ) -> Result<(), EditError> {
+        let mut document = self.document.clone();
+        let saved = action_mut(&mut document.body, node_id)?;
+        let same = (saved.id(), saved.version()) == (action.id(), action.version());
+        if !same || action.is_table_step() {
+            return Err(EditError::InvalidBinding);
+        }
+        if *saved == action && results.is_empty() {
+            return Ok(());
+        }
+        if action.misses_an_input() || results.iter().any(|result| result.id == *node_id) {
+            return Err(EditError::InvalidBinding);
+        }
+        action.check_set_text(Some(saved))?;
+        if results.is_empty() {
+            action.validate_scope(&self.document.variables)?;
+        } else {
+            action.validate_scope(&self.variables_with(&action, &results)?)?;
+        }
+        *saved = action;
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let before = std::mem::replace(&mut self.document, document);
+        for result in results {
+            self.push_local(result);
+        }
+        self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())
     }
 }

@@ -289,7 +289,7 @@ fn commit(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
     frame(cx);
     studio.read_with(cx, |s, _| {
         assert!(
-            s.picker.is_none(),
+            s.no_open_form(),
             "{name}: Apply refused: {:?}",
             s.picker.as_ref().and_then(|picker| picker.error)
         );
@@ -302,6 +302,7 @@ fn journey(app: &mut TestAppContext, locale: Locale, viewport: gpui::Size<Pixels
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(viewport);
     let all = cases();
     assert_eq!(
@@ -421,6 +422,7 @@ fn a_form_never_applies_to_an_equal_document_opened_later(app: &mut TestAppConte
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     for case in cases() {
         let Some((row, text, ..)) = &case.typed else {
@@ -471,6 +473,7 @@ fn cancel_refusal_and_stale_form_never_change_the_saved_step(app: &mut TestAppCo
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let wire = workflow(
         "date.add",
@@ -509,7 +512,7 @@ fn cancel_refusal_and_stale_form_never_change_the_saved_step(app: &mut TestAppCo
     let cancel = cx.debug_bounds("cancel-insert").unwrap();
     cx.simulate_click(cancel.center(), Default::default());
     frame(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     assert_eq!(snapshot(&studio, cx), before);
     cx.update(|w, c| assert!(studio.read(c).properties_menu.is_focused(w)));
 
@@ -560,6 +563,7 @@ fn only_a_step_the_form_can_hold_in_full_offers_edit_all(app: &mut TestAppContex
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let path = || lit("FilePath", "opaque/A");
     for (action, inputs, outputs, offered) in [
@@ -648,6 +652,7 @@ fn saved_parse_json_reference_edit_all_rebinds_both_rows_once(app: &mut TestAppC
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.simulate_accessibility_activation();
     let mut wire = workflow(
@@ -767,6 +772,7 @@ fn a_listed_field_opens_edit_all_on_itself(app: &mut TestAppContext) {
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     let mut listed = Vec::new();
     for (locale, viewport) in [
         (Locale::En, size(px(1320.), px(820.))),
@@ -816,8 +822,8 @@ fn a_listed_field_opens_edit_all_on_itself(app: &mut TestAppContext) {
                 frame(cx);
                 cx.update(|w, c| {
                     let s = studio.read(c);
-                    assert!(s.picker.is_none(), "{name} {i}");
-                    assert!(s.file_focus[i].is_focused(w), "{name} {i}");
+                    assert!(s.no_open_form(), "{name} {i}");
+                    assert!(s.at_field(i, w, c), "{name} {i}");
                 });
             }
             assert_eq!(snapshot(&studio, cx), before, "{name}");
@@ -837,6 +843,7 @@ fn a_step_without_an_editor_shows_its_fields_read_only(app: &mut TestAppContext)
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
     for locale in [Locale::En, Locale::Vi] {
@@ -951,6 +958,7 @@ fn read_text_window(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTes
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(640.), px(480.)));
     cx.simulate_accessibility_activation();
     (studio, cx)
@@ -1243,16 +1251,24 @@ fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut
             let before = snapshot(&studio, cx);
             open(&studio, cx);
 
-            for selector in [
-                "r4-config-field-row-0",
-                "r4-config-field-row-1",
-                "r4-config-field-row-2",
-            ] {
+            for selector in ["r4-config-field-row-0", "r4-config-field-row-1"] {
                 assert_visible(cx, selector);
             }
-            assert!(cx.debug_bounds("configuration-role-heading-0").is_none());
-            assert!(cx.debug_bounds("configuration-role-heading-2").is_none());
-            assert!(cx.debug_bounds("r4-config-support-notice").is_some());
+            // The result begins there, and the wheel or Tab brings the rest.
+            let result = cx.debug_bounds("r4-config-field-row-2").unwrap();
+            let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            assert!(result.top() + px(32.) <= fields.bottom());
+            // The names of the groups come only where they push no field out.
+            for heading in [
+                "configuration-role-heading-0",
+                "configuration-role-heading-2",
+            ] {
+                if cx.debug_bounds(heading).is_some() {
+                    assert_visible(cx, heading);
+                }
+            }
+            // This step runs here, so nothing is said about that.
+            assert!(cx.debug_bounds("r4-config-support-notice").is_none());
 
             cx.simulate_resize(size(px(352.), px(320.)));
             focus(&studio, cx, |form, _| {
@@ -1295,7 +1311,7 @@ fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut
             cx.simulate_keystrokes("escape");
             frame(cx);
             cx.update(|w, app| {
-                assert!(studio.read(app).picker.is_none());
+                assert!(studio.read(app).no_open_form());
                 assert!(w.focused(app).is_some_and(|focus| focus.is_rendered(w)));
             });
             assert_eq!(snapshot(&studio, cx), before);

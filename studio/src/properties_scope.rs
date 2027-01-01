@@ -528,7 +528,9 @@ mod tests {
             w.refresh();
             w.draw(c).clear(c);
         });
-        assert!(cx.debug_bounds("typed-if-edit").is_some());
+        // The condition is there to fill in, with nothing to open first.
+        assert!(studio.read_with(cx, |s, _| s.shows_step_form()));
+        assert!(cx.debug_bounds("typed-if-edit").is_none());
         assert!(
             cx.debug_bounds("if-condition").is_none(),
             "no legacy toggle for Typed If"

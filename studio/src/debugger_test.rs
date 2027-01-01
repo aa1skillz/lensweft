@@ -62,7 +62,7 @@ fn debugger_marks_and_navigates_the_editor_without_a_runtime(cx: &mut TestAppCon
     cx.update(|w, c| {
         let s = studio.read(c);
         let d = s.document.editable().unwrap();
-        assert!(s.debugger.is_none() && s.file_focus[0].is_focused(w));
+        assert!(s.debugger.is_none() && s.at_field(0, w, c));
         assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
         assert!(d.debugger_marks.1.contains(&Id::new("trim").unwrap()));
         assert_eq!(d.workflow_bytes(), initial);
@@ -209,7 +209,7 @@ fn debugger_observes_one_real_leaf_and_clears_it_on_detach_at_320_dip(cx: &mut T
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.debugger.is_none());
-        assert!(s.file_focus[0].is_focused(w));
+        assert!(s.at_field(0, w, c));
         let d = s.document.editable().unwrap();
         assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
         assert_eq!(d.workflow_bytes(), wire);

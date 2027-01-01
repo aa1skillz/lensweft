@@ -471,6 +471,12 @@ impl Calculation {
             .filter_map(|(id, _)| self.samples.iter().find(|one| one.id == *id))
     }
 
+    /// The formula is complete, so there is an answer to show or an example to
+    /// give.
+    pub(super) fn has_answer(&self) -> bool {
+        !matches!(self.answer, Tried::None) || self.used_samples().next().is_some()
+    }
+
     /// Whether a value of the formula may not be there when the step runs.
     fn lost(&self) -> bool {
         let used = self.now.iter().flat_map(Formula::variables);
@@ -770,7 +776,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return;
         }
         let Some(draft) = self.document.editable() else {

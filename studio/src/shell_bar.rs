@@ -539,7 +539,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let label = cmd.label(self.locale);
-        let reason = self.bar_reason(cmd);
+        let reason = self.bar_reason(cmd, cx);
         let text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
         // Save stands in the place of the state of the file, so it tells both,
         // and Check says how much there is to fix.
@@ -580,11 +580,16 @@ impl Studio {
             })
     }
 
-    fn bar_reason(&self, cmd: Cmd) -> Option<&'static str> {
+    fn bar_reason(&self, cmd: Cmd, cx: &App) -> Option<&'static str> {
         if self.in_memory.is_some() {
             Some(self.locale.label(Msg::Source(
                 "Close Run before editing",
                 "Đóng lượt chạy trước khi sửa",
+            )))
+        } else if self.form_holds(cx) {
+            Some(self.locale.label(Msg::Source(
+                "Finish the step in the right panel first",
+                "Hoàn tất bước ở khung bên phải trước",
             )))
         } else {
             self.reason(cmd)
@@ -743,9 +748,10 @@ impl Studio {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .when(self.in_memory.is_some(), |arrow| arrow.opacity(0.55))
         };
+        let waits = self.form_holds(cx) && self.in_memory.is_none();
         split
             .child(run.rounded_r_none())
-            .child(arrow)
+            .child(arrow.when(waits, |arrow| arrow.opacity(0.55)))
             .when(open, |d| {
                 d.child(self.choice_menu(Menu::Run, shell, theme, cx))
             })
@@ -789,7 +795,9 @@ impl Studio {
             .justify_center()
             .gap(px(6.))
             .child(Icon::Start.glyph(theme.on_run))
-            .when(shell.detail > Detail::Tiny, |run| run.child(caption));
+            .when(shell.detail > Detail::Tiny, |run| run.child(caption))
+            // A step is being filled in, and a run waits for it.
+            .when(self.form_holds(cx), |run| run.opacity(0.55));
         let run = self.follow_inline_press(
             run,
             |s, w, c| {

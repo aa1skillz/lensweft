@@ -709,6 +709,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         test.simulate_accessibility_activation();
         let wire = json!({
             "schema_version":1,"workflow_id":"typed_if","name":"Synthetic typed If","revision":3,
@@ -843,6 +844,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         let variables: Vec<_> = (0..24).map(|i| json!({
             "id":format!("flag_{i:02}"),"name":"Same Boolean","type":"Boolean","scope":"input"
         })).collect();
@@ -974,6 +976,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, test) = cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         let mut variables: Vec<_> = (0..16)
             .map(|i| {
                 json!({
@@ -1066,7 +1069,7 @@ mod tests {
             settle(test);
             let old = studio.read_with(test, |s, c| {
                 assert!(
-                    s.picker.is_none() && s.camera == camera,
+                    s.no_open_form() && s.camera == camera,
                     "typing authored declaration search must stay inside Properties"
                 );
                 let e = s.typed_condition_editor.as_ref().unwrap();

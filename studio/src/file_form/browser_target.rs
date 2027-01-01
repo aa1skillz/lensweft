@@ -214,6 +214,12 @@ impl BrowserTargetDraft {
             .unwrap_or_else(|| self.scope_error(cx).is_some())
     }
 
+    /// Everything that is written or chosen here, in one line.
+    pub(super) fn said(&self, cx: &App) -> String {
+        let held = self.held(cx);
+        format!("{} {:?}", held.kind as u8, held.values)
+    }
+
     pub(super) fn held(&self, cx: &App) -> BrowserTargetHeld {
         BrowserTargetHeld {
             kind: self.kind.get(),

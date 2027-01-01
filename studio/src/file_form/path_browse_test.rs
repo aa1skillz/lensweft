@@ -35,6 +35,7 @@ fn window(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) 
         crate::input::bind_keys(c);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     (studio, cx)
 }
@@ -247,7 +248,7 @@ fn copy_uses_an_open_and_a_save_dialog_and_applies_as_one_edit(app: &mut TestApp
         choose(cx, 2, "space", &studio);
         choose(cx, 3, "space", &studio);
         click(cx, "commit-insert");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         let (saved, depth) = snapshot(&studio, cx);
         assert_eq!(depth, before.1 + 1);
         assert_eq!(
@@ -291,7 +292,7 @@ fn a_reply_never_replaces_newer_text_or_reaches_another_form(app: &mut TestAppCo
     frame(cx);
     cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/late")]));
     frame(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     insert(&studio, cx, "file.copy");
     assert_eq!(text(&studio, cx, 0), "");
     assert_eq!(note(&studio, cx), None);

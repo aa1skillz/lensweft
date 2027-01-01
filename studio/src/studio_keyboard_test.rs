@@ -91,7 +91,7 @@ fn the_parts_of_the_window_are_reached_by_key(cx: &mut gpui::TestAppContext) {
             let inside = |panel| s.panel_focus[panel as usize].contains_focused(w, c);
             if inside(Panel::Actions) {
                 "left"
-            } else if inside(Panel::Properties) {
+            } else if inside(Panel::Properties) || s.step_form_has_keys(w, c) {
                 "right"
             } else if s.sheet.panel.contains_focused(w, c) {
                 "bottom"
@@ -330,7 +330,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
                 &["enter", "tab", "shift-tab", "x", "x", "enter"],
             );
             assert!(studio.read(cx).palette.is_some());
-            assert!(studio.read(cx).picker.is_none());
+            assert!(studio.read(cx).no_open_form());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
             press(window, cx, &["space", "a", "d", "d", "enter"]);
@@ -383,7 +383,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(studio.read(cx).palette.is_none());
         assert!(search_focus.is_focused(window));
         press(window, cx, &["escape"]);
-        assert!(studio.read(cx).picker.is_none());
+        assert!(studio.read(cx).no_open_form());
         assert!(slot.focus.is_focused(window));
         assert_eq!(draft(studio, cx).document().revision(), 0);
     }
@@ -482,7 +482,8 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
+        // What cannot be added is in no list.
+        [("browser.wait", 1, true)]
     );
     let browser = picker.available(cx).expect("authorable Browser Wait");
     assert_eq!(browser.id, "browser.wait");
@@ -502,7 +503,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(picker.value(cx), "desktop.wait");
     assert!(picker.available(cx).is_none());
     press(window, cx, &["escape"]);
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());
 
@@ -571,7 +572,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(draft(studio, cx).document(), &committed);
 
     press(window, cx, &["escape"]);
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     let after_cancel = draft(studio, cx);
     assert!(after_cancel.view == View::Steps);
     assert_eq!(after_cancel.document(), &committed);
@@ -619,7 +620,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     // Up wraps to Horizontal, Down returns to Insert, then Up twice selects Vertical.
     press(window, cx, &["ctrl-k", "up", "down", "up", "up", "enter"]);
     assert!(studio.read(cx).palette.is_none());
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     assert_eq!(draft(studio, cx).document(), &restored_document);
 
     // Even when the original structure returns, the captured revision is stale.
@@ -634,7 +635,7 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     let before = draft(studio, cx).document().clone();
     press(window, cx, &["enter"]);
     assert!(studio.read(cx).palette.is_none());
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     assert!(studio.read(cx).error);
     assert_eq!(draft(studio, cx).document(), &before);
     assert!(!draft(studio, cx).editor().can_undo());
@@ -657,6 +658,8 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
         literal
     );
 
+    // The guide that repairs a step opens one field at a time.
+    super::step_shown::one_field_at_a_time::turn_on();
     press(window, cx, &["alt-3"]);
     window.focus(&studio.read(cx).message_focus.clone(), cx);
     press(window, cx, &["enter"]);
@@ -694,7 +697,7 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
         this.open_settings(window, cx);
         this.add_library_result(original.revision(), window, cx);
     });
-    assert!(studio.read(cx).settings.is_none() && studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).settings.is_none() && studio.read(cx).no_open_form());
     assert!(input.focus_handle(cx).is_focused(window));
     press(window, cx, &["ctrl-k", "enter", "escape"]);
     assert!(studio.read(cx).palette.is_none());
@@ -991,7 +994,7 @@ fn finish_catalog_node(
     studio.update(cx, |this, cx| this.add_library_result(7, window, cx));
     press(window, cx, &["ctrl-s", "ctrl-z", "a"]);
     let state = studio.read(cx);
-    assert!(state.picker.is_none() && state.property.is_none());
+    assert!(state.no_open_form() && state.property.is_none());
     let super::Document::ReadOnly { workflow, .. } = &state.document else {
         panic!("unknown version must be read-only")
     };
@@ -1103,7 +1106,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                         window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                         let state = studio.read(cx);
                         assert!(
-                            !state.file_busy && state.picker.is_none() && state.palette.is_none()
+                            !state.file_busy && state.no_open_form() && state.palette.is_none()
                         );
                         assert!(draft(studio, cx).view == View::Steps);
                         assert!(controls[0].is_focused(window));
@@ -1255,7 +1258,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         ],
     );
     let s = studio.read(cx);
-    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert!(s.no_open_form() && !s.file_busy && focus.is_focused(window));
     assert_eq!(s.library_search.focus_handle(cx), focus);
     assert_eq!(s.library_search.value(cx), "wait for element");
     assert_eq!(
@@ -1263,7 +1266,8 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
             .iter()
             .map(|entry| (entry.id, entry.version, entry.can_insert()))
             .collect::<Vec<_>>(),
-        [("desktop.wait", 1, false), ("browser.wait", 1, true)]
+        // What cannot be added is in no list.
+        [("browser.wait", 1, true)]
     );
     let browser = s
         .library_results(cx)
@@ -1282,10 +1286,10 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
         ],
     );
     let s = studio.read(cx);
-    assert!(s.picker.is_none() && !s.file_busy && focus.is_focused(window));
+    assert!(s.no_open_form() && !s.file_busy && focus.is_focused(window));
     assert_eq!(s.library_search.value(cx), "desktop.wait");
-    assert!(matches!(s.library_results(cx).as_slice(), [entry]
-        if entry.id == "desktop.wait" && !entry.can_insert()));
+    // What cannot be added is not offered.
+    assert!(s.library_results(cx).is_empty());
     assert_eq!(s.document.path(), path.as_deref());
     assert_eq!(draft(studio, cx).selected, selected);
     assert_eq!(draft(studio, cx).document().revision(), revision);
@@ -1334,7 +1338,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     assert_eq!(draft(studio, cx).document().revision(), revision + 2);
     assert!(!draft(studio, cx).editor().can_undo());
     studio.update(cx, |this, cx| this.add_library_result(revision, window, cx));
-    assert!(studio.read(cx).error && studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).error && studio.read(cx).no_open_form());
 }
 
 fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
@@ -1370,13 +1374,16 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         panic!("missing Library row for {id}@{version}");
     };
     let start = painted_row(super::LOG.id, super::LOG.version, true);
-    let metadata = painted_row("desktop.wait", 1, false);
+    // What cannot be added has no row at all, so the head of a group is what a
+    // press can meet that is no action.
+    assert!(entries.iter().all(|entry| entry.id != "desktop.wait"));
+    let metadata = row_center(0);
     assert!(list.bounds().contains(&start) && list.bounds().contains(&metadata));
     let redraw = |window: &mut Window, cx: &mut App| {
         window.refresh();
         window.draw(cx).clear(cx);
     };
-    // A metadata-only row has neither a click command nor a drag source.
+    // It is no drag source.
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             button,
@@ -1396,16 +1403,17 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         cx,
     );
     assert!(!cx.has_active_drag());
+    // Let go beside the list, so that the group stays open.
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button,
-            position: metadata,
+            position: target,
             click_count: 1,
             ..Default::default()
         }),
         cx,
     );
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
     for cancel in [true, false] {
         redraw(window, cx);
         window.dispatch_event(
@@ -1429,7 +1437,7 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
             );
         }
         assert!(cx.has_active_drag());
-        assert!(studio.read(cx).picker.is_none());
+        assert!(studio.read(cx).no_open_form());
         if cancel {
             press(window, cx, &["escape"]);
             assert!(!cx.has_active_drag());
@@ -1448,14 +1456,14 @@ fn exercise_library_drag(studio: &Entity<Studio>, window: &mut Window, cx: &mut 
         // Linux GPUI headless windows are always inactive. An unattended
         // mouse release must never open the picker, even over a valid slot.
         assert!(!window.is_window_active());
-        assert!(studio.read(cx).picker.is_none());
+        assert!(studio.read(cx).no_open_form());
     }
 
     // Separately exercise the same slot validation used after an active drop.
     let key = slot.key();
     let revision = draft(studio, cx).document().revision();
     studio.update(cx, |this, cx| {
-        this.configure_library_entry(&super::LOG, revision, slot, window, cx)
+        this.configure_library_entry(&super::LOG, revision, Some(slot), window, cx)
     });
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert!(!picker.searching());
@@ -1604,18 +1612,20 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
                 .read(cx)
                 .configuration_back_focus(window, cx)
                 .expect("the painted Search owns a real Back to results control");
+            // The way back stands in the head, before the first field.
             for (focus, name) in [
-                (&back, "Back to results"),
                 (&cancel, "Cancel"),
                 (&add, "Add"),
+                (&back, "Back to results"),
             ] {
                 tab_to(window, cx, focus, name);
             }
+            press(window, cx, &["shift-tab"]);
             let (_, _, _, _, current_add) = observe(cx, "x", true);
             assert_eq!(add, current_add);
             assert!(add.is_focused(window));
             press(window, cx, &["enter"]);
-            assert!(studio.read(cx).picker.is_none());
+            assert!(studio.read(cx).no_open_form());
         }
         press(window, cx, &["alt-3"]);
         let d = draft(studio, cx);
@@ -1677,7 +1687,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
         tab_to(window, cx, &apply, "saved Path Apply");
         assert_eq!(saved(cx, "z").3, apply);
         press(window, cx, &["enter"]);
-        assert!(studio.read(cx).picker.is_none());
+        assert!(studio.read(cx).no_open_form());
         let edited = draft(studio, cx);
         assert_eq!(edited.selected, selected);
         assert_eq!(edited.editor().undo_depth(), 2);
@@ -1963,7 +1973,7 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     assert_eq!(others, 1);
     assert_eq!(stage(cx, "local_rows"), controls);
     press(window, cx, &["enter"]);
-    assert!(studio.read(cx).picker.is_none());
+    assert!(studio.read(cx).no_open_form());
 
     let after_rebind = draft(studio, cx);
     assert_eq!(after_rebind.selected, selected);
@@ -2094,7 +2104,7 @@ fn campaign_designer_undo_duplicate_keeps_current_branch_for_next_insert(
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
-        assert!(s.picker.is_none() && !d.is_dirty());
+        assert!(s.no_open_form() && !d.is_dirty());
         assert_eq!(d.editor().undo_depth(), 0);
         assert_eq!(d.document().body(), original.body());
     });

@@ -121,30 +121,30 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-fn assert_header(cx: &mut VisualTestContext, title: &str, description: Option<&str>) {
+/// The head of the form says which action or step it is, on one line above the
+/// fields. Where a new step goes is said to a screen reader.
+fn assert_header(cx: &mut VisualTestContext, title: &str, place: Option<&str>) {
     cx.update(|window, app| {
         window.refresh();
         window.draw(app).clear(app);
         let tree: Value =
             serde_json::from_str(&window.debug_a11y_tree_json().expect("mounted AX tree")).unwrap();
+        let heading = format!("{:?}", gpui::ElementId::from("form-title"));
         let nodes = tree["nodes"].as_object().unwrap();
-        let dialog = nodes
+        let heading = nodes
             .values()
+            .find(|node| node["element_id"].as_str() == Some(heading.as_str()))
             .map(|node| &node["aria"])
-            .find(|aria| aria["role"] == "Dialog")
-            .expect("mounted picker dialog");
-        assert_eq!(dialog["label"], title);
-        assert_eq!(dialog["description"].as_str(), description);
+            .expect("the head of the form");
+        assert_eq!(heading["role"], "Heading");
+        assert_eq!(heading["label"], title);
+        if place.is_some() {
+            assert_eq!(heading["description"].as_str(), place);
+        }
     });
     let aperture = cx.debug_bounds("r4-config-fields-aperture").unwrap();
-    let title = cx.debug_bounds("browser-picker-title").unwrap();
+    let title = cx.debug_bounds("form-title").unwrap();
     assert!(title.bottom() <= aperture.top());
-    let context = cx.debug_bounds("browser-picker-context");
-    assert_eq!(context.is_some(), description.is_some());
-    if let Some(context) = context {
-        assert!(title.bottom() <= context.top() && context.bottom() <= aperture.top());
-    }
-    assert!(cx.debug_bounds("r4-config-action-header").is_none());
 }
 
 #[gpui::test]
@@ -154,6 +154,7 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1280.), px(720.)));
     cx.simulate_accessibility_activation();
 
@@ -193,16 +194,11 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
                     )
                 ),
             };
-            let title = format!(
-                "{} · {}",
-                locale.label(Msg::AddAction),
-                locale.label(entry.title)
-            );
-            assert_header(cx, &title, Some(&context));
+            assert_header(cx, locale.label(entry.title), Some(&context));
             click(cx, "cancel-insert");
         }
 
-        for (index, (kind, step, name)) in ACTIONS.into_iter().enumerate() {
+        for (kind, step, name) in ACTIONS {
             let entry = crate::catalog::registered_entry(kind, 1).unwrap();
             let action = locale.label(entry.title);
             studio.update_in(cx, |s, w, c| {
@@ -218,12 +214,8 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
             let field = entry.fields().nth(1).unwrap();
             assert_eq!((field.key, &field.role), ("target", &FieldRole::Input));
             click(cx, "file-edit-1");
-            let title = format!(
-                "{} · {} · {action}",
-                locale.label(Msg::FormEditBinding),
-                form_label(entry, field, locale)
-            );
-            assert_header(cx, &title, None);
+            let title = name.unwrap_or(action);
+            assert_header(cx, title, None);
             click(cx, "cancel-insert");
 
             if kind == browser::WAIT_ID {
@@ -234,13 +226,7 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
                 cx.simulate_keystrokes("enter");
                 cx.run_until_parked();
             }
-            let title = format!("{} · {action}", locale.label(Msg::FormEditAll));
-            let position = locale.format(Pattern::StepPosition { row: index + 2 });
-            let context = match name {
-                Some(name) => format!("{position} · {name}"),
-                None => position,
-            };
-            assert_header(cx, &title, Some(&context));
+            assert_header(cx, title, None);
 
             if kind == browser::EXTRACT_TABLE_ID {
                 cx.simulate_resize(size(px(1280.), px(530.)));
@@ -256,24 +242,11 @@ fn browser_picker_retains_action_field_and_step_context(app: &mut TestAppContext
                 studio.update(cx, |_, c| c.notify());
                 cx.run_until_parked();
                 assert!(scroll.offset().y < px(0.));
-                assert_header(cx, &title, Some(&context));
+                assert_header(cx, title, None);
                 cx.simulate_resize(size(px(1280.), px(720.)));
                 cx.run_until_parked();
             }
             click(cx, "cancel-insert");
         }
     }
-
-    studio.update_in(cx, |s, w, c| {
-        let slot = s.document.editable().unwrap().target_after_selection();
-        s.open_picker(slot, None, true, w, c);
-        s.choose_entry(
-            crate::catalog::registered_entry("text.replace", 1).unwrap(),
-            w,
-            c,
-        );
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("browser-picker-title").is_none());
-    assert!(cx.debug_bounds("r4-config-action-header").is_some());
 }

@@ -126,6 +126,16 @@ impl GroupingPicker {
         }
     }
 
+    /// What the step would hold, to tell whether the form changed.
+    pub(super) fn answers(&self) -> Vec<String> {
+        let keys = self.keys.iter().map(|key| {
+            let column = self.columns.iter().position(|(one, _)| one == key);
+            format!("{column:?}")
+        });
+        let places = format!("{:?}", self.destination);
+        keys.chain([places]).collect()
+    }
+
     pub(super) fn focus_controls(&self) -> Vec<FocusHandle> {
         [
             Control::Column,
@@ -429,7 +439,7 @@ impl Studio {
             && picker.action_preview.is_none()
             && !picker.family_menu_open
             && picker.cancel == state.offer.picker
-            && picker.cancel.is_rendered(w)
+            && self.form_is_drawn(picker, w)
             && picker.target.slot == state.offer.slot
             && matches!(picker.phase, Phase::Search(_))
             && picker.phase.focus_handle(cx) == state.offer.search
@@ -614,13 +624,7 @@ impl Studio {
             };
             match result {
                 Ok(()) => {
-                    self.set_notice(
-                        Msg::Source(
-                            "Action added (authoring only)",
-                            "Đã thêm thao tác (chỉ soạn thảo)",
-                        ),
-                        false,
-                    );
+                    self.set_heard(crate::model::STEP_ADDED);
                     self.table_published();
                     self.close_picker(w, cx);
                     if let Some(anchor) = anchor {

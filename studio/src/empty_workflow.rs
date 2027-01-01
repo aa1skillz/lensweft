@@ -19,7 +19,8 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if !draft.root().nodes.is_empty() {
+        // The card of the first step stands there while its form is open.
+        if !draft.root().nodes.is_empty() || self.ghost_place().is_some() {
             return None;
         }
         let locale = self.locale;

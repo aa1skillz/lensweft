@@ -1,4 +1,4 @@
-//! Read-only action identity shared by the committed Inspector and the staged form.
+//! The name of the chosen step in the panel that shows it.
 //! Exact ids, versions and effects are in Action support details.
 use super::*;
 

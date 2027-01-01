@@ -124,8 +124,13 @@ impl Picker {
         if self.show_all || !self.searching() || self.is_composing(cx) {
             return 0;
         }
-        let matches = self.filter.results(self.value(cx));
-        matches.iter().filter(|entry| !library::runs(entry)).count()
+        self.waiting_results(cx).count()
+    }
+
+    /// The matches that can be added and cannot run yet.
+    fn waiting_results(&self, cx: &App) -> impl Iterator<Item = &'static Entry> {
+        let matches = self.filter.results(self.value(cx)).into_iter();
+        matches.filter(|entry| entry.can_insert() && !library::runs(entry))
     }
 
     pub(super) fn can_widen_picker_results(&self, cx: &App) -> bool {
@@ -168,7 +173,7 @@ impl Studio {
         let alone = picker.search_results(cx).is_empty();
         let words: SharedString = match (locale, alone) {
             (_, true) if hidden == 1 => {
-                let entry = picker.filter.results(picker.value(cx))[0];
+                let entry = picker.waiting_results(cx).next()?;
                 let waiting = Msg::Source("can't run yet", "chưa chạy được");
                 format!("{} {}", locale.label(entry.title), locale.label(waiting))
             }
@@ -739,7 +744,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -889,7 +894,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -956,7 +961,7 @@ mod every_action_tests {
             cx.simulate_accessibility_activation();
             settle(cx);
             key(cx, "a");
-            cx.simulate_input("browser.back");
+            cx.simulate_input("file.mkdir");
             key(cx, "home");
             key(cx, "shift-right");
             let (search, slot, before) = cx.update(|w, c| {
@@ -1007,13 +1012,13 @@ mod every_action_tests {
                     panic!("the recovery is not authoring");
                 };
                 assert!(search.is_focused(w) && p.show_all && studio.read(c).library_show_all);
-                assert_eq!(input.value(c), "browser.back");
+                assert_eq!(input.value(c), "file.mkdir");
                 assert_eq!(input.selection(c), Some((0, 1)));
                 assert_eq!(p.target.slot, slot);
                 assert!(
                     p.search_results(c)
                         .iter()
-                        .any(|entry| entry.id == "browser.back" && !entry.can_insert())
+                        .any(|entry| entry.id == "file.mkdir" && entry.can_insert())
                 );
             });
             // Switching has not touched the workflow, and the switch goes back.
@@ -1045,7 +1050,7 @@ mod every_action_tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }

@@ -49,6 +49,7 @@ impl Studio {
     pub(in super::super) fn flow_graph<'a>(&self, draft: &'a Draft) -> Graph<'a> {
         let mut folds = draft.folds();
         folds.rooms.clone_from(&self.navigation.rooms.borrow());
+        folds.ghost = self.ghost_place().cloned();
         let folds = Rc::new(folds);
         match self.navigation.rows.get() {
             Some(width) => Graph::rows(draft.root(), width, folds),
@@ -81,7 +82,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settled = !self.file_busy && self.picker.is_none() && self.property.is_none();
+        let settled = !self.file_busy && !self.form_waits(cx) && self.property.is_none();
         if settled && self.choices.one_line != one_line {
             self.choose(|choices| choices.one_line = one_line);
             // The old place means nothing in the new shape.

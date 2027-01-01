@@ -2485,7 +2485,8 @@ impl Action {
     }
 
     /// Only the commands of the table forms write these: they know the columns.
-    pub(super) fn is_table_step(&self) -> bool {
+    /// A step on a table, which has commands of its own.
+    pub fn is_table_step(&self) -> bool {
         self.id() == crate::workflow::sort_binding::SORT_ID
             || crate::workflow::tabular_successor_requires_active_route(self.id(), self.version())
     }

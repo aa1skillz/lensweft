@@ -184,7 +184,7 @@ mod tests {
                     press(cx, key);
                     assert!(state(cx) == before, "{key} edited the step");
                     assert!(
-                        studio.read_with(cx, |s, _| s.picker.is_none()),
+                        studio.read_with(cx, |s, _| s.no_open_form()),
                         "{key} opened a picker"
                     );
                 }
@@ -217,7 +217,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(s.show_panel(Panel::Properties, w));
-                assert!(s.message_focus.is_focused(w) && s.message_focus.is_rendered(w));
+                assert!(s.at_field(0, w, c), "the keyboard is in the first field");
             });
         }
     }

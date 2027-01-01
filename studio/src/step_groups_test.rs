@@ -272,11 +272,15 @@ fn a_double_click_or_enter_opens_the_form_of_the_step(app: &mut TestAppContext) 
         });
         settle(cx);
         assert_eq!(chosen(&studio, cx), ["c"]);
-        let form = studio.read_with(cx, |s, _| s.picker.is_some());
-        assert_eq!(form, count == 2, "one click only chooses");
+        // The form is there with the choice. The second click goes into it.
+        let inside = studio.update_in(cx, |s, w, c| {
+            assert!(s.shows_step_form());
+            s.step_form_has_keys(w, c)
+        });
+        assert_eq!(inside, count == 2, "one click only chooses");
     }
     keys(cx, "escape");
-    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     // A card takes Enter like any button: when the key comes up again.
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
     cx.simulate_event(gpui::KeyDownEvent {
@@ -286,7 +290,7 @@ fn a_double_click_or_enter_opens_the_form_of_the_step(app: &mut TestAppContext) 
     });
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     settle(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+    assert!(studio.update_in(cx, |s, w, c| s.step_form_has_keys(w, c)));
     assert_eq!(undos(&studio, cx), 0);
 }
 

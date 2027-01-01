@@ -527,6 +527,10 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
             c.notify();
         });
         cx.run_until_parked();
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        studio.update(cx, |_, c| c.notify());
+        cx.run_until_parked();
         click(cx, "file-edit-1");
         assert!(cx.debug_bounds("field-inline-1").is_some());
         cx.simulate_keystrokes("ctrl-a");
@@ -535,7 +539,7 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
         cx.run_until_parked();
         let changed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             assert_eq!(draft.node(&id("extract")), Some(&extract));
             let Some(Node::Action {
                 action: Action::Catalog(navigate),
@@ -608,6 +612,10 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
 
         studio.update_in(cx, |s, w, c| s.close_results(w, c));
         cx.run_until_parked();
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        studio.update(cx, |_, c| c.notify());
+        cx.run_until_parked();
         click(cx, "file-edit-1");
         click(cx, "browser-target-test-id");
         cx.simulate_keystrokes("ctrl-a");
@@ -615,7 +623,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         cx.run_until_parked();
         click(cx, "commit-insert");
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none());
+            assert!(s.no_open_form());
             let draft = s.document.editable().unwrap();
             let Some(Node::Action {
                 action: Action::Catalog(extract),
@@ -647,7 +655,7 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         );
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
+        studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 
         search(&studio, cx, "sibling", "data.filter");
         click(cx, "picker-filter-authorized");

@@ -511,6 +511,15 @@ pub enum Command {
         action: Action,
         variables: Vec<Variable>,
     },
+    /// Give a saved step other settings, by the rules for inserting it, and
+    /// declare the new values that take its results. One edit, at its place.
+    ChangeAction {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        action: Action,
+        variables: Vec<Variable>,
+    },
     /// Write a script or a formula step and declare the new variables that take
     /// its results, as one edit. The step is a new one in `slot`, or the saved
     /// one.
@@ -578,6 +587,15 @@ pub enum Command {
         workflow: Id,
         revision: u64,
         node_id: Id,
+        name: String,
+    },
+    /// Both at once, as one edit: what a saved loop goes through, and the name
+    /// of its item. If one of them cannot be, neither is changed.
+    ChangeForEach {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        items: Id,
         name: String,
     },
     /// Rename a declared variable. Its ID and everything bound to it stay.
@@ -727,6 +745,7 @@ impl Command {
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
             | Self::SetBindingWithLocal { revision, .. }
+            | Self::ChangeAction { revision, .. }
             | Self::DeleteAction { revision, .. }
             | Self::DeleteIfV2 { revision, .. }
             | Self::DeleteForEach { revision, .. }
@@ -738,6 +757,7 @@ impl Command {
             | Self::SetCall { revision, .. }
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
+            | Self::ChangeForEach { revision, .. }
             | Self::RenameVariable { revision, .. }
             | Self::SetSavedValue { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
@@ -1298,7 +1318,9 @@ impl EditorSession {
             command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
-            Command::SetBindingWithLocal { .. } => true,
+            Command::SetBindingWithLocal { .. }
+            | Command::ChangeAction { .. }
+            | Command::ChangeForEach { .. } => true,
             Command::InsertAction { action, .. } => {
                 typed_profile(action.id(), action.version())
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
@@ -1724,6 +1746,16 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.set_binding_with_local(node_id, action, version, output, variable)
             }
+            Command::ChangeAction {
+                workflow,
+                revision,
+                node_id,
+                action,
+                variables,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.change_action(&node_id, action, variables)
+            }
             Command::DeclareWorkflowInput {
                 workflow,
                 revision,
@@ -1914,6 +1946,16 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.rename_for_each_item(&node_id, name)
             }
+            Command::ChangeForEach {
+                workflow,
+                revision,
+                node_id,
+                items,
+                name,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.change_for_each(&node_id, items, name)
+            }
             Command::RenameVariable {
                 workflow,
                 revision,
@@ -2053,13 +2095,7 @@ impl EditorSession {
 
         let revision = self.next_revision()?;
         // Reject new blank literals without blocking repair of saved drafts.
-        let incomplete = match &action {
-            Action::Log { message } => message.trim().is_empty(),
-            Action::Catalog(node) => {
-                node.incomplete_input() || node.new_file_list_folder_is_blank()
-            }
-        };
-        if incomplete {
+        if action.misses_an_input() {
             return Err(EditError::InvalidBinding);
         }
         action.check_set_text(None)?;

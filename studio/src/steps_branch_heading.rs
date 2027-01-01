@@ -338,7 +338,7 @@ mod tests {
                     let s = studio.read(c);
                     let d = s.document.editable().unwrap();
                     assert!(s.canvas_controls.borrow()[place].focus.is_focused(w));
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert_eq!(
                         (
                             d.workflow_bytes(),
@@ -449,7 +449,7 @@ mod tests {
                     let bounds = s.canvas_controls.borrow()[key].bounds.get();
                     assert!(gap.is_focused(w) && !head.is_focused(w));
                     assert!(s.scroll.bounds().contains(&bounds.center()));
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert_eq!(snapshot(s, app), before);
                     bounds
                 });
@@ -465,7 +465,7 @@ mod tests {
                 settle(test);
                 test.update(|w, app| {
                     let s = studio.read(app);
-                    assert!(gap.is_focused(w) && s.picker.is_none());
+                    assert!(gap.is_focused(w) && s.no_open_form());
                     assert_eq!(snapshot(s, app), before);
                 });
             }
@@ -565,7 +565,7 @@ mod tests {
                     assert_eq!(draft.document(), &document);
                     assert_eq!(draft.selected.as_ref(), Some(&id("other-arm")));
                     assert_eq!(draft.editor().undo_depth(), 0);
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                 });
             }
             test.simulate_keystrokes("ctrl-down");
@@ -579,7 +579,7 @@ mod tests {
                         .focus
                         .is_focused(w)
                 );
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
             });
         }
     }

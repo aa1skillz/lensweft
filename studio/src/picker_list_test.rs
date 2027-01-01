@@ -218,7 +218,7 @@ fn the_popup_says_where_and_keeps_the_place_in_view(app: &mut TestAppContext) {
         cx.simulate_click(point(px(300.), px(viewport.1 - 60.)), Default::default());
         settle(cx);
         studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none() && s.library_goes.is_none());
+            assert!(s.no_open_form() && s.library_goes.is_none());
         });
         assert_eq!(written(&studio, cx), before);
     }
@@ -352,8 +352,12 @@ fn the_form_stands_beside_the_same_place(app: &mut TestAppContext) {
             assert!(!s.picker.as_ref().unwrap().searching());
             s.canvas_controls.borrow()[&target.key()].bounds.get()
         });
-        assert!(!form.intersects(&ring), "{form:?} {ring:?}");
-        assert!(form.left() >= px(12.) && form.right() <= px(viewport.0 - 12.));
+        // In a small window the form has the room of all of it.
+        assert!(
+            viewport.0 < 1000. || !form.intersects(&ring),
+            "{form:?} {ring:?}"
+        );
+        assert!(form.left() >= px(8.) && form.right() <= px(viewport.0 - 8.));
         assert!(form.top() >= px(0.) && form.bottom() <= px(viewport.1));
     }
 }

@@ -46,6 +46,10 @@ pub(super) struct ActionPreview {
 }
 
 impl ActionPreview {
+    pub(super) fn entry(&self) -> &'static Entry {
+        self.entry
+    }
+
     pub(super) fn supports(entry: &Entry) -> bool {
         entry.can_insert()
             && entry.uses_binding_form()
@@ -155,6 +159,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_step_form(window, cx);
         if self.picker.is_some() {
             return;
         }
@@ -408,7 +413,7 @@ impl Studio {
         self.choose_entry(offer.entry, window, cx);
         if let Some(returning) = returning
             && let Some(picker) = self.picker.as_mut()
-            && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+            && matches!(&picker.phase, Phase::Bindings(form) if !form.of_step())
         {
             picker.configuration_return = Some(returning);
         }
@@ -726,7 +731,7 @@ mod tests {
             click(cx, "cancel-insert");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(search.is_focused(w));
                 assert_eq!(s.library_search.value(c), "text.trim");
                 assert_eq!(s.library_search.selection(c), selection);
@@ -825,7 +830,7 @@ mod tests {
             click(cx, "commit-insert");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(search.is_focused(w) && search.is_rendered(w));
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.value(c), "text.trim");
@@ -907,7 +912,7 @@ mod tests {
             settle(cx);
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(
                     search.is_focused(w) && search.is_rendered(w),
                     "R3_LIBRARY_EDIT_SEARCH_RETURNED_TO_ROW"
@@ -921,7 +926,7 @@ mod tests {
             settle(cx);
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(search.is_focused(w) && s.picker.is_none());
+                assert!(search.is_focused(w) && s.no_open_form());
                 assert_eq!(s.library_search.value(c), "text.replace");
                 let d = s.document.editable().unwrap();
                 assert_eq!(
@@ -1019,7 +1024,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
-                    s.picker.is_none()
+                    s.no_open_form()
                         && s.workbench.drawer == Some(Side::Left)
                         && s.show_panel(Panel::Actions, w),
                     "R3_MULTI_MATCH_FIELDS_REOPEN_LIBRARY_MISSING"
@@ -1063,7 +1068,7 @@ mod tests {
             click(cx, "commit-insert");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none() && row.is_focused(w));
+                assert!(s.no_open_form() && row.is_focused(w));
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.editor().undo_depth(), undo + 1);
                 let value: serde_json::Value = serde_json::from_slice(&d.workflow_bytes()).unwrap();
@@ -1255,7 +1260,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(caller.is_some_and(|focus| focus.is_focused(w)));
                 if library {
                     assert_eq!(s.library_search.value(c), "text.replace");
@@ -1364,7 +1369,7 @@ mod tests {
                 }
                 cx.update(|w, c| {
                     let s = studio.read(c);
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert!(search.is_focused(w) && search.is_rendered(w));
                     assert_eq!(s.library_search.focus_handle(c), search);
                     assert_eq!(s.library_search.value(c), "text.replace");
@@ -1471,7 +1476,7 @@ mod tests {
                 let viewport = s.library_scroll.bounds();
                 assert!(first.is_focused(w) && first.is_rendered(w));
                 assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
-                assert!(s.picker.is_none() && !s.library_show_all);
+                assert!(s.no_open_form() && !s.library_show_all);
                 assert_eq!(s.library_search.value(c), "text.");
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.selection(c), selection);
@@ -1492,7 +1497,7 @@ mod tests {
             press(cx, "escape");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(first.is_focused(w) && s.picker.is_none());
+                assert!(first.is_focused(w) && s.no_open_form());
                 let draft = s.document.editable().unwrap();
                 assert_eq!(
                     (draft.workflow_bytes(), draft.editor().history_state()),
@@ -1508,15 +1513,14 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 assert!(s.library_show_all);
-                let entries = s.library_results(c);
-                assert!(matches!(entries.as_slice(), [entry]
-                    if entry.id == "browser.reload" && !entry.can_insert()));
+                // What cannot be added is in no list.
+                assert!(s.library_results(c).is_empty());
             });
         }
     }
 
     #[gpui::test]
-    fn filtered_library_lookup_refusal_retains_the_exact_action_then_returns_to_caller(
+    fn filtered_library_refusal_retains_the_exact_action_then_returns_to_caller(
         cx: &mut TestAppContext,
     ) {
         cx.update(|app| {
@@ -1530,16 +1534,16 @@ mod tests {
                 1280.,
                 720.,
                 false,
-                "Lookup value",
-                "Table: add a DataTable in Data → Workflow input (Esc to close).",
+                "Close workbook",
+                "No earlier open Excel session is available at this insertion point.",
             ),
             (
                 Locale::Vi,
                 352.,
                 320.,
                 true,
-                "Tra cứu giá trị",
-                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Đóng sổ làm việc",
+                "Không có phiên Excel đang mở nào trước vị trí chèn này.",
             ),
         ] {
             let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
@@ -1565,7 +1569,7 @@ mod tests {
             press(cx, "ctrl-b");
             cx.simulate_input(query);
             settle(cx);
-            // Lookup cannot run yet. The list says so and offers it.
+            // Close workbook cannot run yet. The list says so and offers it.
             let offer = cx.debug_bounds("library-show-view-only").unwrap();
             cx.simulate_click(offer.center(), gpui::Modifiers::none());
             settle(cx);
@@ -1576,20 +1580,19 @@ mod tests {
                 assert_eq!(s.library_search.value(c), query);
                 let entries = s.library_results(c);
                 assert!(matches!(entries.as_slice(), [entry]
-                    if (entry.id, entry.version) == ("data.lookup", 1) && entry.can_insert()));
+                    if (entry.id, entry.version) == ("excel.close", 1) && entry.can_insert()));
                 let draft = s.document.editable().unwrap();
-                assert!(draft.document().variables().is_empty());
                 (
                     input,
-                    s.library_rows[&("data.lookup", 1)].clone(),
+                    s.library_rows[&("excel.close", 1)].clone(),
                     draft.target_after_selection().slot,
                     (draft.workflow_bytes(), draft.editor().history_state()),
                 )
             });
             if compact {
                 let bounds = cx
-                    .debug_bounds("library-data.lookup")
-                    .expect("exact editable Lookup row");
+                    .debug_bounds("library-excel.close")
+                    .expect("exact editable Close row");
                 library::double_click(cx, bounds.center());
                 settle(cx);
             } else {
@@ -1609,12 +1612,12 @@ mod tests {
                                 && node["aria"]["role"] == "Alert"
                                 && node["aria"]["label"] == guidance
                         }),
-                        "the exact Lookup refusal is mounted for {locale:?}, retry={retry}"
+                        "the exact Close refusal is mounted for {locale:?}, retry={retry}"
                     );
                     let s = studio.read(c);
                     let picker = s.picker.as_ref().expect("canonical contextual refusal");
                     let Phase::Search(search) = &picker.phase else {
-                        panic!("the unavailable Lookup cannot stage another action form");
+                        panic!("the unavailable Close cannot stage another action form");
                     };
                     assert_eq!(picker.error, Some(guidance));
                     assert_eq!(picker.target.slot, slot);
@@ -1624,16 +1627,15 @@ mod tests {
                     assert_eq!((draft.workflow_bytes(), draft.editor().history_state()), before);
                     assert_eq!(
                         search.value(c),
-                        "data.lookup",
-                        "Lookup refusal must retain the exact attempted action instead of opening the unfiltered Picker"
+                        "excel.close",
+                        "Close refusal must retain the exact attempted action instead of opening the unfiltered Picker"
                     );
                     let results = picker.search_results(c);
                     assert!(matches!(results.as_slice(), [entry]
-                        if (entry.id, entry.version) == ("data.lookup", 1)));
+                        if (entry.id, entry.version) == ("excel.close", 1)));
                 });
             }
-            // The words of the refusal say that Escape closes it. So does a
-            // press outside.
+            // Escape closes it. So does a press outside.
             if compact {
                 let popup = cx.debug_bounds("insert-picker").unwrap();
                 let outside = popup.origin - point(px(6.), px(6.));
@@ -1644,7 +1646,7 @@ mod tests {
             }
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none() && s.library_show_all);
+                assert!(s.no_open_form() && s.library_show_all);
                 assert_eq!(s.library_search.value(c), query);
                 assert_eq!(s.library_search.focus_handle(c), source);
                 let caller = if compact { &row } else { &source };
@@ -1811,7 +1813,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -2013,7 +2015,7 @@ mod tests {
             press(cx, "escape");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert!(caller.as_ref().unwrap_or(&s.focus).is_focused(w));
                 let d = s.document.editable().unwrap();
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), document);
@@ -2146,7 +2148,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -2303,18 +2305,15 @@ mod edit_search_tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
     }
 
     #[gpui::test]
-    fn picker_same_visit_trim_retires_refused_lookup_but_preserves_apply_error(
-        cx: &mut TestAppContext,
-    ) {
-        const LOOKUP_REFUSAL: &str =
-            "Table: add a DataTable in Data → Workflow input (Esc to close).";
+    fn picker_same_visit_trim_retires_a_refusal_but_preserves_apply_error(cx: &mut TestAppContext) {
+        const REFUSAL: &str = "No earlier open Excel session is available at this insertion point.";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -2367,7 +2366,7 @@ mod edit_search_tests {
         };
 
         key(cx, "a");
-        cx.simulate_input("data/lookup");
+        cx.simulate_input("excel/close");
         settle(cx);
         let (search_focus, visit, slot, pin) = cx.update(|w, c| {
             let s = studio.read(c);
@@ -2379,7 +2378,7 @@ mod edit_search_tests {
             assert!(focus.is_rendered(w) && focus.is_focused(w));
             assert_eq!(
                 p.available(c).map(|entry| (entry.id, entry.version)),
-                Some(("data.lookup", 1))
+                Some(("excel.close", 1))
             );
             assert_eq!(p.error, None);
             (
@@ -2398,9 +2397,9 @@ mod edit_search_tests {
             );
             assert!(search_focus.is_rendered(w) && search_focus.is_focused(w));
             assert!(p.cancel == visit && p.target.slot == slot && pin.matches(s));
-            assert_eq!(p.error, Some(LOOKUP_REFUSAL));
+            assert_eq!(p.error, Some(REFUSAL));
         });
-        assert!(alert(cx, LOOKUP_REFUSAL));
+        assert!(alert(cx, REFUSAL));
         assert_eq!(snapshot(cx), before);
 
         key(cx, "ctrl-a");
@@ -2416,7 +2415,7 @@ mod edit_search_tests {
                 p.available(c).map(|entry| (entry.id, entry.version)),
                 Some(("text.trim", 1))
             );
-            assert_eq!(p.error, Some(LOOKUP_REFUSAL));
+            assert_eq!(p.error, Some(REFUSAL));
         });
         key(cx, "enter");
         let after_transition = cx.update(|w, c| {
@@ -2430,7 +2429,7 @@ mod edit_search_tests {
             assert!(p.cancel == visit && p.target.slot == slot && pin.matches(s));
             p.error
         });
-        let stale_alert_painted = alert(cx, LOOKUP_REFUSAL);
+        let stale_alert_painted = alert(cx, REFUSAL);
         assert_eq!(snapshot(cx), before);
 
         let apply = cx
@@ -2451,13 +2450,13 @@ mod edit_search_tests {
             assert_eq!(p.error, Some(trim_refusal));
         });
         assert!(alert(cx, trim_refusal));
-        assert!(!alert(cx, LOOKUP_REFUSAL));
+        assert!(!alert(cx, REFUSAL));
         assert_eq!(snapshot(cx), before);
 
         key(cx, "escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.picker.is_none() && caller.is_focused(w));
+            assert!(s.no_open_form() && caller.is_focused(w));
             assert!(pin.matches(s));
         });
         assert_eq!(snapshot(cx), before);
@@ -2467,7 +2466,7 @@ mod edit_search_tests {
         assert_eq!(
             (after_transition, stale_alert_painted),
             (None, false),
-            "B66: the successful same-visit Trim transition must retire only the prior Lookup alert"
+            "B66: the successful same-visit Trim transition must retire only the earlier alert"
         );
     }
 }

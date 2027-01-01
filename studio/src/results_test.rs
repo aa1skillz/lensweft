@@ -826,7 +826,7 @@ fn a_key_on_a_result_never_changes_the_chosen_step(app: &mut TestAppContext) {
             cx.simulate_keystrokes(key);
             settle(cx);
             studio.read_with(cx, |s, c| {
-                assert!(s.picker.is_none(), "{key}");
+                assert!(s.no_open_form(), "{key}");
                 assert!(bytes(s, c) == before, "{key}");
             });
         }
@@ -878,7 +878,7 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
             cx.simulate_keystrokes(key);
             settle(cx);
             studio.read_with(cx, |s, c| {
-                assert!(s.picker.is_none() && s.placing.is_none(), "{control} {key}");
+                assert!(s.no_open_form() && s.placing.is_none(), "{control} {key}");
                 assert!(bytes(s, c) == before, "{control} {key}");
             });
         }

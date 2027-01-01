@@ -232,7 +232,12 @@ impl Compose {
     }
 
     /// The parts that say something, with their places in the list.
-    fn pieces(&self, cx: &App) -> impl Iterator<Item = (usize, Option<Piece>)> {
+    /// Something of the text is there already.
+    pub(super) fn has_text(&self, cx: &App) -> bool {
+        self.pieces(cx).any(|(_, piece)| piece.is_some())
+    }
+
+    pub(super) fn pieces(&self, cx: &App) -> impl Iterator<Item = (usize, Option<Piece>)> {
         let parts = self.parts.iter().enumerate();
         parts.filter_map(|(at, part)| match &part.what {
             What::Typed(field) => {
@@ -352,7 +357,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return;
         }
         let Some(draft) = self.document.editable() else {

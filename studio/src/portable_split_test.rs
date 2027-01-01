@@ -59,23 +59,22 @@ fn author_and_test_split_without_a_predeclared_list(cx: &mut TestAppContext) {
     cx.simulate_input("Đơn/007//");
     cx.simulate_keystrokes("tab");
     cx.simulate_input("/");
-    // Submit before choosing a destination. Validation must lead to the
-    // only available List choice, not leave focus on the delimiter.
-    cx.simulate_keystrokes("enter");
+    // The list has a ready name. Without one the form stays, and says so at
+    // the name, not at the delimiter.
+    cx.simulate_keystrokes("tab ctrl-a backspace enter");
     studio.read_with(cx, |s, _| {
         let picker = s
             .picker
             .as_ref()
             .expect("incomplete draft should retain the form");
-        assert_eq!(picker.error, Some(Locale::En.label(Msg::SelectList)));
+        assert!(picker.error.is_some());
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
-    cx.simulate_keystrokes("space");
     cx.simulate_input("Segments");
     cx.simulate_keystrokes("enter");
 
     let encoded = studio.read_with(cx, |s, _| {
-        assert!(s.picker.is_none(), "split insertion is still open");
+        assert!(s.no_open_form(), "split insertion is still open");
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.editor().undo_depth(), 1);
         let [variable] = draft.document().variables() else {

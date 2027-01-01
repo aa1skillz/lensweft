@@ -1065,6 +1065,7 @@ mod tests {
             crate::input::bind_keys(cx);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -1244,6 +1245,7 @@ mod tests {
             crate::input::bind_keys(cx);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -1400,6 +1402,7 @@ mod tests {
         const SECRET_PATH: &str = "fixture://never-open/synthetic-path-value.txt";
         for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 432., 480.)] {
             let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             cx.simulate_resize(size(px(width), px(height)));
             cx.simulate_accessibility_activation();
             studio.update_in(cx, |s, w, app| {
@@ -1495,6 +1498,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let old_path = "  inert/old.txt  ";
         let new_path = "  inert/Đo\u{301}/new.txt  ";
@@ -1636,6 +1640,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let reference = |id: &str| json!({"kind":"variable","id":id});
         let mut wire = workflow(reference("path_in"), true);
@@ -1723,6 +1728,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let reference = |id: &str| json!({"kind":"variable","id":id});
         let mut wire = workflow(reference("path_in"), true);
@@ -1808,6 +1814,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let wire = workflow(
             json!({"kind":"literal","value":{"type":"FilePath","value":"  inert/Đo\u{301}/0007.txt  "}}),
@@ -1860,6 +1867,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let wire = workflow(
             json!({"kind":"literal","value":{"type":"FilePath","value":"  inert/Đo\u{301}/0007.txt  "}}),
@@ -2036,6 +2044,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let raw = "  first/  \r\nĐ e\u{301}\t\r\nline 🧪 target\r\n  untouched  ";
         let literal =
@@ -2129,6 +2138,7 @@ mod tests {
         );
         for (locale, width, height) in [(Locale::En, 1320., 820.), (Locale::Vi, 432., 480.)] {
             let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            crate::studio::step_shown::one_field_at_a_time::turn_on();
             cx.simulate_resize(size(px(width), px(height)));
             cx.simulate_accessibility_activation();
             studio.update_in(cx, |s, w, c| {
@@ -2180,6 +2190,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let wire = workflow(
             json!({"kind":"literal","value":{"type":"FilePath","value":" \t\u{2003} "}}),
@@ -2257,6 +2268,7 @@ mod tests {
             crate::input::bind_keys(app);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -2371,6 +2383,7 @@ mod tests {
             crate::input::bind_keys(cx);
         });
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         cx.simulate_resize(size(px(1320.), px(820.)));
         let mut wire = workflow(json!({"kind":"variable","id":"path_in"}), false);
         wire["variables"].as_array_mut().unwrap().extend([
@@ -2490,6 +2503,7 @@ fn saved_file_info_keyboard_selects_exact_record_before_explicit_apply(
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1320.), px(820.)));
     let wire = json!({
         "schema_version":1,"workflow_id":"file_record_keyboard","name":"Synthetic","revision":7,

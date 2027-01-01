@@ -102,12 +102,11 @@ const PROPERTY: &str = "r4-property-field";
 /// From the top of a field's name to the top of its control.
 pub(super) const HEADING_REACH: f32 = 26.;
 
-/// What a press on a value does: type here, or choose something else. An arrow
-/// would promise another screen.
+/// What a press on a value does: only a choice says so. Everything else is
+/// typed where it stands.
 pub(in crate::studio) fn value_mark(choose: bool, theme: Theme) -> gpui::Svg {
-    if choose { Icon::Expanded } else { Icon::Edit }
-        .glyph(theme.muted)
-        .size(px(14.))
+    let mark = Icon::Expanded.glyph(theme.muted).size(px(14.));
+    if choose { mark } else { mark.invisible() }
 }
 
 /// The words of a field: a value as it is, a variable as a chip in the colour
@@ -200,10 +199,9 @@ impl FieldHeading<'_> {
             locale,
             theme,
         } = self;
-        let (kind, required, description) = metadata(field, locale);
-        // Beside the step the field shows what it holds. Its type is in the
-        // tip and in the words for a screen reader.
-        let quiet = surface == PROPERTY;
+        // A field shows what it holds. Its type is in the tip and in the words
+        // for a screen reader.
+        let (_, required, description) = metadata(field, locale);
         let tip = format!("{field_name} · {description}");
         div()
             .id(identity)
@@ -228,33 +226,15 @@ impl FieldHeading<'_> {
                     .truncate()
                     .child(display_name),
             )
-            .when(!(quiet && field.required), |heading| {
+            // What has to be filled in is the usual case and needs no mark.
+            .when(!field.required, |heading| {
                 heading.child(
                     div()
-                        .debug_selector(move || format!("{surface}-required-{index}"))
+                        .debug_selector(move || format!("{surface}-optional-{index}"))
                         .flex_none()
                         .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(if field.required {
-                            theme.danger
-                        } else {
-                            theme.muted
-                        }))
-                        .child(if field.required { "*" } else { required }),
-                )
-            })
-            .when(!quiet, |heading| {
-                heading.child(
-                    div()
-                        .debug_selector(move || format!("{surface}-type-{index}"))
-                        .ml_auto()
-                        .min_w_0()
-                        .flex_none()
-                        .max_w(px(112.))
-                        .child(
-                            run_rows::badge(theme, kind, theme.muted)
-                                .max_w(px(112.))
-                                .truncate(),
-                        ),
+                        .text_color(rgb(theme.muted))
+                        .child(required),
                 )
             })
     }

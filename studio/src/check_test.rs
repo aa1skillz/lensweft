@@ -262,7 +262,7 @@ fn every_kind_of_step_opens_where_it_has_to_change(app: &mut TestAppContext) {
     let before = studio.read_with(cx, work);
     // Held down, the key does nothing until it goes up, and then once.
     press(cx, "enter", 4);
-    cx.update(|w, c| assert!(studio.read(c).file_focus[1].is_focused(w), "the value"));
+    cx.update(|w, c| assert!(studio.read(c).at_field(1, w, c), "the value"));
     keys(cx, "f5 tab");
     press(cx, "space", 0);
     assert_eq!(studio.read_with(cx, selected).as_deref(), Some("if"));
@@ -295,9 +295,8 @@ fn opening_a_set_value_finding_leaves_data_beside_properties(app: &mut TestAppCo
         assert!(cx.debug_bounds("data-page").is_some());
         cx.update(|w, c| {
             let s = studio.read(c);
-            let field = &s.file_focus[1];
             assert!(!s.check_open());
-            assert!(field.is_rendered(w) && field.is_focused(w));
+            assert!(s.at_field(1, w, c));
         });
     }
 }
@@ -355,12 +354,7 @@ fn the_list_leads_to_the_input_and_follows_the_repair(app: &mut TestAppContext) 
     click(cx, "check-open-0");
     assert_eq!(studio.read_with(cx, selected).as_deref(), Some("second"));
     assert!(studio.read_with(cx, |s, _| !s.check_open()));
-    cx.update(|w, c| {
-        assert!(
-            studio.read(c).file_focus[1].is_focused(w),
-            "Find has the keys"
-        )
-    });
+    cx.update(|w, c| assert!(studio.read(c).at_field(1, w, c), "Find has the keys"));
     assert_eq!(studio.read_with(cx, work), before);
 
     keys(cx, "enter");

@@ -171,6 +171,10 @@ impl Rows {
         self.cells.get(at).map(|cell| cell.focus.clone())
     }
 
+    pub(super) fn ticked(&self) -> Vec<usize> {
+        self.chosen().map(|(at, _)| at).collect()
+    }
+
     pub(super) fn config(&self, locale: Locale) -> Result<Vec<(usize, ColumnRef)>, Problem> {
         let mut columns = Vec::new();
         for (at, cell) in self.chosen() {
@@ -282,7 +286,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return false;
         }
         let Some(draft) = self.document.editable() else {

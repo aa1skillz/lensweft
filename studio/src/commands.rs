@@ -308,7 +308,7 @@ impl Studio {
 
     pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         // The same moments in which Undo leaves the draft alone.
-        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+        if self.file_busy || self.form_waits(c) || self.property.is_some() {
             return;
         }
         self.close_menu(w, c);
@@ -1169,7 +1169,10 @@ mod tests {
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.workbench.drawer.is_none());
-            assert!(s.panel_focus[Panel::Properties as usize].contains_focused(w, c));
+            assert!(
+                s.panel_focus[Panel::Properties as usize].contains_focused(w, c)
+                    || s.step_form_has_keys(w, c)
+            );
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();

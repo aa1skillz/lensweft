@@ -77,7 +77,7 @@ impl Studio {
     }
 
     fn choose_left_tab(&mut self, data: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.leave_inline(w, cx) || self.blocked(cx) {
+        if !self.leave_inline(w, cx) || self.list_waits(cx) {
             return;
         }
         if data {
@@ -178,7 +178,8 @@ impl Studio {
         let here = [
             self.panel_focus[Panel::Actions as usize].contains_focused(w, cx),
             false,
-            self.panel_focus[Panel::Properties as usize].contains_focused(w, cx),
+            self.panel_focus[Panel::Properties as usize].contains_focused(w, cx)
+                || self.step_form_has_keys(w, cx),
             self.sheet.panel.contains_focused(w, cx),
         ];
         // The bar on top belongs to no part, so F6 begins with the workflow.

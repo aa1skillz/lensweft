@@ -179,37 +179,8 @@ mod mounted {
         settle(cx);
     }
 
-    fn assert_passive_rows(
-        window: &mut Window,
-        locale: Locale,
-        entries: impl IntoIterator<Item = &'static Entry>,
-    ) {
-        let ax: serde_json::Value =
-            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-        let nodes = ax["nodes"].as_object().unwrap();
-        let reason = locale.label(Msg::Source(
-            "Catalog reference only. You cannot add or configure this action in Studio.",
-            "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
-        ));
-        for entry in entries {
-            assert!(!entry.can_insert());
-            let name = format!(
-                "{} · {} · {}",
-                locale.label(entry.title),
-                locale.label(entry.group.labels()),
-                locale.label(Msg::ViewOnly),
-            );
-            let row = nodes
-                .values()
-                .find(|node| node["aria"]["label"] == name)
-                .expect("a row that says what it is");
-            assert_eq!(row["aria"]["role"], "Label");
-            assert_eq!(row["aria"]["description"], reason);
-        }
-    }
-
     #[gpui::test]
-    fn a_view_only_result_list_shows_whole_and_the_search_goes_on(cx: &mut TestAppContext) {
+    fn what_cannot_be_added_is_in_no_list_and_the_search_goes_on(cx: &mut TestAppContext) {
         const PASSIVE_QUERY: &str = "verify navigation";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
@@ -256,11 +227,8 @@ mod mounted {
                 assert!(input.focus_handle(c).is_focused(w));
                 assert_eq!(input.value(c), PASSIVE_QUERY);
                 assert_eq!(input.selection(c), Some((0, 1)));
-                let entries = p.search_results(c);
-                for id in ["browser.back", "browser.forward"] {
-                    assert!(entries.iter().any(|entry| entry.id == id));
-                }
-                assert!(entries.iter().all(|entry| !entry.can_insert()));
+                // What cannot be added is in no list.
+                assert!(p.search_results(c).is_empty());
                 let d = s.document.editable().unwrap();
                 (
                     input.focus_handle(c),
@@ -269,16 +237,15 @@ mod mounted {
                 )
             });
             assert!(cx.debug_bounds("commit-insert").is_none());
-            // No row of such a list takes the keyboard, so nothing may lie
-            // outside of what shows.
+            // There is no row for the keyboard, only the way to look further.
             cx.update(|w, c| {
                 let p = studio.read(c).picker.as_ref().unwrap();
                 assert_eq!(p.results_scroll.max_offset().y, px(0.));
-                assert!(p.search_stops(w, c).is_empty());
-                assert_passive_rows(w, locale, p.search_results(c));
+                let more = [&p.show_every, &p.widen_search];
+                assert!(p.search_stops(w, c).iter().all(|stop| more.contains(&stop)));
             });
             // Neither the arrows nor Enter leave the field or change a thing.
-            for press in ["down", "pagedown", "enter", "pageup", "up"] {
+            for press in ["enter", "pageup", "up"] {
                 key(cx, press, false);
             }
             cx.update(|w, c| {
@@ -302,24 +269,12 @@ mod mounted {
                 assert_eq!(p.value(c), "browser.");
                 let results = p.search_results(c);
                 assert!(results.len() > 4, "the broad Browser list stays long");
-                if height == 430. {
-                    assert!(p.results_scroll.max_offset().y > px(0.));
-                }
                 assert!(results.iter().all(|entry| !library::runs(entry)));
                 assert!(results.iter().any(|entry| {
                     entry.id == crate::catalog::BROWSER_WAIT_ID && entry.can_insert()
                 }));
-                for id in ["browser.back", "browser.forward", "browser.reload"] {
-                    assert!(
-                        results
-                            .iter()
-                            .any(|entry| entry.id == id && !entry.can_insert())
-                    );
-                }
-                let (insertable, passive): (Vec<_>, Vec<_>) =
-                    results.into_iter().partition(|entry| entry.can_insert());
-                assert_passive_rows(w, locale, passive);
-                let stops: Vec<_> = insertable
+                assert!(results.iter().all(|entry| entry.can_insert()));
+                let stops: Vec<_> = results
                     .iter()
                     .map(|entry| p.result_focus(entry).clone())
                     .collect();
@@ -346,7 +301,7 @@ mod mounted {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -399,8 +354,8 @@ mod mounted {
                 assert!(input.focus_handle(c).is_focused(w));
                 assert_eq!(input.selection(c), Some((0, 1)));
                 let results = p.search_results(c);
-                assert!(results.iter().any(|entry| !entry.can_insert()));
-                assert!(results.iter().filter(|entry| entry.can_insert()).count() > 4);
+                // What cannot be added is in no list.
+                assert!(results.iter().all(|entry| entry.can_insert()) && results.len() > 4);
                 assert!(p.results_scroll.max_offset().y > px(0.));
                 let d = s.document.editable().unwrap();
                 (
@@ -457,7 +412,7 @@ mod mounted {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }

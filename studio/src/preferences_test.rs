@@ -65,7 +65,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(pos(300.), MouseButton::Left, Default::default());
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":310}}})
+        json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":360}}})
     );
     cx.update(|w, c| {
         let s = s.read(c);
@@ -93,7 +93,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
         s.read_with(cx, |s, _| s.workbench.pref(Side::Right).size),
-        342
+        392
     );
     let right = splitter_bounds(cx, Side::Right).center();
     cx.simulate_event(gpui::MouseDownEvent {
@@ -182,14 +182,14 @@ fn restart_preserves_intent_and_apply_only(cx: &mut TestAppContext) {
     let path = dir.join(FILE);
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":310}}})
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":360}}})
     );
     assert_eq!(s.read_with(cx, |s, _| s.locale), Locale::En);
     cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
     cx.simulate_keystrokes("tab space tab tab space tab tab space tab tab enter");
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":310}},"locale":"vi","theme":"dark","density":"comfortable"})
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":360}},"locale":"vi","theme":"dark","density":"comfortable"})
     );
     cx.update(|w, c| {
         assert_eq!(s.read(c).preferences.as_ref().unwrap().writes, 2);
@@ -216,12 +216,12 @@ fn unsupported_unreadable_and_corrupt_files_are_preserved(cx: &mut TestAppContex
     let (s, cx) = setup(cx);
     for bytes in [
         br#"{"version":2,"leftWidth":250}"#.to_vec(),
-        br#"{"version":1,"docks":{"left":{"size":250},"right":{"size":441}}}"#.to_vec(),
+        br#"{"version":1,"docks":{"left":{"size":250},"right":{"size":481}}}"#.to_vec(),
         br#"{"version":1,"docks":{"left":{"open":"false"}}}"#.to_vec(),
         br#"{"version":1,"locale":"zz"}"#.to_vec(),
         b"[2,[false,230],[true,300],null]".to_vec(),
         b"[1,[true,199],[true,300],null]".to_vec(),
-        b"[1,[false,230],[true,441],null]".to_vec(),
+        b"[1,[false,230],[true,481],null]".to_vec(),
         b"[1,[false,230],[true,300],[true,1]]".to_vec(),
         b"[1,[true,200]".to_vec(),
         vec![0xff],
@@ -339,7 +339,10 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
                     .layout
                     .canvas
             });
-            assert!(px((free.x + free.w) as f32) <= tabs.left());
+            // In a small window the form has the room of all of it.
+            if !cx.update(|w, _| Studio::compact(w)) {
+                assert!(px((free.x + free.w) as f32) <= tabs.left());
+            }
             cx.update(|w, c| {
                 s.update(c, |s, _| {
                     for locale in [Locale::En, Locale::Vi] {
@@ -398,7 +401,7 @@ fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) 
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
         assert_eq!(
             snapshot(&s.preferences.as_ref().unwrap().dir.join(FILE))["docks"]["right"],
-            json!({"open": false, "size": 310})
+            json!({"open": false, "size": 360})
         );
     });
 }
@@ -427,14 +430,14 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
     });
     cx.simulate_keystrokes("left");
     let file = dir.join(FILE);
-    assert_eq!(snapshot(&file)["docks"]["right"]["size"], 318);
+    assert_eq!(snapshot(&file)["docks"]["right"]["size"], 368);
     let other = b"[1,[false,310],[true,290],null]";
     fs::write(&file, other).unwrap();
     cx.simulate_keystrokes("right right");
     s.read_with(cx, |s, _| {
         assert!(s.document.editable().is_none());
         assert!(s.error && s.preference_access() == Access::Conflict);
-        assert_eq!(s.workbench.pref(Side::Right).size, 302);
+        assert_eq!(s.workbench.pref(Side::Right).size, 352);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
     });
     assert_eq!(fs::read(&file).unwrap(), other);
