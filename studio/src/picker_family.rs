@@ -874,7 +874,7 @@ mod tests {
                 let offered = |group| {
                     let name = locale.label(Group::labels(group));
                     nodes.values().any(|row| {
-                        row["aria"]["role"] == "MenuItem"
+                        row["aria"]["role"] == "MenuItemRadio"
                             && row["aria"]["label"] == name
                             && row["aria"]["toggled"] == "False"
                     })

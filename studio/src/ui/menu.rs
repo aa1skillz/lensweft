@@ -78,6 +78,7 @@ pub(crate) fn choices(
                     items.iter().fold(
                         menu.action_context(focus.clone())
                             .accessibility_id(accessibility_id.clone())
+                            .single_selection()
                             .scrollable(true),
                         |menu, item| match item {
                             None => menu.separator(),

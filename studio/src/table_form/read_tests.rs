@@ -367,6 +367,7 @@ fn check_path_choices(cx: &mut VisualTestContext, expected: &[&str]) {
     cx.simulate_accessibility_activation();
     settle(cx);
     click(cx, "read-path-variable");
+    assert!(cx.debug_bounds("dropdown-menu").is_some());
     let tree: Value =
         cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
     let mut choices: Vec<_> = tree["nodes"]

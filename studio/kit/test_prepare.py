@@ -14,7 +14,7 @@ def check(mirror):
         kit = root / 'studio/kit'
         kit.mkdir(parents=True)
         source = Path(__file__).resolve().parent
-        for name in ('prepare.py', 'license.patch', '../about.hbs'):
+        for name in ('prepare.py', 'license.patch', 'menu-accessibility.patch', '../about.hbs'):
             shutil.copyfile(source / name, kit / name)
         command = [sys.executable, '-I', kit / 'prepare.py', mirror]
 
@@ -37,7 +37,7 @@ def check(mirror):
         patch = kit / 'license.patch'
         original_patch = patch.read_text(encoding='utf-8')
         patch.write_text(original_patch.replace('+        let mut all', '+        let mut  all'), encoding='utf-8')
-        refused('Kit source or license patch checksum mismatch')
+        refused('Kit source or patch checksum mismatch')
         patch.write_text(original_patch, encoding='utf-8')
         target = component / 'Cargo.toml'
         target.write_bytes(b'changed')

@@ -414,8 +414,15 @@ fn exercise_action_search(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     assert!(focus.is_focused(window));
     assert_eq!(studio.read(cx).scroll.offset(), scroll);
     assert_eq!(draft(studio, cx).selected, selected);
-    press(window, cx, &["x", "ctrl-z"]);
+    press(window, cx, &["x"]);
     assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "x");
+    press(window, cx, &["ctrl-z"]);
+    let super::Phase::Search(search) = &studio.read(cx).picker.as_ref().unwrap().phase else {
+        panic!("Undo must preserve the search field");
+    };
+    assert_eq!(search.value(cx), "log");
+    assert_eq!(search.selection(cx), Some((0, 3)));
+    assert!(focus.is_focused(window));
     press(window, cx, &["escape"]);
     assert!(trigger.is_focused(window));
     assert_eq!(draft(studio, cx).document(), &original);
@@ -554,7 +561,28 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert_eq!(node_detail(after_insert.selected_node().unwrap()), "x");
     assert!(after_insert.editor().can_undo());
 
-    press(window, cx, &["alt-3", "a", "l", "o", "g", "enter", "y"]);
+    press(window, cx, &["alt-3", "a"]);
+    let history = draft(studio, cx).editor().history_state();
+    let search_owns_undo = Rc::new(Cell::new(false));
+    {
+        let handled = Rc::clone(&search_owns_undo);
+        let _observe = cx.observe_keystrokes(move |event, _, _| {
+            let kit_undo = event
+                .action
+                .as_deref()
+                .is_some_and(|action| action.as_any().is::<gpui_component::input::Undo>());
+            handled.set(kit_undo);
+        });
+        press(window, cx, &["ctrl-z"]);
+    }
+    assert!(search_owns_undo.get());
+    let picker = studio.read(cx).picker.as_ref().expect("active search");
+    assert!(picker.searching() && picker.phase.focus_handle(cx).is_focused(window));
+    assert_eq!(picker.value(cx), "");
+    assert_eq!(draft(studio, cx).document(), &committed);
+    assert_eq!(draft(studio, cx).editor().history_state(), history);
+
+    press(window, cx, &["l", "o", "g", "enter", "y"]);
     assert!(draft(studio, cx).view == View::Steps);
     let picker = studio.read(cx).picker.as_ref().expect("pending insertion");
     assert_eq!(picker.value(cx), "y");
