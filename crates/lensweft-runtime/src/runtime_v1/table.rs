@@ -2,7 +2,7 @@
 //! names are resolved once, before any step runs. Version 1 compares cells as
 //! exact text: no trimming, case folding, number parsing or locale order. Sort
 //! and Filter version 2 say in the step how they compare: see `typed`.
-use super::{CompareColumnProblem, Failure, StepNotes, Value};
+use super::{CompareColumnPlace, CompareColumnProblem, Failure, StepNotes, Value};
 use crate::csv::{DataTable, Row};
 use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_TEXT};
 use lensweft_editor::workflow::{
@@ -42,7 +42,10 @@ pub use typed::{view_order, ViewOrder, ViewOrderError};
 /// position or from another step.
 pub type Columns = [(ColumnRef, String)];
 
-pub(super) type ColumnRefusal<'a> = (&'a str, Option<(&'a Id, CompareColumnProblem)>);
+pub(super) type ColumnRefusal<'a> = (
+    &'a str,
+    Option<(&'a Id, CompareColumnProblem, CompareColumnPlace)>,
+);
 
 enum Kind {
     Filter(Vec<Rule>),
@@ -251,7 +254,12 @@ impl<'a> TableOperation<'a> {
             Kind::Compare(step) => {
                 return step
                     .missing_column([table(0), table(1)])
-                    .map(|(name, side, problem)| (name, Some((self.sources[side], problem))));
+                    .map(|(name, place, problem)| {
+                        (
+                            name,
+                            Some((self.sources[place.side as usize], problem, place)),
+                        )
+                    });
             }
             Kind::TypedJoin(step) => {
                 return step

@@ -87,6 +87,7 @@ pub struct FirstRows {
     rows: Vec<StepRows>,
     duplicate: Option<(Id, DuplicateKeyRows)>,
     compare_column_problem: Option<(Variable, bool, CompareColumnProblem)>,
+    pub(super) compare_column_place: Option<CompareColumnPlace>,
 }
 
 /// The two source records that produced the same Compare key.
@@ -94,6 +95,27 @@ pub struct DuplicateKeyRows {
     pub right: bool,
     pub lines: [usize; 2],
     pub keys: [Vec<String>; 2],
+}
+
+/// A reference in the authored Compare tables step. No workflow or table data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompareColumnPlace {
+    pub kind: CompareColumnKind,
+    pub side: CompareSide,
+    /// Zero-based within the match or value pairs, in authoring order.
+    pub index: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareColumnKind {
+    Match = 0,
+    Value = 1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareSide {
+    Left = 0,
+    Right = 1,
 }
 
 /// Why Compare tables could not use a column. For display only.
