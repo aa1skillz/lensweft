@@ -274,7 +274,11 @@ impl Studio {
         let locale = picker.filter.locale;
         let of = |entry: &'static Entry| {
             let name = locale.label(entry.title).to_owned();
-            (library::entry_tile(entry, theme), name)
+            (
+                self.comparison_tile(entry, theme)
+                    .unwrap_or_else(|| library::entry_tile(entry, theme)),
+                name,
+            )
         };
         match &picker.phase {
             Phase::Bindings(form) if picker.action_preview.is_none() => {

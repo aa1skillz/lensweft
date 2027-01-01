@@ -125,6 +125,8 @@ impl Instrument<'_, '_> {
                 .debug_selector(move || format!("r4-config-choice-{i}"));
             let trigger = if literal {
                 Studio::data_button(trigger, t, locale)
+                    .rounded_md()
+                    .bg(rgb(t.tone(Family::Text).fill))
             } else {
                 let selected = row.selected();
                 let label: SharedString = if let Some((_, label)) = selected {

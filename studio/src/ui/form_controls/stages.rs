@@ -109,7 +109,7 @@ pub(super) fn render(
             None
         }
         Stage::Compare => {
-            if let Some(view) = compare(studio, form, locale, theme, cx) {
+            if let Some(view) = compare(studio, form, locale, theme, window, cx) {
                 return (
                     Some(
                         div()
@@ -339,7 +339,11 @@ impl DateStage {
             .ghost()
             .small()
             .accessibility_label(locale.label(Msg::Source("Choose a date", "Chọn ngày")))
-            .child(crate::style::Icon::Calendar.glyph(theme.muted));
+            .p_0()
+            .w_full()
+            .h(px(50.))
+            .justify_start()
+            .child(date_pair(day, false, locale, theme).absolute().left_0());
         let picker = Popover::new("start-calendar")
             .open(open.get())
             .anchor(gpui::Anchor::TopLeft)
@@ -372,41 +376,44 @@ impl DateStage {
                         typed,
                         |el| {
                             el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .on_key_down(cx.listener(
-                                                move |_, event: &gpui::KeyDownEvent, w, c| {
-                                                    if event.keystroke.key == "down"
-                                                        && event.keystroke.modifiers
-                                                            == gpui::Modifiers::alt()
-                                                    {
-                                                        shortcut.set(true);
-                                                        w.prevent_default();
-                                                        c.stop_propagation();
-                                                        c.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .relative()
-                                            .w(px(114.))
-                                            .h(px(50.))
-                                            .when(!editing, |el| {
-                                                el.child(date_pair(day, false, locale, theme))
-                                            })
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .inset_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .when(!editing, |el| el.opacity(0.))
-                                                    .child(self.day.clone()),
-                                            ),
-                                    )
-                                    .child(div().key_context(ui::KIT_SURFACE).child(picker)),
+                                div().flex().items_center().child(
+                                    div()
+                                        .on_key_down(cx.listener(
+                                            move |_, event: &gpui::KeyDownEvent, w, c| {
+                                                if event.keystroke.key == "down"
+                                                    && event.keystroke.modifiers
+                                                        == gpui::Modifiers::alt()
+                                                {
+                                                    shortcut.set(true);
+                                                    w.prevent_default();
+                                                    c.stop_propagation();
+                                                    c.notify();
+                                                }
+                                            },
+                                        ))
+                                        .relative()
+                                        .w(px(114.))
+                                        .h(px(50.))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .items_center()
+                                                .when(!editing, |el| el.opacity(0.))
+                                                .child(self.day.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .key_context(ui::KIT_SURFACE)
+                                                .when(editing && !self.open.get(), |el| {
+                                                    el.invisible()
+                                                })
+                                                .child(picker),
+                                        ),
+                                ),
                             )
                         },
                         |el| el.child(div().w(px(136.)).children(source.take())),
@@ -440,7 +447,7 @@ impl DateStage {
                     .justify_between()
                     .child(
                         div()
-                            .w(px(147.))
+                            .w(px(137.))
                             .key_context(ui::KIT_SURFACE)
                             .capture_action(cx.listener(
                                 |studio, action: &gpui_component::input::Enter, window, cx| {
@@ -452,12 +459,17 @@ impl DateStage {
                             ))
                             .child(self.number.clone()),
                     )
-                    .children([7, 30, 90].map(|days| {
+                    .children([7, 30, 90].map(|magnitude| {
+                        let days = if amount.is_some_and(|n| n < 0) {
+                            -magnitude
+                        } else {
+                            magnitude
+                        };
                         let number = self.number.clone();
                         div()
                             .debug_selector(move || format!("date-preset-{days}"))
                             .child(
-                                Button::new(("date-offset", days as usize))
+                                Button::new(("date-offset", magnitude as usize))
                                     .ghost()
                                     .small()
                                     .accessibility_label(format!(
@@ -491,7 +503,8 @@ impl DateStage {
                         .text_size(px(12.))
                         .text_color(rgb(theme.muted))
                         .child(locale.label(Msg::Source("Start from", "Bắt đầu từ")))
-                        .child(source),
+                        .child(source)
+                        .child(locale.label(Msg::Source("instead", "thay thế"))),
                 )
             })
             .into_any_element()
@@ -553,10 +566,10 @@ impl DateStage {
                         } else {
                             d.to_string()
                         };
-                        cell.when(edge, |el| el.bg(rgb(t.run)))
-                            .when(inside && !edge, |el| {
-                                el.bg(gpui::rgba((t.success << 8) | 0x22))
-                            })
+                        cell.when(offset == 0, |el| el.rounded_l_lg())
+                            .when(offset == len, |el| el.rounded_r_lg())
+                            .when(edge, |el| el.bg(rgb(t.run)))
+                            .when(inside && !edge, |el| el.bg(gpui::rgba((t.run << 8) | 0x24)))
                             .child(
                                 Button::new(("day", (week * 7 + i) as usize))
                                     .ghost()
@@ -644,6 +657,30 @@ fn date_pair(day: Option<Day>, result: bool, locale: Locale, t: Theme) -> Div {
                 .children(caption),
         )
 }
+impl Studio {
+    pub(in crate::studio) fn comparison_tile(&self, entry: &Entry, theme: Theme) -> Option<Div> {
+        let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
+        if entry.id != "number.compare" || !std::ptr::eq(entry, form.entry()) {
+            return None;
+        }
+        let op = form
+            .rows
+            .iter()
+            .find(|row| row.field.key == "operator")?
+            .option()?;
+        Some(
+            library::tile_ground()
+                .bg(rgb(theme.selection))
+                .text_color(rgb(theme.accent))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(sign(op)),
+        )
+    }
+}
+
 fn sign(key: &str) -> &'static str {
     match key {
         "eq" => "=",
@@ -775,11 +812,31 @@ pub(super) fn segments(
     )
 }
 
+fn grouped(n: i64, locale: Locale) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = if n < 0 {
+        String::from("−")
+    } else {
+        String::new()
+    };
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(match locale {
+                Locale::En => ',',
+                Locale::Vi => '.',
+            });
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn compare(
     studio: &Studio,
     form: &BindingForm,
     locale: Locale,
     t: Theme,
+    window: &Window,
     cx: &Context<Studio>,
 ) -> Option<AnyElement> {
     use lensweft_editor::scalar_ops::ScalarOperation;
@@ -794,6 +851,27 @@ fn compare(
     {
         return None;
     }
+    let number = |row: &Row| {
+        let value = row.literal()?.read(cx);
+        if row.selected().is_some() || value.is_composing() {
+            return None;
+        }
+        let Input::Integer(n) = pure::integer(row.field, value.value()).ok()? else {
+            return None;
+        };
+        Some(n)
+    };
+    let caption = |row: &Row| {
+        number(row).map(|n| grouped(n, locale)).or_else(|| {
+            row.selected().map(|(_, s)| {
+                field_anatomy::bare(s)
+                    .split(" · ")
+                    .next()
+                    .unwrap_or(s)
+                    .to_owned()
+            })
+        })
+    };
     let operand = |i: usize, row: &Row| {
         let mut line = div()
             .flex_1()
@@ -804,12 +882,44 @@ fn compare(
             .gap_1();
         let choices = studio.offered(form, i, locale);
         if let Some(input) = row.shown_input() {
-            line = line.child(input.clone());
+            line = if let Some(n) =
+                number(row).filter(|_| !input.focus_handle(cx).is_focused(window))
+            {
+                line.child(
+                    div()
+                        .w_full()
+                        .relative()
+                        .rounded_md()
+                        .bg(rgb(t.panel))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(22.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(div().truncate().child(grouped(n, locale))),
+                        )
+                        .child(div().opacity(0.).child(input.clone())),
+                )
+            } else {
+                line.child(input.clone())
+            };
+        } else if row.selected().is_some() {
+            line = line.child(div().text_size(px(22.)).text_color(rgb(t.muted)).child("—"));
         }
         if !choices.is_empty() {
             let name = row
                 .selected()
-                .map(|(_, s)| s.split(" · ").next().unwrap_or(s).to_owned())
+                .map(|(_, s)| {
+                    field_anatomy::bare(s)
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(s)
+                        .to_owned()
+                })
                 .unwrap_or_else(|| {
                     locale
                         .label(Msg::Source("Earlier result", "Kết quả trước"))
@@ -821,21 +931,13 @@ fn compare(
                 .px_1()
                 .border_0()
                 .aria_label(name.clone())
+                .bg(rgb(t.selection))
+                .rounded_md()
                 .text_color(rgb(t.accent))
                 .child(div().truncate().child(name));
             line = line.child(studio.field_list(form, i, trigger, choices, cx));
         }
         line
-    };
-    let number = |row: &Row| {
-        let value = row.literal()?.read(cx);
-        if value.is_composing() {
-            return None;
-        }
-        let Input::Integer(n) = pure::integer(row.field, value.value()).ok()? else {
-            return None;
-        };
-        Some(n)
     };
     let result = number(left)
         .zip(number(right))
@@ -867,30 +969,40 @@ fn compare(
                     .child(operand(1, right)),
             )
             .child(segments(form, 2, locale, t, cx)?)
-            .when_some(result, |el, yes| {
-                el.child(
-                    div().flex().gap_2().children(
-                        [
-                            (true, Msg::Source("Yes", "Có")),
-                            (false, Msg::Source("No", "Không")),
-                        ]
-                        .map(|(value, title)| {
-                            div()
-                                .flex_1()
-                                .p_3()
-                                .rounded_md()
-                                .text_color(rgb(t.muted))
-                                .bg(rgb(t.panel))
-                                .when(value == yes, |el| {
-                                    el.bg(gpui::rgba((t.success << 8) | 0x22))
-                                        .text_color(rgb(t.success))
-                                        .font_weight(FontWeight::BOLD)
-                                })
-                                .child(locale.label(title))
-                        }),
-                    ),
-                )
-            })
+            .when_some(
+                caption(left).zip(caption(right)).zip(op.option()),
+                |el, ((l, r), key)| {
+                    let relation = match key {
+                        "eq" => Msg::Source("equals", "bằng"),
+                        "ne" => Msg::Source("does not equal", "khác"),
+                        "gt" => Msg::Source("is more than", "lớn hơn"),
+                        "ge" => Msg::Source("is at least", "lớn hơn hoặc bằng"),
+                        "lt" => Msg::Source("is less than", "nhỏ hơn"),
+                        "le" => Msg::Source("is at most", "nhỏ hơn hoặc bằng"),
+                        _ => return el,
+                    };
+                    let sentence = format!("{l} {} {r}", locale.label(relation));
+                    let outcome = match result {
+                        Some(true) => locale.label(Msg::Source("Yes ·", "Có ·")),
+                        Some(false) => locale.label(Msg::Source("No ·", "Không ·")),
+                        None => locale.label(Msg::Source("Yes when", "Có khi")),
+                    };
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(rgb(t.success))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(outcome),
+                            )
+                            .child(div().min_w_0().child(sentence)),
+                    )
+                },
+            )
             .into_any_element(),
     )
 }
@@ -961,9 +1073,14 @@ fn mount(
         app.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
     cx.simulate_scale_factor_change(1.);
     cx.simulate_resize(gpui::size(px(1366.), px(720.)));
-    let Ok(OpenedWorkflow::Editable(flow)) =
-        decode(include_bytes!("../../fixtures/order-check.lwflow"))
-    else {
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../fixtures/order-check.lwflow")).unwrap();
+    if id == "date.add" {
+        wire["variables"].as_array_mut().unwrap().push(
+            serde_json::json!({"id":"invoice","name":"Invoice date","type":"Date","scope":"input"}),
+        );
+    }
+    let Ok(OpenedWorkflow::Editable(flow)) = decode(&serde_json::to_vec(&wire).unwrap()) else {
         panic!()
     };
     studio.update_in(cx, |s, w, c| {
@@ -989,10 +1106,58 @@ fn mount(
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
     cx.simulate_input(first);
     if let Some(second) = second {
-        cx.simulate_keystrokes("tab");
+        // The date source chip is a separate stop before the offset.
+        cx.simulate_keystrokes(if stem == "date" { "tab tab" } else { "tab" });
+        draw(cx);
         cx.simulate_input(second);
     }
+    let capture = |stem: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_move(gpui::point(px(30.), px(30.)), None, Default::default());
+        for dark in [false, true] {
+            studio.update(cx, |s, c| {
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            draw(cx);
+            if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+                let name = format!("{stem}-{}.png", if dark { "dark" } else { "light" });
+                cx.update(|w, _| w.render_to_image())
+                    .unwrap()
+                    .save(std::path::PathBuf::from(dir).join(name))
+                    .unwrap();
+            }
+        }
+    };
     if stem == "date" {
+        let check = |expected: &str, cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            studio.read_with(cx, |s, c| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                assert_eq!(
+                    form.date_stage.as_ref().unwrap().amount.read(c).value(),
+                    expected
+                );
+            });
+        };
+        check("-90", cx);
+        capture("negative", cx);
+        let earlier = cx.debug_bounds("date-preset--7").unwrap();
+        cx.simulate_click(earlier.center(), Default::default());
+        check("-7", cx);
+        studio.update_in(cx, |s, w, c| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!()
+            };
+            w.focus(&form.date_stage.as_ref().unwrap().number_focus(c), c);
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("300");
+        check("300", cx);
+        capture("long", cx);
+
         draw(cx);
         let preset = cx.debug_bounds("date-preset-30").unwrap();
         cx.simulate_click(preset.center(), gpui::Modifiers::default());
@@ -1005,20 +1170,7 @@ fn mount(
         cx.simulate_keystrokes("left");
     }
     draw(cx);
-    for dark in [false, true] {
-        studio.update(cx, |s, c| {
-            s.apply_theme(dark, c);
-            c.notify();
-        });
-        draw(cx);
-        if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
-            let name = format!("{stem}-{}.png", if dark { "dark" } else { "light" });
-            cx.update(|w, _| w.render_to_image())
-                .unwrap()
-                .save(std::path::PathBuf::from(dir).join(name))
-                .unwrap();
-        }
-    }
+    capture(stem, cx);
     assert!(cx.debug_bounds(selector).is_some(), "{id}");
     studio.read_with(cx, |s, c| {
         assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
@@ -1035,5 +1187,72 @@ fn mount(
         let stage = form.date_stage.as_ref().unwrap();
         assert_eq!(stage.day.read(c).value(), "2027-01-15");
         assert_eq!(stage.amount.read(c).value(), "30");
+    });
+
+    // Reopen the serialized step, edit the mounted control and check the
+    // document transaction independently of the new-step transaction.
+    studio.update_in(cx, |s, w, c| s.submit(w, c));
+    draw(cx);
+    let (saved, selected) = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} add");
+        (draft.workflow_bytes(), draft.selected.clone())
+    });
+    let Ok(OpenedWorkflow::Editable(flow)) = decode(&saved) else {
+        panic!("reopen {id}")
+    };
+    studio.update_in(cx, |s, w, c| {
+        let mut draft = Draft::new(flow);
+        draft.selected = selected.clone();
+        s.replace_document(Document::Editable(Box::new(draft)), "Saved", w, c);
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds(selector).is_some(), "saved {id}");
+    assert!(
+        cx.debug_bounds("properties-menu").is_some(),
+        "step menu for {id}"
+    );
+    capture(&format!("saved-{stem}"), cx);
+    studio.update_in(cx, |s, w, c| {
+        let picker = s.picker.as_ref().unwrap();
+        assert!(!picker.changed(c), "{id} clean");
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), saved);
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!()
+        };
+        w.focus(&form.first_focus(c), c);
+    });
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(match stem {
+        "date" => "2027-03-01",
+        "compact" => "Second invoice",
+        _ => "12",
+    });
+    draw(cx);
+    // The selected step applies on submission without an insertion footer.
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.step_form_changed(c), "{id} draft");
+        s.submit(w, c);
+    });
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1, "{id} Apply");
+        assert_eq!(draft.selected, selected);
+        assert_ne!(draft.workflow_bytes(), saved);
+    });
+    // Undo the workflow edit, outside the text editor's local history.
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    cx.simulate_keystrokes("ctrl-z");
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0, "{id} Undo");
+        let mut expected: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+        expected["revision"] = actual["revision"].clone();
+        assert_eq!(actual, expected, "{id} restored");
     });
 }
