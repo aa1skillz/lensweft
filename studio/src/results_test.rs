@@ -26,19 +26,15 @@ pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'stati
     click(cx, entry);
 }
 
-/// There is nothing here to save as a table. The menu is opened to see it: a
-/// closed one has no entry of any kind.
-pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext, copies: bool) {
-    let menu = cx.debug_bounds("results-export-menu");
-    assert_eq!(menu.is_some(), copies, "the menu is there for what it has");
-    if copies {
-        click(cx, "results-export-menu");
-        assert!(cx.debug_bounds("run-export-copy").is_some(), "it is open");
-    }
-    assert!(cx.debug_bounds("run-export-save").is_none());
-    if copies {
-        click(cx, "results-export-menu");
-        assert!(cx.debug_bounds("run-export-copy").is_none(), "it is closed");
+/// A failure or an ordinary previous table has no current value to copy.
+pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext) {
+    for id in [
+        "results-export-menu",
+        "run-export-save",
+        "run-export-copy",
+        "run-export-workbook",
+    ] {
+        assert!(cx.debug_bounds(id).is_none(), "unexpected action: {id}");
     }
 }
 
@@ -688,7 +684,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
     // Earlier comparisons can label their workbook. Ordinary tables offer no export here.
-    saves_no_table(cx, false);
+    saves_no_table(cx);
 }
 
 /// Results of a part never look like those of all, not even after the next run.

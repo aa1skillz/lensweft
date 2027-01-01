@@ -604,8 +604,10 @@ impl Studio {
         let line = line.when(open, |line| {
             use results::results_menu::SheetMenu;
             let output = results.page == results::Page::Results;
+            // An earlier comparison still owns its workbook after a failed run.
             let save = (output
                 && (results.status() == in_memory_run::ExecutionStatus::Succeeded
+                    || matches!(results.item, Some(results::Item::Previous(_)))
                     || self.result_export.active.is_some()))
             .then(|| self.sheet_menu(results, SheetMenu::Export, width, theme, cx))
             .flatten();
