@@ -1,5 +1,8 @@
 //! Shared Studio controls and the Kit theme and keymap.
 pub(crate) mod dialog;
+// Stage zero is mounted only by the gallery until forms opt in.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod form_controls;
 pub(crate) mod menu;
 pub mod parts;
 pub(crate) mod prompt;
