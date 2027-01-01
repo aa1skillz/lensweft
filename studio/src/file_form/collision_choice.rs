@@ -50,8 +50,7 @@ impl CollisionChoice {
             return Msg::NotSet;
         }
         match self {
-            Self::Fail => Msg::Source("Fail on conflict", "Báo lỗi khi trùng tên"),
-            Self::FailIfExists => Msg::Source("Fail if file exists", "Báo lỗi nếu tệp đã tồn tại"),
+            Self::Fail | Self::FailIfExists => Msg::Source("Stop with an error", "Dừng và báo lỗi"),
         }
     }
 

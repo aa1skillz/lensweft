@@ -98,7 +98,7 @@ fn authored_use_table_rows(lens: &Lens, locale: Locale, first: usize) -> Option<
                 ordinal: i64::try_from(usage.ordinal).ok()?,
                 action: locale.label(usage.entry.title),
                 role,
-                field: locale.label(crate::catalog::binding_label(field)?),
+                field: locale.label(crate::catalog::binding_label(usage.entry.id, field)?),
             })
         })
         .collect()
@@ -2900,7 +2900,7 @@ impl Studio {
         let origin_caption = if (contextual || expanded)
             && let Origin::Field { entry, index, .. } = &lens.origin
             && let Some(field) = entry.fields().nth(*index)
-            && let Some(label) = crate::catalog::binding_label(field)
+            && let Some(label) = crate::catalog::binding_label(entry.id, field)
         {
             let role = self.locale.label(match field.role {
                 FieldRole::Output => Msg::Source("Output", "Đầu ra"),
@@ -2997,9 +2997,9 @@ impl Studio {
                     (_, false) => "Source",
                 };
                 let action = self.locale.label(usage.entry.title);
-                let label = self
-                    .locale
-                    .label(crate::catalog::binding_label(field).expect("form field"));
+                let label = self.locale.label(
+                    crate::catalog::binding_label(usage.entry.id, field).expect("form field"),
+                );
                 let detail = format!("{role} · {label}");
                 let ordinal = format!("#{} · {action}", usage.ordinal);
                 let hint = structured_hint(field);

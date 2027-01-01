@@ -165,7 +165,11 @@ impl Studio {
             };
             panel = panel
                 .child(Self::property_value(
-                    &binding_choice_label(label(field, self.locale), self.locale.label(mode), None),
+                    &binding_choice_label(
+                        form_label(entry, field, self.locale),
+                        self.locale.label(mode),
+                        None,
+                    ),
                     theme,
                 ))
                 .children(self.pinned_saved_field_button(
@@ -178,7 +182,7 @@ impl Studio {
                 ));
         }
         let caption = binding_choice_label(
-            label(output, self.locale),
+            form_label(entry, output, self.locale),
             &variable_label(result, &names),
             binding_relationship(result, output, self.locale),
         );

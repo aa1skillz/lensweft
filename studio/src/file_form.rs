@@ -61,6 +61,8 @@ mod inline_edit;
 mod mode_presentation;
 #[path = "file_form/needed_first.rs"]
 pub(super) mod needed_first;
+#[path = "file_form/one_field.rs"]
+mod one_field;
 #[path = "file_form/own_result.rs"]
 mod own_result;
 #[path = "file_form/path_browse.rs"]
@@ -304,8 +306,8 @@ impl crate::catalog::action_factory::ActionPresentation {
 
 fn month_boundary_label(choice: MonthBoundary) -> Msg {
     match choice {
-        MonthBoundary::Start => Msg::Source("Start of month", "Đầu tháng"),
-        MonthBoundary::End => Msg::Source("End of month", "Cuối tháng"),
+        MonthBoundary::Start => Msg::Source("First day of the month", "Ngày đầu tháng"),
+        MonthBoundary::End => Msg::Source("Last day of the month", "Ngày cuối tháng"),
     }
 }
 
@@ -532,8 +534,13 @@ pub(super) fn step_field_name(draft: &Draft, index: usize, locale: Locale) -> Op
     let Node::Action { action, .. } = draft.selected_node()? else {
         return None;
     };
-    let field = binding_entry(action)?.fields().nth(index)?;
-    Some(field_anatomy::caption(field, label(field, locale), locale))
+    let entry = binding_entry(action)?;
+    let field = entry.fields().nth(index)?;
+    Some(field_anatomy::caption(
+        field,
+        form_label(entry, field, locale),
+        locale,
+    ))
 }
 
 pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
@@ -564,72 +571,8 @@ pub(super) fn saved_file_info_prior_paths(draft: &Draft) -> Vec<&Id> {
 }
 
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
-    if saved_file_write_text_path::output_field_for_entry(entry)
-        .is_some_and(|output| std::ptr::eq(output, field))
-    {
-        return locale.label(saved_file_write_text_path::OUTPUT_LABEL);
-    }
-    if let Some(row) = MapInputRow::for_entry(entry).filter(|row| {
-        row.canonical_field()
-            .is_some_and(|input| std::ptr::eq(input, field))
-    }) {
-        locale.label(row.label())
-    } else if saved_map_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_map_destination::LABEL)
-    } else if saved_excel_read_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_excel_read_destination::LABEL)
-    } else if let Some(input) =
-        saved_excel_read_destination::SavedInput::for_entry(entry).filter(|input| {
-            input
-                .canonical()
-                .is_some_and(|canonical| std::ptr::eq(canonical, field))
-        })
-    {
-        locale.label(input.label())
-    } else if saved_date_parse::saved_date_parse_destination_field(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_date_parse::DESTINATION_LABEL)
-    } else if saved_file_write_text_path::text_field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_file_write_text_path::TEXT_LABEL)
-    } else if saved_file_write_text_path::encoding_field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(Msg::FieldEncoding)
-    } else if saved_format_values::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_format_values::LABEL)
-    } else if saved_format_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_format_destination::LABEL)
-    } else if saved_parse_json_destination::field_for_entry(entry)
-        .or_else(|| saved_extract_json_destination::field_for_entry(entry))
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_parse_json_destination::LABEL)
-    } else if saved_parse_json_source::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_parse_json_source::LABEL)
-    } else if saved_set_variable_destination::field_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_set_variable_destination::LABEL)
-    } else if saved_set_variable_destination::literal_for_entry(entry)
-        .is_some_and(|canonical| std::ptr::eq(canonical, field))
-    {
-        locale.label(saved_set_variable_destination::LITERAL_LABEL)
-    } else {
-        label(field, locale)
-    }
+    // Only the values of an action without a form come here without a name.
+    binding_label(entry.id, field).map_or(field.key, |name| locale.label(name))
 }
 
 fn rename_source_field(field: &Field) -> bool {
@@ -711,17 +654,6 @@ pub(super) fn required(field: TextField, locale: Locale) -> &'static str {
         TextField::Source => Msg::SourceRequired,
         TextField::Find => Msg::FindRequired,
     })
-}
-
-fn label(field: &Field, locale: Locale) -> &'static str {
-    // Log has a dedicated Properties editor. Only its source picker uses this form.
-    if field.key == "message"
-        && log_message_field(&crate::catalog::LOG).is_some_and(|log| std::ptr::eq(log, field))
-    {
-        return locale.label(Msg::Source("Message", "Thông báo"));
-    }
-    // Only the values of an action without a form come here without a name.
-    binding_label(field).map_or(field.key, |name| locale.label(name))
 }
 
 fn ea01_properties(entry: &Entry) -> bool {
@@ -1633,6 +1565,7 @@ enum BindingChoiceIntent {
     Cycle,
     TextMode(TextMode),
     LocalDestination(bool),
+    Pick(one_field::Picked),
 }
 
 struct TextModeDraft {
@@ -1771,7 +1704,7 @@ impl Row {
                 selected = Some(id);
             }
             (!rename_source_field(field) && field.ty != FieldType::TargetRef)
-                .then(|| LiteralEditor::new(field, prior, theme, locale, cx))
+                .then(|| LiteralEditor::new(field, prior, theme, cx))
                 .flatten()
         } else if field.role == FieldRole::VariableInput {
             if let Some(Input::Variable(id)) = current.and_then(|b| b.inputs.get(key)) {
@@ -2866,6 +2799,8 @@ pub(super) struct BindingForm {
     /// Set while a Properties row, not the dialog, shows this form.
     inline: Option<Box<inline_edit::Visit>>,
     typed_data: Vec<gpui::Subscription>,
+    /// The field whose list is open.
+    open: Option<usize>,
 }
 
 #[cfg(test)]
@@ -3529,7 +3464,10 @@ impl BindingForm {
         if let Some(projection) = &row.projection {
             controls.extend(projection.controls(cx));
         }
-        if let Some(input) = row.literal() {
+        if row.goes_without_saying(cx) || row.only_answer(self.entry.id, Locale::En).is_some() {
+            return controls;
+        }
+        if let Some(input) = row.shown_input() {
             controls.push(input.focus_handle(cx));
         }
         controls.extend(self.path_browse.focus(index, row).cloned());
@@ -3545,7 +3483,7 @@ impl BindingForm {
         {
             controls.push(row.focus.clone());
         }
-        if let Some(focus) = row.variable_focus() {
+        if let Some(focus) = row.variable_focus().filter(|_| !one_field::lists()) {
             controls.push(focus.clone());
         }
         if self.result_can_change(index) {
@@ -6789,7 +6727,7 @@ impl Studio {
                         return None;
                     }
                     let mut row = Row::new(f, &[], &HashMap::new(), None, theme, locale, cx);
-                    row.input = Some(LiteralEditor::new_set_variable_text_literal(f, value, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_set_variable_text_literal(f, value, theme, cx)?);
                     return Some(row);
                 }
                 let confirm_timeout =
@@ -6993,7 +6931,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                 }
                 if request_literal {
-                    let literal = LiteralEditor::new_request_input_literal(f, theme, locale, cx)?;
+                    let literal = LiteralEditor::new_request_input_literal(f, theme, cx)?;
                     if request_saved.is_some() {
                         saved_request_input::seed_literal(
                             &literal,
@@ -7011,13 +6949,13 @@ impl Studio {
                 if let Some([source, folder, _, _]) = unzip_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, source) || std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_file_unzip_operand(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_file_unzip_operand(f, theme, cx);
                     }
                 }
                 if let Some([folder, _]) = mkdir_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_inert_folder_source(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_inert_folder_source(f, theme, cx);
                     }
                 }
                 if choose_file_fields.is_some() || choose_folder_field.is_some() {
@@ -7027,7 +6965,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(path, f) {
                         row.input = Some(LiteralEditor::new_opaque_file_path(
-                            f, None, theme, locale, cx,
+                            f, None, theme, cx,
                         ));
                     }
                 }
@@ -7037,7 +6975,7 @@ impl Studio {
                 if edit.is_some() && saved_file_transfer::field(entry, f).is_some() {
                     let bindings = current?;
                     row.input = Some(LiteralEditor::new_opaque_file_path(
-                        f, bindings.inputs.get(f.key), theme, locale, cx,
+                        f, bindings.inputs.get(f.key), theme, cx,
                     ));
                     row.choices.retain(|(id, _)| saved_file_transfer::choice_allowed(draft, entry, f, id));
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
@@ -7056,7 +6994,6 @@ impl Studio {
                             f,
                             bindings.inputs.get(f.key),
                             theme,
-                            locale,
                             cx,
                         );
                     }
@@ -7077,7 +7014,6 @@ impl Studio {
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         window,
                         cx,
                     ));
@@ -7098,7 +7034,6 @@ impl Studio {
                         f,
                         bindings.inputs.get(f.key),
                         theme,
-                        locale,
                         cx,
                     ));
                 }
@@ -7146,7 +7081,7 @@ impl Studio {
                 if let Some([input, output]) = set_variable_fields {
                     if std::ptr::eq(f, input) {
                         row.input = Some(LiteralEditor::new_set_variable_text_literal(
-                            f, "", theme, locale, cx,
+                            f, "", theme, cx,
                         )?);
                     } else if std::ptr::eq(f, output) {
                         row.choices = vars
@@ -7162,19 +7097,18 @@ impl Studio {
                     }
                 }
                 if date_add_literal {
-                    row.input = Some(LiteralEditor::new_date_add_insert(f, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_date_add_insert(f, theme, cx)?);
                 }
                 if saved_date_format_value {
                     row.input = Some(LiteralEditor::new_saved_date_format_value(
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         cx,
                     )?);
                 }
                 if date_format_input {
-                    row.input = Some(LiteralEditor::new_date_format_insert(f, theme, locale, cx)?);
+                    row.input = Some(LiteralEditor::new_date_format_insert(f, theme, cx)?);
                 }
                 if date_format_fields.is_some() {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
@@ -7182,7 +7116,7 @@ impl Studio {
                 if let Some([folder, ..]) = file_list_fields {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                     if std::ptr::eq(f, folder) {
-                        row.input = LiteralEditor::new_inert_folder_source(f, theme, locale, cx);
+                        row.input = LiteralEditor::new_inert_folder_source(f, theme, cx);
                     }
                 }
                 if let Some([value, _, _, output]) = date_add_fields
@@ -7261,7 +7195,6 @@ impl Studio {
                         f,
                         current.and_then(|bindings| bindings.inputs.get(f.key)),
                         theme,
-                        locale,
                         cx,
                     );
                 }
@@ -7279,7 +7212,7 @@ impl Studio {
                     ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
                 }
                 if extract_fields.is_some_and(|[value, _, _]| std::ptr::eq(f, value)) {
-                    row.input = LiteralEditor::new_extract_json(f, theme, locale, cx);
+                    row.input = LiteralEditor::new_extract_json(f, theme, cx);
                 }
                 if saved_map_destination::input_field_for_entry(entry)
                     .is_some_and(|source| std::ptr::eq(source, f))
@@ -7325,15 +7258,15 @@ impl Studio {
                         f, theme, locale, cx,
                     )?);
                 } else if confirm_timeout {
-                    row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, locale, cx));
+                    row.input = Some(LiteralEditor::new_confirm_timeout(f, theme, cx));
                 } else if rename_fields.is_some_and(|[_, name, _, _]| std::ptr::eq(f, name)) {
-                    row.input = Some(LiteralEditor::new_rename_basename(f, theme, locale, cx));
+                    row.input = Some(LiteralEditor::new_rename_basename(f, theme, cx));
                 }
                 if let Some([path, pages, destination, _, _]) = pdf_fields {
                     if std::ptr::eq(f, pages) {
-                        row.input = Some(LiteralEditor::new_pdf_pages(f, theme, locale, cx));
+                        row.input = Some(LiteralEditor::new_pdf_pages(f, theme, cx));
                     } else if std::ptr::eq(f, path) || std::ptr::eq(f, destination) {
-                        row.input = Some(LiteralEditor::new_pdf_path(f, theme, locale, cx));
+                        row.input = Some(LiteralEditor::new_pdf_path(f, theme, cx));
                     }
                 }
                 if let Some([files, destination, _, _]) = collection_fields {
@@ -7342,12 +7275,11 @@ impl Studio {
                             f,
                             entry.id == crate::catalog::PDF_MERGE_ID,
                             theme,
-                            locale,
                             cx,
                         ));
                     } else if std::ptr::eq(f, destination) {
                         row.input = Some(LiteralEditor::new_file_collection_destination(
-                            f, theme, locale, cx,
+                            f, theme, cx,
                         ));
                     }
                 }
@@ -7395,7 +7327,7 @@ impl Studio {
                 let saved_list_pattern = saved_list_field && f.key == "pattern";
                 if saved_list_folder {
                     row.input = LiteralEditor::new_saved_list_folder_source(
-                        f, current.and_then(|bindings| bindings.inputs.get(f.key)), theme, locale, cx,
+                        f, current.and_then(|bindings| bindings.inputs.get(f.key)), theme, cx,
                     );
                 }
                 let file_list_pattern = saved_list_pattern ||
@@ -7415,7 +7347,7 @@ impl Studio {
                 let file_write_opaque = write_text_fields.is_some_and(|[path, text, _, _, _]| {
                     if std::ptr::eq(path, f) {
                         row.input = LiteralEditor::new_saved_file_write_text_path(
-                            f, None, theme, locale, cx,
+                            f, None, theme, cx,
                         );
                         true
                     } else {
@@ -7729,6 +7661,7 @@ impl Studio {
             saved_local,
             inline: None,
             typed_data: Vec::new(),
+            open: None,
         };
         if form.controls(cx).is_empty() {
             // Keep search focused when there is no usable form. Use the same
@@ -7743,6 +7676,18 @@ impl Studio {
             picker.error = Some(advice.unwrap_or_else(|| locale.label(Msg::BindingUnavailable)));
             cx.notify();
             return;
+        }
+        if one_field::lists()
+            && let (Some(units), [row]) = (&form.wait_display_units, form.rows.as_mut_slice())
+        {
+            units.start_plainly(row, theme, locale, cx);
+        }
+        form.say_what_to_type(locale, cx);
+        form.make_room_for_data(cx);
+        if matches!(mode, FormMode::Insert) && form.changes.is_none() && one_field::lists() {
+            form.rows
+                .iter_mut()
+                .for_each(|row| row.start_with_usual(cx));
         }
         form.watch_for_data(window, cx);
         if !matches!(mode, FormMode::Single(_)) {
@@ -7972,7 +7917,12 @@ impl Studio {
         if form.composing(cx) {
             return;
         }
+        let pick = match intent {
+            BindingChoiceIntent::Pick(pick) => Some(pick),
+            _ => None,
+        };
         if let (Some(filter), [row]) = (&form.destination_filter, form.rows.as_mut_slice())
+            && pick.is_none()
             && !filter.target.stages_text_reference()
             // Both optional CSV inputs retain the original literal/empty position.
             && !matches!(filter.target, SavedFilterTarget::CsvReadOption(_))
@@ -8053,6 +8003,24 @@ impl Studio {
             let focus = row
                 .active_local()
                 .map_or_else(|| row.focus.clone(), |local| local.name.focus_handle(cx));
+            window.focus(&focus, cx);
+            form.reveal_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(pick) = pick {
+            row.pick(pick);
+            let focus = match pick {
+                one_field::Picked::Typed => row.literal().map(|input| input.focus_handle(cx)),
+                _ => None,
+            };
+            let focus = focus.unwrap_or_else(|| row.focus.clone());
+            if let Some(option) = CsvReadOption::exact(row.field)
+                && let Some(visit) = &mut form.csv_check
+            {
+                visit.override_choice(option);
+            }
+            picker.error = None;
             window.focus(&focus, cx);
             form.reveal_focus(window, cx);
             cx.notify();
@@ -9254,7 +9222,14 @@ impl Studio {
             "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
             "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
         )));
+        let lists = one_field::lists();
         for (i, row) in form.rows.iter().enumerate() {
+            let offered = match lists {
+                true => self.offered(form, i, locale),
+                false => Vec::new(),
+            };
+            let small = lists && row.is_typed();
+            let mut data_button = None;
             if let Some(connection) = &row.web_connection {
                 body = body.child(self.web_connection_field(i, row, connection, theme, cx));
                 continue;
@@ -9482,6 +9457,15 @@ impl Studio {
                 body = body.child(line.child(needed));
                 continue;
             }
+            if row.goes_without_saying(cx) {
+                // Still one item, so that a row keeps its place in the scroll.
+                body = body.child(div().hidden());
+                continue;
+            }
+            if let Some(words) = row.only_answer(form.entry.id, locale) {
+                body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+                continue;
+            }
             if let Some(local) = form.saved_local.as_ref().filter(|local| local.active) {
                 body = body.child(
                     line.child(self.saved_local_toggle(local, theme, locale, cx))
@@ -9504,6 +9488,7 @@ impl Studio {
             }
             if excel_row == Some(ExcelSessionRow::ClosePolicy)
                 || (row.has_choices() && excel_row != Some(ExcelSessionRow::CreateLocal))
+                    && !(small && offered.is_empty())
             {
                 let selected_alias = row.selected().and_then(|(id, _)| {
                     let filter = form.destination_filter.as_deref()?;
@@ -9530,7 +9515,7 @@ impl Studio {
                             Msg::NotSet
                         })
                         .into()
-                } else if let Some(mode) = &row.text_modes {
+                } else if let Some(mode) = row.text_modes.as_ref().filter(|_| !lists) {
                     locale
                         .label(match mode.mode {
                             TextMode::Unset => Msg::NotSet,
@@ -9558,16 +9543,19 @@ impl Studio {
                     row.option().filter(|_| browser_wait_condition(row.field))
                 {
                     browser_condition_title(value, locale).into()
+                } else if lists && row.option().is_some() {
+                    row.fixed_title(form.entry.id, row.index, locale)
+                        .to_string()
                 } else if let Some(value) = row.option() {
                     pure::choice_title(value, locale).into()
                 } else if !row.options.is_empty() && row.index == 0 {
-                    locale.label(Msg::NotSet).into()
+                    locale.label(row.nothing_chosen()).into()
                 } else if let Some(collision) = row.collision {
                     locale.label(collision.label(row.index)).into()
                 } else if month_boundary_field(row.field) {
                     row.month_boundary()
                         .map(|mode| locale.label(month_boundary_label(mode)))
-                        .unwrap_or_else(|| locale.label(Msg::NotSet))
+                        .unwrap_or_else(|| locale.label(row.nothing_chosen()))
                         .into()
                 } else if row.choices.is_empty() {
                     match locale {
@@ -9688,7 +9676,7 @@ impl Studio {
                         .truncate()
                         .debug_selector(|| "shared-mixed-mode".into())
                         .child(choice)
-                } else if let Some(mode) = &row.text_modes {
+                } else if let Some(mode) = row.text_modes.as_ref().filter(|_| !lists) {
                     mode_presentation::content(i, locale, mode, theme)
                 } else if let Some((id, _)) = selected_alias {
                     saved_map_destination::with_stable_id(
@@ -9753,7 +9741,7 @@ impl Studio {
                     || (compact_read_text && read_text_destination)
                     || excel_read_fields
                         .is_some_and(|[_, _, range, _]| std::ptr::eq(range, row.field));
-                line = line.child(
+                let chooser =
                     button(theme, choice_id)
                         .when(log_message_field(form.entry).is_some(), |button| {
                             button.debug_selector(|| "log-message-choice".into())
@@ -10005,7 +9993,7 @@ impl Studio {
                         .px_2()
                         .track_focus(&row.focus)
                         .aria_label(choice_label)
-                        .when_some(row.text_modes.as_ref(), |button, mode| {
+                        .when_some(row.text_modes.as_ref().filter(|_| !lists), |button, mode| {
                             let base = mode_presentation::description(locale, mode, mode_has_variables);
                             let reason = if direct_mode {
                                 format!("{base} {}", locale.label(if mode_has_variables {
@@ -10043,16 +10031,19 @@ impl Studio {
                         })
                         .when(saved_scope.is_some(), |button| button.bg(rgb(theme.selection))
                             .child(Icon::Variable.glyph(theme.accent).flex_none()))
-                        .child(choice_content)
+                        .when(!small, |button| button.child(choice_content))
                         .when_some(saved_scope, |button, scope| {
                             button
                                 .child(div().debug_selector(move || format!("r4-saved-scope-{i}"))
                                     .flex_none().text_size(px(metrics::CAPTION)).child(scope))
                         })
-                        .child(field_anatomy::value_mark(true, theme))
+                        .when(!small, |button| {
+                            button.child(field_anatomy::value_mark(true, theme))
+                        })
                         // These exact choices stage on button release, not repeat.
                         .when(
-                            !saved_date
+                            !lists
+                                && !saved_date
                                 && excel_row.is_none()
                                 && !saved_excel_read
                                 && !saved_rename
@@ -10089,10 +10080,19 @@ impl Studio {
                             },
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.cycle_binding_choice(i, &painted, w, cx)
+                            if !one_field::lists() {
+                                this.cycle_binding_choice(i, &painted, w, cx)
+                            }
                         }))
                         .map(|button| {
-                            if reveal_choice_ring {
+                            if small {
+                                let button = Self::data_button(button, theme, locale);
+                                self.field_list(form, i, button, offered, cx).into_any_element()
+                            } else if lists {
+                                self.field_list(form, i, button, offered, cx)
+                                    .sx(|shell| shell.w_full().items_stretch())
+                                    .into_any_element()
+                            } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()
                                     .relative()
@@ -10107,9 +10107,13 @@ impl Studio {
                             } else {
                                 button.into_any_element()
                             }
-                        }),
-                );
-                if let Some(scope) = destination_scope {
+                        });
+                if small {
+                    data_button = Some(chooser);
+                } else {
+                    line = line.child(chooser);
+                }
+                if let Some(scope) = destination_scope.filter(|_| !lists) {
                     line = line.child(
                         div()
                             .debug_selector(move || {
@@ -10181,7 +10185,7 @@ impl Studio {
                     },
                 ));
             }
-            if let Some(focus) = row.variable_focus() {
+            if let Some(focus) = row.variable_focus().filter(|_| !lists) {
                 let choice = row
                     .selected()
                     .map(|(_, label)| format!("{{{label}}}"))
@@ -10304,7 +10308,7 @@ impl Studio {
             if let Some(projection) = &row.projection {
                 line = line.child(projection.render(theme, locale, cx));
             }
-            if let Some(input) = row.literal() {
+            if let Some(input) = row.shown_input() {
                 let editor = div()
                     .id(("binding-literal", i))
                     .relative()
@@ -10378,7 +10382,17 @@ impl Studio {
                     .when(form.entry.wait_v2_insert(), |row| {
                         row.debug_selector(|| "wait-v2-duration".into())
                     })
-                    .child(input.clone());
+                    .child(input.clone())
+                    .children(
+                        data_button
+                            .map(|button| div().absolute().right(px(5.)).top(px(5.)).child(button)),
+                    );
+                // One number and one unit, on one line.
+                let unit = form
+                    .wait_display_units
+                    .as_ref()
+                    .filter(|_| lists)
+                    .and_then(|visit| visit.unit_list(self, form, row, locale, theme, cx));
                 line = match self.path_browse_button(form, i, theme, cx) {
                     Some(browse) => line
                         .child(
@@ -10395,11 +10409,22 @@ impl Studio {
                         )
                         .children(form.path_browse.note(i, theme))
                         .children(self.csv_check_preview(form, i, theme, cx)),
-                    None => line.child(editor),
+                    None => match unit {
+                        Some(unit) => line.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .gap_2()
+                                .child(editor.flex_1().min_w_0())
+                                .child(unit),
+                        ),
+                        None => line.child(editor),
+                    },
                 };
                 if let Some(units) = form
                     .wait_display_units
                     .as_ref()
+                    .filter(|_| !lists)
                     .and_then(|visit| visit.render(self, row, locale, theme, cx))
                 {
                     line = line.child(units);
@@ -10794,7 +10819,7 @@ impl Studio {
                     );
                     panel = panel.child(
                         field_anatomy::row()
-                            .child(div().child(label(option, locale)))
+                            .child(div().child(form_label(entry, option, locale)))
                             .child(field_anatomy::held(value, None, theme)),
                     );
                 }
@@ -10838,7 +10863,7 @@ impl Studio {
                     locale,
                 )
             });
-            let name = label(field, locale);
+            let name = form_label(entry, field, locale);
             let accessible = binding_choice_label(name, &value, relationship.as_deref());
             let literal_csv_path = saved_csv_read_path_field(entry, field)
                 && matches!(bindings.inputs.get(field.key), Some(Input::FilePath(_)));

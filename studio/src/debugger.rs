@@ -179,7 +179,7 @@ fn authored_bindings(action: &Action, direct_review: bool) -> Vec<BindingShape> 
         .filter_map(|field| {
             Some(BindingShape {
                 key: field.key,
-                label: crate::catalog::binding_label(field)?,
+                label: crate::catalog::binding_label(entry.id, field)?,
                 output: field.role == FieldRole::Output,
                 mode: authored_binding_mode(
                     &field.role,

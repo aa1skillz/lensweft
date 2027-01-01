@@ -7458,7 +7458,7 @@ fn saved_format_template_home_end_edit_the_current_opaque_line(cx: &mut TestAppC
             assert!(editor.focus_handle(app).is_focused(w));
             assert_eq!(editor.read(app).value(), value);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let exact_label = label(row.field, locale);
+            let exact_label = form_label(form.entry, row.field, locale);
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "TextInput" && node["aria"]["label"] == exact_label
             }));
@@ -28424,7 +28424,7 @@ fn saved_trim_source_home_end_preserves_staged_modes_and_exact_reopen_in_memory(
             assert!(editor.focus_handle(app).is_focused(w));
             assert_eq!(editor.read(app).value(), value);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let exact_label = label(row.field, locale);
+            let exact_label = form_label(form.entry, row.field, locale);
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "TextInput" && node["aria"]["label"] == exact_label
             }));

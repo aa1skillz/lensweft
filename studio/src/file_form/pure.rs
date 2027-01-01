@@ -117,7 +117,7 @@ impl Row {
                 _ if f.ty == FieldType::Boolean => &["true", "false"],
                 _ => &[],
             };
-            self.input = LiteralEditor::pure(f, prior_input, theme, locale, cx);
+            self.input = LiteralEditor::pure(f, prior_input, theme, cx);
         }
         let dynamic = f.ty == FieldType::Any;
         let earlier = if output {
@@ -202,18 +202,18 @@ pub(super) fn choice_title(value: &str, locale: Locale) -> &'static str {
     locale.label(match value {
         "true" => Msg::True,
         "false" => Msg::False,
-        "eq" => Msg::Source("Equal (=)", "Bằng (=)"),
-        "ne" => Msg::Source("Not equal (≠)", "Khác (≠)"),
-        "lt" => Msg::Source("Less than (<)", "Nhỏ hơn (<)"),
-        "le" => Msg::Source("At most (≤)", "Nhỏ hơn hoặc bằng (≤)"),
-        "gt" => Msg::Source("Greater than (>)", "Lớn hơn (>)"),
-        "ge" => Msg::Source("At least (≥)", "Lớn hơn hoặc bằng (≥)"),
+        "eq" => Msg::Source("Equals", "Bằng"),
+        "ne" => Msg::Source("Does not equal", "Không bằng"),
+        "lt" => Msg::Source("Less than", "Nhỏ hơn"),
+        "le" => Msg::Source("At most", "Nhiều nhất là"),
+        "gt" => Msg::Source("More than", "Lớn hơn"),
+        "ge" => Msg::Source("At least", "Ít nhất là"),
         "contains" => Msg::Source("Contains", "Chứa"),
         "starts_with" => Msg::Source("Starts with", "Bắt đầu bằng"),
         "ends_with" => Msg::Source("Ends with", "Kết thúc bằng"),
-        "upper" => Msg::Source("Uppercase", "Chữ hoa"),
-        "lower" => Msg::Source("Lowercase", "Chữ thường"),
-        "unicode_scalar" => Msg::Source("Unicode scalar", "Giá trị vô hướng Unicode"),
+        "upper" => Msg::Source("Upper case", "Chữ hoa"),
+        "lower" => Msg::Source("Lower case", "Chữ thường"),
+        "unicode_scalar" => Msg::Source("Characters", "Ký tự"),
         "left" => Msg::Source("Left", "Trái"),
         "right" => Msg::Source("Right", "Phải"),
         _ => Msg::NotSet,

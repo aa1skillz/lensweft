@@ -60,6 +60,7 @@ impl StepForm {
 impl Picker {
     fn menu_open(&self) -> bool {
         self.family_menu_open
+            || matches!(&self.phase, Phase::Bindings(form) if form.list_open())
             || self
                 .table_form
                 .as_ref()

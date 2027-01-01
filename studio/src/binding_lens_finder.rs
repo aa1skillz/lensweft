@@ -587,8 +587,9 @@ impl Studio {
                 } else {
                     Msg::Source("Source", "Nguồn")
                 });
-                let field =
-                    locale.label(crate::catalog::binding_label(field).expect("authoring field"));
+                let field = locale.label(
+                    crate::catalog::binding_label(found.entry.id, field).expect("authoring field"),
+                );
                 let action = locale.label(found.entry.title);
                 let label = format!("#{} · {action} · {direction}: {field}", found.ordinal);
                 // A press belongs to this rendered result set, not just a

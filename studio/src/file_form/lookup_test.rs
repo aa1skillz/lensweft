@@ -859,7 +859,7 @@ fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &m
                     };
                     let label = format!(
                         "{} · {{Same record · {expected}}} · {}",
-                        locale.label(binding_label(form.rows[0].field).unwrap()),
+                        locale.label(binding_label(form.entry.id, form.rows[0].field).unwrap()),
                         locale.label(caption)
                     );
                     let tree: serde_json::Value =

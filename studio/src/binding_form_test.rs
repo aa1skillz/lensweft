@@ -2608,7 +2608,7 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
                 panic!("selected the authored step");
             };
             let entry = binding_entry(action).unwrap();
-            let label = label(entry.fields().next().unwrap(), locale);
+            let label = form_label(entry, entry.fields().next().unwrap(), locale);
             let scope = locale.label(Msg::BindingFromInput);
             format!("{label} · {{{NAME} · source_b}} · Text · {scope}")
         });

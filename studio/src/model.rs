@@ -477,7 +477,7 @@ impl Draft {
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
                 .map_or(Msg::Source(action.id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 });
         }
         if self.document().id().as_str() == "intake_review" {
@@ -500,7 +500,7 @@ impl Draft {
             }
             Node::Control { kind, .. } => lensweft_catalog::resolve(kind.catalog_id(), None)
                 .map_or(Msg::Source(kind.catalog_id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 }),
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),

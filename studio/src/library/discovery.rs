@@ -4,7 +4,8 @@ use crate::catalog::Group;
 
 pub(in crate::studio) const SHOW_ALL: Msg =
     Msg::Source("Show what can't run yet", "Hiện cả mục chưa chạy được");
-pub(in crate::studio) const SHOW_ANYWAY: Msg = Msg::Source("Show anyway", "Vẫn hiện");
+pub(in crate::studio) const SHOW_ANYWAY: Msg =
+    Msg::Source("Show what cannot run yet", "Hiện cả mục chưa chạy được");
 pub(in crate::studio) const EDIT_ONLY: Msg =
     Msg::Source("Can add · Cannot run yet", "Thêm được · Chưa chạy được");
 pub(in crate::studio) const LOCKED: Msg = Msg::Source("Cannot add yet", "Chưa thể thêm");

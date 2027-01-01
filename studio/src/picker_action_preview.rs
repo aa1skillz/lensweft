@@ -54,9 +54,9 @@ impl ActionPreview {
         entry.can_insert()
             && entry.uses_binding_form()
             && entry.fields().next().is_some()
-            && entry
-                .fields()
-                .all(|field| preview_role(&field.role).is_some() && binding_label(field).is_some())
+            && entry.fields().all(|field| {
+                preview_role(&field.role).is_some() && binding_label(entry.id, field).is_some()
+            })
     }
 
     pub(super) fn offer(
@@ -536,7 +536,7 @@ impl Studio {
                         .zip(&reading.focus)
                         .enumerate()
                         .filter_map(|(index, (field, focus))| {
-                            let label = locale.label(binding_label(field)?);
+                            let label = locale.label(binding_label(preview.entry.id, field)?);
                             let role = locale.label(preview_role(&field.role)?);
                             let presence = locale.label(if field.required {
                                 Msg::Required

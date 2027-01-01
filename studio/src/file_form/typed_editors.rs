@@ -394,7 +394,6 @@ impl LiteralEditor {
         field: &'static Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         if field.role != FieldRole::Input || field.choices != lensweft_catalog::Choices::Unspecified
@@ -417,7 +416,7 @@ impl LiteralEditor {
             Some(Input::Json(json)) => json.as_value().to_string(),
             _ => kind.seed(prior),
         };
-        let name = label(field, locale);
+        let name = field.key;
         let input = cx.new(|cx| match kind {
             LiteralKind::Integer | LiteralKind::Date => {
                 TextInput::single_line(theme, &seed, name, cx)
@@ -435,7 +434,6 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         if crate::catalog::date_add_v1_fields().is_some_and(|[_, amount, unit, _]| {
@@ -451,14 +449,14 @@ impl LiteralEditor {
             && action.fields.iter().any(|path| std::ptr::eq(path, field))
         {
             // Keep pasted paths exact while fitting a one-line value in the form.
-            let editor = Self::new_opaque_file_path(field, prior, theme, locale, cx);
+            let editor = Self::new_opaque_file_path(field, prior, theme, cx);
             editor
                 .input
                 .update(cx, |input, cx| input.fit_field_row(true, cx));
             return Some(editor);
         }
         let value = kind.seed(prior);
-        let name = label(field, locale);
+        let name = field.key;
         let input = cx.new(|cx| match kind {
             _ if super::web::field(field, "host") => {
                 TextInput::new(theme, "api.example.com", name, cx).with_value(&value)
@@ -548,6 +546,29 @@ impl LiteralEditor {
         }
     }
 
+    /// The same number of another unit.
+    pub(super) fn with_other_unit(
+        &self,
+        next: wait_duration_units::Unit,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        let raw = self.input.read(cx).value().to_owned();
+        match self.kind {
+            LiteralKind::WaitMilliseconds(_) => {
+                let editor = Self::wait_milliseconds_editor(&raw, next, theme, locale, cx);
+                Some(editor)
+            }
+            LiteralKind::RequestInputTimeout(_) => Some(Self {
+                kind: LiteralKind::RequestInputTimeout(next),
+                preserve_empty: false,
+                input: cx.new(|cx| TextInput::single_line(theme, &raw, "timeout", cx)),
+            }),
+            _ => None,
+        }
+    }
+
     pub(super) fn with_display_unit(
         &self,
         profile: wait_duration_units::Profile,
@@ -569,9 +590,7 @@ impl LiteralEditor {
             Profile::RequestSaved => {
                 let converted = current.change_request(raw, next)?;
                 let [_, timeout, _] = crate::catalog::request_input_v2_fields()?;
-                let name = next
-                    .request_label(locale)
-                    .unwrap_or_else(|| label(timeout, locale));
+                let name = next.request_label(locale).unwrap_or(timeout.key);
                 Some(Self {
                     kind: LiteralKind::RequestInputTimeout(next),
                     preserve_empty: false,
@@ -586,11 +605,10 @@ impl LiteralEditor {
     pub(super) fn new_date_format_insert(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [value, format, optional_locale, _] = crate::catalog::date_format_v1_fields()?;
-        let name = label(field, locale);
+        let name = field.key;
         if std::ptr::eq(field, value) {
             return Some(Self {
                 kind: LiteralKind::Date,
@@ -612,7 +630,6 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [canonical, _, _, _] = crate::catalog::date_format_v1_fields()?;
@@ -621,7 +638,7 @@ impl LiteralEditor {
         }
         let kind = LiteralKind::Date;
         let value = kind.seed(prior);
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind,
             preserve_empty: false,
@@ -634,14 +651,13 @@ impl LiteralEditor {
         field: &Field,
         value: &str,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [input, _] = lensweft_editor::set_variable_text_fields()?;
         if !std::ptr::eq(input, field) {
             return None;
         }
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind: LiteralKind::Text {
                 required: true,
@@ -660,7 +676,6 @@ impl LiteralEditor {
     pub(super) fn new_date_add_insert(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [_, amount, unit, _] = crate::catalog::date_add_v1_fields()?;
@@ -671,7 +686,7 @@ impl LiteralEditor {
         } else {
             return None;
         };
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind,
             preserve_empty: false,
@@ -684,12 +699,11 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
         let kind = LiteralKind::FilePath;
         let value = kind.seed(prior);
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind,
             preserve_empty: false,
@@ -701,13 +715,12 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Self {
         let kind = LiteralKind::FilePath;
         let value = kind.seed(prior);
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind,
             preserve_empty: false,
@@ -720,14 +733,13 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [path, _, _, _, _] = lensweft_editor::file_write_text_authoring_fields()?;
         if !std::ptr::eq(field, path) {
             return None;
         }
-        Some(Self::new_opaque_file_path(field, prior, theme, locale, cx))
+        Some(Self::new_opaque_file_path(field, prior, theme, cx))
     }
 
     /// Saved Rename v2 Source only; the initial reference-only route is unchanged.
@@ -735,7 +747,6 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         if !rename_source_field(field) {
@@ -743,7 +754,7 @@ impl LiteralEditor {
         }
         let kind = LiteralKind::FilePath;
         let value = kind.seed(prior);
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind,
             preserve_empty: false,
@@ -755,14 +766,13 @@ impl LiteralEditor {
     pub(super) fn new_extract_json(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [value, _, _] = crate::catalog::extract_json_v1_fields()?;
         if !std::ptr::eq(value, field) {
             return None;
         }
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind: LiteralKind::ExtractJson,
             preserve_empty: false,
@@ -773,11 +783,10 @@ impl LiteralEditor {
     pub(super) fn new_request_input_literal(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [schema, timeout, _] = crate::catalog::request_input_v2_fields()?;
-        let name = label(field, locale);
+        let name = field.key;
         if std::ptr::eq(field, schema) {
             let kind = LiteralKind::RequestInputSchema;
             return Some(Self {
@@ -800,10 +809,9 @@ impl LiteralEditor {
     pub(super) fn new_confirm_timeout(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind: LiteralKind::ConfirmTimeout,
             preserve_empty: false,
@@ -815,10 +823,9 @@ impl LiteralEditor {
     pub(super) fn new_rename_basename(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind: LiteralKind::Text {
                 required: true,
@@ -829,13 +836,8 @@ impl LiteralEditor {
         }
     }
 
-    pub(super) fn new_pdf_pages(
-        field: &Field,
-        theme: Theme,
-        locale: Locale,
-        cx: &mut Context<Studio>,
-    ) -> Self {
-        let name = label(field, locale);
+    pub(super) fn new_pdf_pages(field: &Field, theme: Theme, cx: &mut Context<Studio>) -> Self {
+        let name = field.key;
         Self {
             kind: LiteralKind::PdfPages,
             preserve_empty: false,
@@ -843,13 +845,8 @@ impl LiteralEditor {
         }
     }
 
-    pub(super) fn new_pdf_path(
-        field: &Field,
-        theme: Theme,
-        locale: Locale,
-        cx: &mut Context<Studio>,
-    ) -> Self {
-        let name = label(field, locale);
+    pub(super) fn new_pdf_path(field: &Field, theme: Theme, cx: &mut Context<Studio>) -> Self {
+        let name = field.key;
         Self {
             kind: if field.ty == FieldType::FolderPath {
                 LiteralKind::PdfFolder
@@ -864,7 +861,6 @@ impl LiteralEditor {
     pub(super) fn new_file_unzip_operand(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [source, folder, _, _] = crate::catalog::file_unzip_authoring_fields()?;
@@ -875,7 +871,7 @@ impl LiteralEditor {
         } else {
             return None;
         };
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind,
             preserve_empty: false,
@@ -886,7 +882,6 @@ impl LiteralEditor {
     pub(super) fn new_inert_folder_source(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let list = crate::catalog::file_list_authoring_fields()
@@ -896,7 +891,7 @@ impl LiteralEditor {
         if !(list || mkdir) {
             return None;
         }
-        let name = label(field, locale);
+        let name = field.key;
         Some(Self {
             kind: LiteralKind::InertFolder,
             preserve_empty: false,
@@ -910,14 +905,13 @@ impl LiteralEditor {
         field: &Field,
         prior: Option<&Input>,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
         let [folder, ..] = crate::catalog::file_list_authoring_fields()?;
         if !std::ptr::eq(folder, field) {
             return None;
         }
-        let name = label(field, locale);
+        let name = field.key;
         let seed = match prior {
             Some(Input::FolderPath(raw)) => raw.as_str(),
             Some(Input::Variable(_)) | None => "",
@@ -934,10 +928,9 @@ impl LiteralEditor {
         field: &Field,
         merge: bool,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind: LiteralKind::FileCollectionPaths { merge },
             preserve_empty: false,
@@ -948,10 +941,9 @@ impl LiteralEditor {
     pub(super) fn new_file_collection_destination(
         field: &Field,
         theme: Theme,
-        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let name = label(field, locale);
+        let name = field.key;
         Self {
             kind: LiteralKind::BoundedFilePath,
             preserve_empty: false,

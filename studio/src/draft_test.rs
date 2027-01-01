@@ -1057,7 +1057,7 @@ impl Panel {
                             && f.required
                     })?;
                     let l = studio.locale;
-                    let name = l.label(crate::catalog::binding_label(field)?);
+                    let name = l.label(crate::catalog::binding_label(entry.id, field)?);
                     let input = l.label(Msg::Source("Text input", "Đầu vào Text"));
                     let required = l.label(Msg::Required);
                     let action = l.label(entry.title);
