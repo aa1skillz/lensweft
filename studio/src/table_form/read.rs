@@ -583,7 +583,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn take_read_file(
+    pub(in crate::studio) fn take_read_file(
         &mut self,
         path: String,
         window: &mut Window,
