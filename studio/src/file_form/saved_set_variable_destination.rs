@@ -16,7 +16,6 @@ const OUTPUT: FieldIdentity<'static> = FieldIdentity {
 static ENTRY: LazyLock<Entry> =
     LazyLock::new(|| crate::catalog::form_entry(ACTION.id, Group::Data, false));
 pub(super) const LABEL: Msg = Msg::Source("Text destination", "Đích Text");
-pub(super) const LITERAL_LABEL: Msg = Msg::Source("Text value", "Giá trị Text");
 // Keep input and output physically distinct despite both canonical keys being "value".
 static LITERAL_ENTRY: LazyLock<Entry> =
     LazyLock::new(|| crate::catalog::form_entry(ACTION.id, Group::Data, false));

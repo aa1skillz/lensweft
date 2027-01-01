@@ -269,8 +269,6 @@ pub(crate) use lensweft_editor::{EXCEL_READ_FILE_ID, excel_read_file_v1_fields};
 // descriptor alone never enables editing or execution.
 pub(crate) const DATE_ADD_ID: &str = "date.add";
 pub(crate) const DATE_FORMAT_ID: &str = "date.format";
-pub(crate) const DATE_ADD_AMOUNT: Msg = Msg::Source("Amount (integer)", "Số lượng (số nguyên)");
-pub(crate) const DATE_ADD_UNIT: Msg = Msg::Source("Unit (day)", "Đơn vị (day)");
 
 /// What the action is called on the screen.
 pub(crate) fn title(canonical: &lensweft_catalog::Entry) -> Msg {

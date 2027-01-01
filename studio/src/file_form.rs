@@ -63,6 +63,9 @@ mod mode_presentation;
 pub(super) mod needed_first;
 #[path = "file_form/one_field.rs"]
 mod one_field;
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
+#[path = "file_form/one_field_test.rs"]
+mod one_field_test;
 #[path = "file_form/own_result.rs"]
 mod own_result;
 #[path = "file_form/path_browse.rs"]

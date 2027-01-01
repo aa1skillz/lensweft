@@ -250,6 +250,11 @@ impl TextInput {
         self.field = Some(room);
     }
 
+    #[cfg(test)]
+    pub(crate) fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
     /// What the field is called, and what an empty one shows.
     pub(crate) fn say(&mut self, label: &'static str, example: &'static str) {
         self.label = label;

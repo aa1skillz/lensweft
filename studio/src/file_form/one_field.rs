@@ -33,7 +33,7 @@ pub(super) fn lists() -> bool {
 }
 
 impl Row {
-    fn fixed_choices(&self) -> usize {
+    pub(super) fn fixed_choices(&self) -> usize {
         if !self.options.is_empty() {
             self.options.len()
         } else if month_boundary_field(self.field) {
@@ -320,16 +320,39 @@ impl Studio {
                 return;
             };
             let (studio, focus) = (studio.clone(), focus.clone());
+            // The list goes with the press, so its end asks for no focus.
+            let _ = studio.update(cx, |studio, _| studio.field_list_is_done());
             // The stock menu moves the keyboard while it closes. It goes back
             // to the field afterwards.
             window.defer(cx, move |window, cx| {
                 let _ = studio.update(cx, |studio, cx| {
-                    studio.open_field_list(at, false, window, cx);
                     let intent = BindingChoiceIntent::Pick(picked);
                     studio.stage_binding_choice(at, &focus, intent, window, cx);
                 });
             });
         })
+    }
+
+    /// An answer was chosen. What it does next gives the focus its place.
+    pub(super) fn field_list_is_done(&mut self) {
+        if let Some(Phase::Bindings(form)) = self.picker.as_mut().map(|picker| &mut picker.phase) {
+            form.open = None;
+        }
+    }
+
+    /// Escape and Tab close an open list first. The form stays.
+    pub(in crate::studio) fn dismiss_field_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = match self.picker.as_ref().map(|picker| &picker.phase) {
+            Some(Phase::Bindings(form)) => form.open,
+            _ => None,
+        };
+        let Some(at) = open else { return false };
+        self.open_field_list(at, false, window, cx);
+        true
     }
 
     pub(super) fn open_field_list(
@@ -356,7 +379,8 @@ impl Studio {
                 Some(units) => units.list_focus().clone(),
                 None => form.rows[at].focus.clone(),
             };
-            window.focus(&focus, cx);
+            // After the list has given the keyboard to its own button.
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
         cx.notify();
     }
