@@ -11,23 +11,27 @@ pub(super) fn render(
     form: &BindingForm,
     locale: Locale,
     theme: Theme,
+    window: &Window,
     cx: &Context<Studio>,
 ) -> Option<AnyElement> {
     match stage_for(form.entry.id, form.entry.version) {
         Stage::TextChange => text_change::render(form, locale, theme, cx),
         Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
-        Stage::Date => Some(form.date_stage.as_ref()?.view(locale, theme, cx)),
+        Stage::Date => Some(form.date_stage.as_ref()?.view(locale, theme, window, cx)),
         _ => None,
     }
 }
 use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
 use gpui_component::{
     Sizable,
+    button::{Button, ButtonVariants},
     calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher},
+    popover::Popover,
 };
 use kit_jiff::civil::{self, Weekday};
 
 pub(super) struct DateStage {
+    open: Rc<std::cell::Cell<bool>>,
     calendar: Entity<CalendarState>,
     number: Entity<FieldEditor>,
     day: Entity<TextInput>,
@@ -87,11 +91,14 @@ impl DateStage {
         };
         let number = cx.new(|cx| FieldEditor::new(spec, literal, window, cx));
         let target = day.clone();
+        let open = Rc::new(std::cell::Cell::new(false));
+        let popup = open.clone();
         let selected = cx.subscribe_in(
             &calendar,
             window,
             move |_, _, event: &CalendarEvent, window, cx| {
                 if let CalendarEvent::Selected(Date::Single(Some(date))) = event {
+                    popup.set(false);
                     target.update(cx, |text, cx| {
                         text.restore_value(&date.to_string(), window, cx)
                     });
@@ -119,6 +126,7 @@ impl DateStage {
             }
         });
         Some(Self {
+            open,
             calendar,
             number,
             day,
@@ -135,50 +143,82 @@ impl DateStage {
         self.number.read(cx).number_focus(cx)
     }
 
-    fn view(&self, locale: Locale, theme: Theme, cx: &Context<Studio>) -> AnyElement {
-        let day = lensweft_editor::Date::from_wire(self.day.read(cx).value());
-        let result = day.and_then(|date| {
-            let amount = self.amount.read(cx).value().parse().ok()?;
-            date.checked_add_days(amount)
-        });
-        let format = |day: lensweft_editor::Date| {
-            let (y, m, d) = day.components();
-            civil::date(y as i16, m as i8, d as i8)
-                .strftime("%d/%m/%Y")
-                .to_string()
-        };
+    fn view(
+        &self,
+        locale: Locale,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Studio>,
+    ) -> AnyElement {
+        let day = Day::from_wire(self.day.read(cx).value());
+        let amount = self.amount.read(cx).value().parse::<i64>().ok();
+        let result = day.and_then(|date| date.checked_add_days(amount?));
+        let editing = self.day.focus_handle(cx).is_focused(window) || day.is_none();
+        let calendar = self.calendar.clone();
+        let open = self.open.clone();
+        let trigger = Button::new("pick-start-date")
+            .ghost()
+            .small()
+            .accessibility_label(locale.label(Msg::Source("Choose a date", "Chọn ngày")))
+            .child(crate::style::Icon::Calendar.glyph(theme.muted));
+        let picker = Popover::new("start-calendar")
+            .open(open.get())
+            .anchor(gpui::Anchor::TopLeft)
+            .track_focus(&calendar.read(cx).focus_handle)
+            .trigger(trigger)
+            .on_open_change(cx.listener(move |_, show: &bool, _, cx| {
+                open.set(*show);
+                cx.notify();
+            }))
+            .content(move |_, _, _| {
+                Calendar::new(&calendar)
+                    .small()
+                    .first_day_of_week(Weekday::Monday)
+                    .border_0()
+                    .p_0()
+            });
         div()
             .id("date-add-stage")
-            .key_context(ui::KIT_SURFACE)
             .debug_selector(|| "date-add-stage".into())
             .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().w(px(122.)).child(self.day.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(114.))
+                                    .h(px(50.))
+                                    .when(!editing, |el| {
+                                        el.child(date_pair(day, false, locale, theme))
+                                    })
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .when(!editing, |el| el.opacity(0.))
+                                            .child(self.day.clone()),
+                                    ),
+                            )
+                            .child(div().key_context(ui::KIT_SURFACE).child(picker)),
+                    )
                     .child(div().text_color(rgb(theme.muted)).child("→"))
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.run))
-                            .child(result.map(format).unwrap_or_else(|| "—".to_owned())),
-                    ),
+                    .child(date_pair(result, true, locale, theme)),
             )
-            .child(
-                div().flex().justify_center().child(
-                    Calendar::new(&self.calendar)
-                        .small()
-                        .first_day_of_week(Weekday::Monday)
-                        .border_0()
-                        .p_0(),
-                ),
-            )
+            .when_some(day, |root, start| {
+                root.child(self.weeks(start, result.unwrap_or(start), locale, theme))
+            })
             .child(
                 div()
                     .flex()
@@ -186,7 +226,8 @@ impl DateStage {
                     .justify_between()
                     .child(
                         div()
-                            .w(px(150.))
+                            .w(px(147.))
+                            .key_context(ui::KIT_SURFACE)
                             .capture_action(cx.listener(
                                 |studio, action: &gpui_component::input::Enter, window, cx| {
                                     if !action.secondary && !action.shift {
@@ -199,13 +240,21 @@ impl DateStage {
                     )
                     .children([7, 30, 90].map(|days| {
                         let number = self.number.clone();
-                        button(theme, ("date-offset", days as usize))
-                            .px_2()
-                            .aria_label(format!(
+                        Button::new(("date-offset", days as usize))
+                            .ghost()
+                            .small()
+                            .accessibility_label(format!(
                                 "{} {days}",
                                 locale.label(Msg::Source("Days to add", "Số ngày thêm"))
                             ))
-                            .child(format!("+{days}"))
+                            .child(
+                                div()
+                                    .when(amount == Some(days), |el| {
+                                        el.text_color(rgb(theme.success))
+                                            .font_weight(FontWeight::BOLD)
+                                    })
+                                    .child(days.to_string()),
+                            )
                             .on_click(move |_, window, cx| {
                                 number.update(cx, |editor, cx| editor.set_number(days, window, cx))
                             })
@@ -213,8 +262,154 @@ impl DateStage {
             )
             .into_any_element()
     }
-}
 
+    fn weeks(&self, start: Day, end: Day, locale: Locale, t: Theme) -> Div {
+        let delta = end.checked_days_since(start).unwrap_or_default();
+        let (first, len) = if delta < 0 {
+            (end, -delta)
+        } else {
+            (start, delta)
+        };
+        let lead = first.iso_weekday() - 1;
+        let last = (lead + len) / 7;
+        let labels = match locale {
+            Locale::En => ["M", "T", "W", "T", "F", "S", "S"],
+            Locale::Vi => ["T2", "T3", "T4", "T5", "T6", "T7", "CN"],
+        };
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .text_color(rgb(t.muted))
+                    .children(labels.map(|s| div().flex_1().text_center().child(s))),
+            );
+        for week in if last > 5 {
+            vec![0, 1, last]
+        } else {
+            (0..=last).collect()
+        } {
+            if last > 5 && week == last {
+                block = block.child(div().text_center().text_color(rgb(t.muted)).child(format!(
+                    "… {} {} …",
+                    last - 2,
+                    locale.label(Msg::Source("weeks", "tuần"))
+                )));
+            }
+            block = block.child(
+                div()
+                    .flex()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .children((0..7).map(|i| {
+                        let offset = week * 7 + i - lead;
+                        let cell = div().flex_1().min_w_0().h(px(30.));
+                        let Some(day) = first.checked_add_days(offset) else {
+                            return cell;
+                        };
+                        let edge = offset == 0 || offset == len;
+                        let inside = (0..=len).contains(&offset);
+                        let target = self.day.clone();
+                        let (_, _, d) = day.components();
+                        let label = if d == 1 {
+                            short_date(day, locale)
+                        } else {
+                            d.to_string()
+                        };
+                        cell.when(edge, |el| el.bg(rgb(t.run)))
+                            .when(inside && !edge, |el| {
+                                el.bg(gpui::rgba((t.success << 8) | 0x22))
+                            })
+                            .child(
+                                Button::new(("day", (week * 7 + i) as usize))
+                                    .ghost()
+                                    .small()
+                                    .tab_stop(false)
+                                    .w_full()
+                                    .h_full()
+                                    .p_0()
+                                    .accessibility_label(day.to_string())
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(if edge {
+                                                t.on_run
+                                            } else if inside {
+                                                t.ink
+                                            } else {
+                                                t.muted
+                                            }))
+                                            .when(edge, |el| el.font_weight(FontWeight::BOLD))
+                                            .child(label),
+                                    )
+                                    .on_click(move |_, w, c| {
+                                        target.update(c, |input, c| {
+                                            if !input.is_composing() {
+                                                input.restore_value(&day.to_string(), w, c)
+                                            }
+                                        })
+                                    }),
+                            )
+                    })),
+            );
+        }
+        block
+    }
+}
+use lensweft_editor::Date as Day;
+fn civil_day(day: Day) -> civil::Date {
+    let (y, m, d) = day.components();
+    civil::date(y as i16, m as i8, d as i8)
+}
+fn short_date(day: Day, locale: Locale) -> String {
+    let (_, m, d) = day.components();
+    match locale {
+        Locale::En => format!("{d} {}", civil_day(day).strftime("%b")),
+        Locale::Vi => format!("{d} thg {m}"),
+    }
+}
+fn date_pair(day: Option<Day>, result: bool, locale: Locale, t: Theme) -> Div {
+    let caption = day.map(|day| match locale {
+        Locale::En => civil_day(day).strftime("%A, %Y").to_string(),
+        Locale::Vi => format!(
+            "{}, {}",
+            [
+                "Thứ hai",
+                "Thứ ba",
+                "Thứ tư",
+                "Thứ năm",
+                "Thứ sáu",
+                "Thứ bảy",
+                "Chủ nhật"
+            ][(day.iso_weekday() - 1) as usize],
+            day.components().0
+        ),
+    });
+    div()
+        .flex()
+        .flex_col()
+        .when(result, |el| el.items_end())
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(22.))
+                .line_height(px(28.))
+                .when(result, |el| el.text_color(rgb(t.success)))
+                .child(
+                    day.map(|d| short_date(d, locale))
+                        .unwrap_or_else(|| "—".into()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(t.muted))
+                .children(caption),
+        )
+}
 #[cfg(all(test, target_os = "linux"))]
 #[gpui::test]
 fn mounted_date_stage(app: &mut gpui::TestAppContext) {
@@ -240,7 +435,7 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
         s.locale = Locale::En;
         s.replace_document(
             Document::Editable(Box::new(Draft::new(flow))),
-            "Order check",
+            "",
             w,
             c,
         );
