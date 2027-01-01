@@ -4546,7 +4546,27 @@ impl Studio {
                         .child(header);
                     if let Some(inside) = inside {
                         let room = (room - 20.) * whole - 24. * zoom;
-                        return card.child(inside.view(id.as_str(), room, zoom, theme));
+                        let card = card.child(inside.view(id.as_str(), room, zoom, theme));
+                        let data = subflow_card::CardData::for_draft(&self.card_data, draft);
+                        let names = data.passed_on(&id);
+                        let gives = self.locale.label(Msg::Source("Gives", "Tạo ra"));
+                        let note = if names.is_empty() {
+                            detail.to_owned()
+                        } else {
+                            let values = names
+                                .iter()
+                                .map(|(_, name, _)| name.as_str())
+                                .collect::<Vec<_>>();
+                            format!("{gives} {}", values.join(" · "))
+                        };
+                        return card.child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(px(flowchart_paint::caption_size(13., zoom)))
+                                .text_color(rgb(theme.muted))
+                                .child(note),
+                        );
                     }
                     let face = flowchart_values::Face::new(
                         draft,

@@ -327,6 +327,8 @@ mod tests {
     #[gpui::test]
     fn canvas_direction_holds_the_chosen_card_without_editing(cx: &mut TestAppContext) {
         let (studio, cx) = open(cx, false);
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
         let key = "node-wide-1";
         let center = |cx: &mut VisualTestContext| {
             studio.read_with(cx, |s, _| {
@@ -336,6 +338,10 @@ mod tests {
         let first = center(cx);
         cx.simulate_click(first, Default::default());
         cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("wide-1"));
+        });
         let before = center(cx);
         for (button, direction) in [
             ("canvas-across", Orientation::Horizontal),
