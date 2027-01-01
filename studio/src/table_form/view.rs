@@ -95,6 +95,7 @@ impl Studio {
                         let settings = self.table_form_settings(form, parts, window, cx);
                         body.child(
                             div()
+                                .debug_selector(|| "table-form-fields".into())
                                 .flex()
                                 .flex_col()
                                 .min_h_0()

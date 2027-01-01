@@ -68,12 +68,19 @@ fn mounted_w2_export_csv(app: &mut TestAppContext) {
     capture_export(&studio, cx, "export-csv");
     cx.executor().advance_clock(Duration::from_millis(500));
     draw(cx);
-    click(cx, "prompt-answer-1");
-    assert!(cx.did_prompt_for_new_path());
     let folder = tempfile::tempdir().unwrap();
     let existing = folder.path().join("orders.csv");
     std::fs::write(&existing, b"existing contents").unwrap();
-    cx.simulate_new_path_selection(|_| Some(existing.clone()));
+    let capture = cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some();
+    if capture {
+        let path = existing.clone();
+        cx.update(|_, app| app.set_global(result_export::GalleryExportPath(path)));
+    }
+    click(cx, "prompt-answer-1");
+    if !capture {
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(existing.clone()));
+    }
     for _ in 0..60 {
         if says(cx, "Replace this CSV file?") {
             break;

@@ -95,8 +95,15 @@ fn compare_fresh_named(
         keys(cx, "a");
         cx.simulate_input("Read CSV");
         keys(cx, "enter");
-        click(cx, "read-browse");
-        select_comparison_file(cx, &file);
+        if cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some() {
+            studio.update_in(cx, |s, w, c| {
+                s.take_read_file(file.to_str().unwrap().to_owned(), w, c);
+            });
+            cx.executor().allow_parking();
+        } else {
+            click(cx, "read-browse");
+            select_comparison_file(cx, &file);
+        }
         for _ in 0..200 {
             if cx.debug_bounds("table-form-total").is_some() {
                 break;

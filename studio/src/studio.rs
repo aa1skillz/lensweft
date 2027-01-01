@@ -315,6 +315,8 @@ mod workflow_manager;
 actions!(
     studio,
     [
+        AddPdfPages,
+        RemoveLastPdfPage,
         Tab,
         BackTab,
         FocusWorkflow,
@@ -509,7 +511,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("DiskOpenNotice")),
         // GPUI resolves bindings before raw key listeners can see is_held.
         KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
-        KeyBinding::new("enter", gpui::NoAction, Some("PdfPageEntry > PickerInput")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("space", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("enter", Submit, Some("PickerCommit")),
@@ -519,6 +520,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ChooseResult, Some("ActionSearch > Input")),
         KeyBinding::new("ctrl-enter", Submit, Some("SharedFieldEdit")),
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
+        KeyBinding::new("enter", AddPdfPages, Some("PdfPageEntry > PickerInput")),
+        KeyBinding::new(
+            "backspace",
+            RemoveLastPdfPage,
+            Some("PdfPageEntry > PickerInput"),
+        ),
         KeyBinding::new("ctrl-z", Undo, workspace),
         KeyBinding::new("ctrl-shift-z", RedoIfEdit, step_edits),
         KeyBinding::new("ctrl-n", NewWorkflow, workspace),

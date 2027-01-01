@@ -33,9 +33,15 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     draw(cx);
 }
 
-fn pick(cx: &mut VisualTestContext, paths: Vec<PathBuf>) {
+fn pick(studio: &Entity<Studio>, cx: &mut VisualTestContext, paths: Vec<PathBuf>) {
     click(cx, "path-browse-0");
-    cx.simulate_path_prompt_response(move |_| Some(paths));
+    if cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some() {
+        // The screenshot platform has a different file chooser from TestAppContext.
+        studio.update_in(cx, |s, w, c| s.receive_gallery_paths(paths, w, c));
+    } else {
+        cx.simulate_path_prompt_response(move |_| Some(paths));
+    }
+    cx.executor().allow_parking();
     draw(cx);
 }
 
@@ -79,7 +85,7 @@ fn mounted_w2_excel_read(app: &mut TestAppContext) {
     std::fs::write(&file, workbook::xlsx(&[("Dispatch", &rows)], &[])).unwrap();
     let (studio, cx) = pdf_pages_stage::mount_file(app, "excel.read_file");
     fill(&studio, cx, &[("sheet", "Dispatch")]);
-    pick(cx, vec![file]);
+    pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
     frame(&studio, cx, "read-excel");
 }
@@ -92,7 +98,7 @@ fn mounted_w2_text_read(app: &mut TestAppContext) {
     let file = dir.path().join("Dispatch notes.txt");
     std::fs::write(&file, "1001 · Packed\n1002 · Sent\n1004 · Ready\n").unwrap();
     let (studio, cx) = pdf_pages_stage::mount_file(app, "file.read_text");
-    pick(cx, vec![file]);
+    pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
     frame(&studio, cx, "read-text");
 }
@@ -107,7 +113,7 @@ fn mounted_w2_exists(app: &mut TestAppContext) {
     let (studio, cx) = pdf_pages_stage::mount_file(app, "file.exists");
     fill(&studio, cx, &[("path", file.to_str().unwrap())]);
     assert!(cx.debug_bounds("file-stage-sample").is_none());
-    pick(cx, vec![file]);
+    pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
     frame(&studio, cx, "file-exists");
 }
@@ -122,7 +128,7 @@ fn mounted_w2_merge(app: &mut TestAppContext) {
         "/orders/packing-list.pdf",
         "/orders/dispatch-note.pdf",
     ];
-    pick(cx, paths.map(PathBuf::from).to_vec());
+    pick(&studio, cx, paths.map(PathBuf::from).to_vec());
     fill(&studio, cx, &[("path", "/orders/dispatch-packet.pdf")]);
     if cx.debug_bounds("file-stage-collision-policy").is_some() {
         click(cx, "file-stage-collision-policy");

@@ -473,6 +473,25 @@ impl Studio {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(in crate::studio::file_form) fn receive_gallery_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = self.open_binding_form().expect("the file form is open");
+        let request = form
+            .path_browse
+            .request
+            .clone()
+            .expect("Browse was requested");
+        let before = form.rows[0].literal().unwrap().read(cx).value().to_owned();
+        self.file_busy = false;
+        self.receive_path(0, &request, &before, Some(Some(paths)), window, cx);
+        cx.notify();
+    }
 }
 
 #[cfg(all(test, target_os = "linux", debug_assertions))]

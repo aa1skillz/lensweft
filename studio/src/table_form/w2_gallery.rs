@@ -43,9 +43,9 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
     w2_frame(cx, name, |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         draw(cx);
-        let bounds = cx.debug_bounds("table-form").unwrap();
-        assert_eq!(bounds.size.width, px(340.));
-        bounds
+        let fields = cx.debug_bounds("table-form-fields").unwrap();
+        assert_eq!(fields.size.width, px(340.));
+        fields
     });
 }
 

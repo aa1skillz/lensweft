@@ -33,6 +33,12 @@ pub(super) enum SaveAs {
 
 pub(super) const CHOOSE_RESULT_PATH: Msg = Msg::Source("Save…", "Lưu…");
 
+#[cfg(test)]
+pub(super) struct GalleryExportPath(pub PathBuf);
+
+#[cfg(test)]
+impl gpui::Global for GalleryExportPath {}
+
 const COPY_LIMIT: usize = 256 * 1024;
 const WRITING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -586,6 +592,13 @@ impl Studio {
                 cancel.check()?;
                 let selection = this
                     .update_in(cx, |_, _, cx| {
+                        #[cfg(test)]
+                        if cx.has_global::<GalleryExportPath>() {
+                            let path = cx.remove_global::<GalleryExportPath>().0;
+                            let (send, receive) = futures_channel::oneshot::channel();
+                            let _ = send.send(Ok(Some(path)));
+                            return receive;
+                        }
                         cx.prompt_for_new_path(&directory, Some(filename))
                     })
                     .map_err(|_| SaveError::Cancelled)?;

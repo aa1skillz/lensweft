@@ -601,6 +601,10 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        self.erase_before_cursor(window, cx);
+    }
+
+    pub(crate) fn erase_before_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let caret = self.cursor_offset();
             let prev = self.previous_boundary(caret);

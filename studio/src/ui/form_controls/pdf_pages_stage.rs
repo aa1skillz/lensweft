@@ -43,6 +43,8 @@ impl RenderOnce for PageEntry {
         });
         let input = draft.read(cx).input.clone();
         let rejected = draft.read(cx).refused.as_deref() == Some(input.read(cx).value().trim());
+        let remove_from = bound.clone();
+        let remove_input = input.clone();
         div()
             .id("pdf-range-entry")
             .key_context("PdfPageEntry")
@@ -50,37 +52,29 @@ impl RenderOnce for PageEntry {
             .flex()
             .flex_col()
             .gap_1()
-            .on_key_down(move |event, window, cx| {
-                let key = &event.keystroke;
-                if !matches!(key.key.as_str(), "enter" | "backspace")
-                    || key.modifiers != gpui::Modifiers::default()
-                    || key.is_ime_in_progress()
-                    || !focus.is_focused(window)
-                {
+            .on_action(move |_: &RemoveLastPdfPage, window, cx| {
+                let text = remove_input.read(cx);
+                if text.is_composing() {
                     return;
                 }
+                if !text.value().is_empty() {
+                    remove_input.update(cx, |input, cx| input.erase_before_cursor(window, cx));
+                    return;
+                }
+                let Ok(current) = typed_editors::pdf_page_lines(remove_from.read(cx).value())
+                else {
+                    return;
+                };
+                let keep = current.pages().iter().take(current.pages().len() - 1);
+                let raw = keep.map(u32::to_string).collect::<Vec<_>>().join("\n");
+                remove_from.update(cx, |input, cx| input.replace_stage_value(&raw, window, cx));
+            })
+            .on_action(move |_: &AddPdfPages, window, cx| {
                 let entry = draft.read(cx).input.clone();
                 if entry.read(cx).is_composing() {
                     return;
                 }
                 let value = entry.read(cx).value().trim().to_owned();
-                if key.key == "backspace" && !value.is_empty() {
-                    return;
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                if key.key == "backspace" {
-                    let Ok(current) = typed_editors::pdf_page_lines(bound.read(cx).value()) else {
-                        return;
-                    };
-                    let keep = current
-                        .pages()
-                        .iter()
-                        .take(current.pages().len().saturating_sub(1));
-                    let raw = keep.map(u32::to_string).collect::<Vec<_>>().join("\n");
-                    bound.update(cx, |input, cx| input.replace_stage_value(&raw, window, cx));
-                    return;
-                }
                 if value.is_empty() {
                     return;
                 }
@@ -106,7 +100,12 @@ impl RenderOnce for PageEntry {
                     });
                 }
             })
-            .child(div().w(px(104.)).child(input))
+            .child(
+                div()
+                    .debug_selector(|| "pdf-range-editor".into())
+                    .w(px(104.))
+                    .child(input),
+            )
             .when(rejected, |entry| {
                 entry.child(
                     div()
@@ -344,6 +343,9 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("pdf-pages-stage").is_some());
     assert!(cx.debug_bounds("pdf-range-entry").is_some());
+    let editor = cx.debug_bounds("pdf-range-editor").unwrap();
+    cx.simulate_click(editor.center(), gpui::Modifiers::default());
+    draw(cx);
     cx.simulate_input("2, 4–6");
     cx.simulate_keystrokes("enter");
     draw(cx);
