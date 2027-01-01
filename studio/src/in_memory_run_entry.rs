@@ -60,6 +60,14 @@ fn outcome(report: &RunReport, stopped: bool, uncertain: bool) -> (End, Option<E
         (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
             (End::FinishedAfterErrors, None)
         }
+        (End::Failed, Some(Error::Column)) => (
+            End::Failed,
+            Some(
+                report
+                    .compare_column_place()
+                    .map_or(Error::Column, Error::CompareColumn),
+            ),
+        ),
         ended => ended,
     }
 }

@@ -1832,12 +1832,23 @@ fn process_loss_on_either_side_of_successor_commit_preserves_queue_order() {
 
 #[test]
 fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
+    use std::{
+        io::Read,
+        process::Stdio,
+        sync::mpsc::{self, TryRecvError},
+    };
+
     const DIR: &str = "LENSWEFT_KILL_RESOLVER";
     const NAME: &str = "killing_resolver_holding_the_uncommitted_successor_restores_predecessor";
-    fn await_file(path: &Path) {
-        let start = Instant::now();
-        while !path.exists() {
-            assert!(start.elapsed() < Duration::from_secs(10));
+    fn await_file(dir: &Path, marker: &'static str, mut check_peer: impl FnMut()) {
+        let path = dir.join(marker);
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            check_peer();
+            if path.is_file() {
+                return;
+            }
+            assert!(Instant::now() < end, "timed out waiting for {marker}");
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -1848,8 +1859,19 @@ fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
         drop(prepare(&c, &mut db, &lease, &target));
         c.report_uncertain(&mut db, &lease).unwrap();
         db.busy_timeout(Duration::from_secs(15)).unwrap();
+        // The parent keeps this pipe open until killing the resolver.
+        let (closed, parent) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = std::io::stdin().read_exact(&mut [0]);
+            let _ = closed.send(());
+        });
         fs::write(dir.join("ready"), []).unwrap();
-        await_file(&dir.join("read-lock"));
+        await_file(dir, "read-lock", || {
+            assert!(
+                matches!(parent.try_recv(), Err(TryRecvError::Empty)),
+                "parent closed the handshake before read-lock"
+            );
+        });
         c.retry_unspent_employee_save(&mut db, &lease)
             .expect("parent holds a read transaction until process death");
         panic!("commit escaped the read lock");
@@ -1858,9 +1880,14 @@ fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
     let mut child = Command::new(env::current_exe().unwrap())
         .args(["--exact", NAME])
         .env(DIR, dir.path())
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    await_file(&dir.path().join("ready"));
+    await_file(dir.path(), "ready", || {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("resolver exited before ready: {status}");
+        }
+    });
     let mut db = open(dir.path());
     db.execute_batch("BEGIN; SELECT count(*) FROM employee_resolution_v2;")
         .unwrap();
@@ -1869,12 +1896,19 @@ fn killing_resolver_holding_the_uncommitted_successor_restores_predecessor() {
     fs::write(dir.path().join("read-lock"), []).unwrap();
     let start = Instant::now();
     loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("resolver exited before the writer lock was observed: {status}");
+        }
         match probe.execute_batch("BEGIN IMMEDIATE") {
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => break,
             Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
             Err(e) => panic!("{e}"),
         }
-        assert!(start.elapsed() < Duration::from_secs(8));
+        // This starts after both file waits and ends before the resolver's busy timeout.
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "resolver writer lock was not observed"
+        );
         thread::sleep(Duration::from_millis(2));
     }
     child.kill().unwrap();

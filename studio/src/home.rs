@@ -8,7 +8,7 @@ use preferences::RecentEdit;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "home_flows.rs"]
 mod flows;
@@ -82,13 +82,21 @@ enum Row {
 
 /// What a look at the file told, without opening the workflow.
 #[derive(Clone, Default)]
-struct Fact {
+pub(super) struct Fact {
     seen: Seen,
     /// The steps with those inside them, in the order of their numbers.
     steps: Vec<Id>,
     sketch: Arc<sketch::Sketch>,
     state: State,
     edited: Option<u64>,
+    stamp: Option<Stamp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: SystemTime,
+    locale: Locale,
 }
 
 /// Which workflow a card shows, and which version of it.
@@ -189,6 +197,9 @@ pub(super) struct Home {
     scroll: gpui::ScrollHandle,
     /// The look at the files that still counts.
     look: Rc<()>,
+    /// Dropping a round frees its waiters. Reads in the OS retain their slots.
+    reads: Vec<gpui::Task<()>>,
+    looking: usize,
 }
 
 impl Home {
@@ -241,6 +252,8 @@ impl Home {
             }),
             scroll: gpui::ScrollHandle::new(),
             look: Rc::new(()),
+            reads: Vec::new(),
+            looking: 0,
         }
     }
 
@@ -279,35 +292,55 @@ fn shown_name(path: &Path) -> String {
     name.strip_suffix(".lwflow").unwrap_or(&name).to_owned()
 }
 
-fn look_at(path: &Path, locale: Locale) -> Fact {
-    let edited = match path.metadata() {
-        Ok(file) => file
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|time| time.as_micros() as u64),
+fn look_at(path: &Path, locale: Locale, before: Option<Stamp>) -> Option<Fact> {
+    let file = match path.symlink_metadata() {
+        Ok(file) => file,
         Err(error) => {
-            return Fact {
+            return Some(Fact {
                 state: if error.kind() == std::io::ErrorKind::NotFound {
                     State::Missing
                 } else {
                     State::Broken
                 },
                 ..Fact::default()
-            };
+            });
         }
     };
-    let document = Document::open(path.to_path_buf()).ok();
-    Fact {
-        edited,
-        ..document.map_or(
-            Fact {
-                state: State::Broken,
-                ..Fact::default()
-            },
-            |document| told_by(&document, locale),
-        )
+    let modified = file.modified().ok();
+    let stamp = modified.filter(|_| file.is_file()).map(|modified| Stamp {
+        size: file.len(),
+        modified,
+        locale,
+    });
+    if stamp.is_some() && stamp == before {
+        return None;
     }
+    let edited = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|time| time.as_micros() as u64);
+    Some(match Document::open(path.to_path_buf()) {
+        Ok(document) => Fact {
+            edited,
+            stamp,
+            ..told_by(&document, locale)
+        },
+        Err(WorkflowError::Io(error)) => {
+            // A transient failure can clear while the size and time stay the same.
+            Fact {
+                state: if error.kind() == std::io::ErrorKind::NotFound {
+                    State::Missing
+                } else {
+                    State::Broken
+                },
+                ..Fact::default()
+            }
+        }
+        Err(_) => Fact {
+            stamp,
+            state: State::Broken,
+            ..Fact::default()
+        },
+    })
 }
 
 fn seen_of(draft: &Draft) -> Seen {
@@ -369,6 +402,7 @@ impl Studio {
         let back = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let rows = workflow_manager::RECENT_LIMIT + 1;
         let mut home = Home::new(back, rows, &self.compare_files_focus, self.locale, cx);
+        home.facts = std::mem::take(&mut self.home_facts);
         home.told = self.notice_epoch;
         window.focus(&home.focus, cx);
         let card = (!self.nothing_open).then(|| home.open_card.clone());
@@ -412,10 +446,7 @@ impl Studio {
                     if !studio.home.as_ref().is_some_and(here) {
                         return true;
                     }
-                    let looked = { studio.home.as_ref() }.is_some_and(|home| {
-                        let mut files = studio.recent_workflows.iter();
-                        files.all(|path| home.facts.contains_key(path))
-                    });
+                    let looked = studio.home.as_ref().is_some_and(|home| home.looking == 0);
                     if !(listed(studio) && looked || left.is_zero()) {
                         return false;
                     }
@@ -437,11 +468,17 @@ impl Studio {
             return;
         }
         let card = self.card_of(&Row::Open, cx);
-        if let Some(home) = self.home.take() {
+        if let Some(home) = self.take_home() {
             self.zoom_from(card, cx);
             window.focus(&home.back, cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn take_home(&mut self) -> Option<Home> {
+        let mut home = self.home.take()?;
+        self.home_facts = std::mem::take(&mut home.facts);
+        Some(home)
     }
 
     /// The files are looked at in the background, each on its own: one on a
@@ -452,6 +489,10 @@ impl Studio {
         let open = (!self.nothing_open).then(|| told_by(&self.document, locale));
         let Some(home) = &mut self.home else { return };
         home.look = look.clone();
+        home.reads.clear();
+        home.looking = self.recent_workflows.len();
+        home.facts
+            .retain(|path, _| self.recent_workflows.contains(path));
         home.locale = locale;
         home.open = open;
         // The first day alone shows the sample.
@@ -459,24 +500,59 @@ impl Studio {
             .then(|| sample::Sample::of(locale).draft("/orders.csv"))
             .flatten()
             .map(|draft| sketch::Sketch::of_draft(&draft, locale));
+        let mut reads = Vec::with_capacity(self.recent_workflows.len());
         for path in &self.recent_workflows {
             let (path, look) = (path.clone(), look.clone());
-            let file = path.clone();
-            let seen = self.read_recent(cx, file, move |file| look_at(&file, locale));
-            cx.spawn_in(window, async move |studio, cx| {
-                let Some(Some(fact)) = seen.await else { return };
+            let before = self
+                .home
+                .as_ref()
+                .and_then(|home| home.facts.get(&path))
+                .and_then(|fact| fact.stamp);
+            let seen =
+                self.read_recent(cx, path.clone(), move |file| look_at(&file, locale, before));
+            reads.push(cx.spawn_in(window, async move |studio, cx| {
+                let fact = seen.await.flatten().flatten();
                 studio
-                    .update(cx, |studio, cx| {
-                        if let Some(home) = &mut studio.home
-                            && Rc::ptr_eq(&home.look, &look)
+                    .update_in(cx, |studio, window, cx| {
+                        let Some(home) = studio
+                            .home
+                            .as_mut()
+                            .filter(|home| Rc::ptr_eq(&home.look, &look))
+                        else {
+                            return;
+                        };
+                        home.looking -= 1;
+                        if let Some(fact) = fact
+                            && studio.recent_workflows.contains(&path)
                         {
+                            if let Some(stop) = home.stops.borrow().get(&Row::File(path.clone()))
+                                && let Some(held) = [&stop.act, &stop.other]
+                                    .into_iter()
+                                    .find(|focus| focus.is_focused(window))
+                            {
+                                // A refreshed card can lose a button. Keep its
+                                // keyboard position on the same card.
+                                let (row, held) = (stop.row.clone(), held.clone());
+                                window.on_next_frame(move |window, _| {
+                                    window.on_next_frame(move |window, cx| {
+                                        if held.is_focused(window)
+                                            && !held.is_rendered(window)
+                                            && row.is_rendered(window)
+                                        {
+                                            window.focus(&row, cx);
+                                        }
+                                    });
+                                });
+                            }
                             home.facts.insert(path, fact);
                             cx.notify();
                         }
                     })
                     .ok();
-            })
-            .detach();
+            }));
+        }
+        if let Some(home) = &mut self.home {
+            home.reads = reads;
         }
     }
 

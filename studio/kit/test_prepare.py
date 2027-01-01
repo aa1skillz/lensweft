@@ -1,6 +1,7 @@
 """Offline staging checks against the pinned Git mirror."""
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,21 @@ def check(mirror):
 
         subprocess.run(command, check=True)
         subprocess.run(command, check=True)
-        target = root / '.gpui-kit/crates/component/Cargo.toml'
+        component = root / '.gpui-kit/crates/component'
+        languages = (component / 'src/highlighter/languages.rs').read_text(encoding='utf-8')
+        enum = languages.split('pub enum Language {', 1)[1].split('\n}', 1)[0]
+        enumeration = languages.split('let mut all = Vec::new();', 1)[1].split('all.into_iter()', 1)[0]
+        cfg = r'(?:#\[cfg\(([^\n]+)\)\]\s*)?'
+        variants = re.findall(cfg + r'(\w+),', enum)
+        entries = re.findall(cfg + r'all\.push\(Language::(\w+)\);', enumeration)
+        if not variants or entries != variants:
+            raise RuntimeError('Language enumeration differs from the enum or its feature guards')
+        patch = kit / 'license.patch'
+        original_patch = patch.read_text(encoding='utf-8')
+        patch.write_text(original_patch.replace('+        let mut all', '+        let mut  all'), encoding='utf-8')
+        refused('Kit source or license patch checksum mismatch')
+        patch.write_text(original_patch, encoding='utf-8')
+        target = component / 'Cargo.toml'
         target.write_bytes(b'changed')
         refused('Existing Kit source differs')
         if target.read_bytes() != b'changed':
