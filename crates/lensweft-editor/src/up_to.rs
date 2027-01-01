@@ -23,6 +23,7 @@ impl WorkflowDocument {
     pub fn up_to(&self, target: &Id) -> Option<Self> {
         Some(Self {
             id: self.id.clone(),
+            identity: self.identity.clone(),
             revision: self.revision,
             variables: self.variables.clone(),
             body: cut(&self.body, target)?,

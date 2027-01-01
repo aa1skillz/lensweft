@@ -1277,6 +1277,96 @@ fn scope_fixture() -> WorkflowDraft {
     open(&flow(json!([subflow]), json!([]), json!([]))).unwrap()
 }
 
+fn portless_call_fixture(parent: &str, message: &str) -> WorkflowDraft {
+    let helper = json!({
+        "id": "helper", "name": "Helper", "layout": {"positions": {}}, "variables": [],
+        "body": [{"id":"helper-log","kind":"action","action":"system.log","version":1,
+            "inputs":{"message":text(message)},"outputs":{}}]
+    });
+    let child = json!({
+        "id": "child", "name": "Child", "layout": {"positions": {}}, "variables": [],
+        "body": [call("call", "helper", json!({}), json!({}))]
+    });
+    let mut document = flow(json!([helper, child]), json!([]), json!([]));
+    document["workflow_id"] = json!(parent);
+    open(&document).unwrap()
+}
+
+fn paste_portless_call(
+    draft: &mut WorkflowDraft,
+    steps: lensweft_editor::CopiedSteps,
+    new_id: &str,
+) -> Result<(), EditError> {
+    draft.dispatch(Command::InsertSteps {
+        slot: after(draft, Some("call")),
+        steps: Box::new(steps),
+        nodes: vec![(id("call"), id(new_id))],
+        locals: vec![],
+    })
+}
+
+#[test]
+fn portless_call_copy_cannot_change_its_callee() {
+    let a = portless_call_fixture("parent-a", "First");
+    let b = portless_call_fixture("parent-b", "Second");
+    let source = a.open_subflow(&id("child")).unwrap();
+    let copied = source.copy_steps(&[], &[id("call")]).unwrap();
+    let mut target = b.open_subflow(&id("child")).unwrap();
+    let before = target.to_bytes().unwrap();
+    assert_eq!(
+        paste_portless_call(&mut target, copied, "copy"),
+        Err(EditError::WrongWorkflow)
+    );
+    assert_eq!(target.to_bytes().unwrap(), before);
+    assert_eq!(target.editor().undo_depth(), 0);
+}
+
+#[test]
+fn paste_refuses_step_ids_owned_by_the_parent_or_a_sibling() {
+    let parent = portless_call_fixture("parent", "Hello");
+    let mut child = parent.open_subflow(&id("child")).unwrap();
+    let copied = child.copy_steps(&[], &[id("call")]).unwrap();
+    let before = child.to_bytes().unwrap();
+    for taken in ["helper-log", "helper", "parent"] {
+        assert_eq!(
+            paste_portless_call(&mut child, copied.clone(), taken),
+            Err(EditError::DuplicateNode(id(taken)))
+        );
+    }
+    assert_eq!(child.to_bytes().unwrap(), before);
+    assert_eq!(child.editor().undo_depth(), 0);
+}
+
+#[test]
+fn portless_call_copy_survives_edits_and_can_be_copied_after_reopening() {
+    let mut parent = portless_call_fixture("parent", "Hello");
+    let source = parent.open_subflow(&id("child")).unwrap();
+    let copied = source.copy_steps(&[], &[id("call")]).unwrap();
+    let mut child = parent.open_subflow(&id("child")).unwrap();
+    paste_portless_call(&mut child, copied.clone(), "copy").unwrap();
+    let helper = parent
+        .editor()
+        .document()
+        .subflow(&id("helper"))
+        .unwrap()
+        .clone();
+    set(&mut parent, vec![helper, child.as_subflow()]).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.redo().unwrap();
+    let mut child = parent.open_subflow(&id("child")).unwrap();
+    paste_portless_call(&mut child, copied, "second-copy").unwrap();
+
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("workflow.json");
+    parent.save_as(&file).unwrap();
+    let OpenedWorkflow::Editable(parent) = lensweft_editor::workflow::open(&file).unwrap() else {
+        panic!("saved parent is editable");
+    };
+    let mut child = parent.open_subflow(&id("child")).unwrap();
+    let copied = child.copy_steps(&[], &[id("call")]).unwrap();
+    paste_portless_call(&mut child, copied, "fresh-copy").unwrap();
+}
+
 #[test]
 fn paste_is_checked_in_the_subflow_scope() {
     let mut draft = scope_fixture().open_subflow(&id("child")).unwrap();

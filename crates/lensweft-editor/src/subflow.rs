@@ -3,6 +3,7 @@
 //! A subflow is a small workflow: its Workflow Inputs are what goes in, its
 //! Workflow Outputs what comes out. Nothing else of the caller is seen inside.
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
@@ -68,7 +69,8 @@ fn calls(body: &[Node]) -> impl Iterator<Item = (&Id, &Id)> {
 /// What a call has to know of a subflow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
-    pub(crate) port_tokens: HashMap<Id, std::sync::Arc<()>>,
+    pub(crate) identity: Arc<()>,
+    pub(crate) port_tokens: HashMap<Id, Arc<()>>,
     pub(crate) returns: bool,
     id: Id,
     inputs: Vec<Variable>,
@@ -104,6 +106,7 @@ impl Signature {
         };
         Ok(Self {
             id: document.id().clone(),
+            identity: document.identity.clone(),
             returns: document.falls_through(document.body()),
             port_tokens: document
                 .variables()
@@ -296,6 +299,7 @@ impl WorkflowDocument {
             true,
         )?
         .with_saved_values(self.variables.saved.clone())?;
+        rebuilt.identity.clone_from(&self.identity);
         rebuilt
             .variables
             .declaration_tokens

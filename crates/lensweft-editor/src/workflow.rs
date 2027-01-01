@@ -397,6 +397,22 @@ impl WorkflowDraft {
         let subflow = document.subflow(id)?;
         let opened = subflow.document.opened(document.callable_in(id));
         let mut editor = EditorSession::new(opened);
+        let siblings = document
+            .subflows()
+            .iter()
+            .map(|one| &one.document)
+            .filter(|one| one.id() != id);
+        let outside = std::iter::once(document).chain(siblings);
+        editor.parent_ids = std::sync::Arc::new(
+            outside
+                .flat_map(|one| {
+                    let steps = crate::all_nodes(one.body()).map(crate::Node::id);
+                    let variables = one.variables().iter().map(|variable| &variable.id);
+                    std::iter::once(one.id()).chain(steps).chain(variables)
+                })
+                .cloned()
+                .collect(),
+        );
         editor
             .removed_declarations
             .extend(self.editor.removed_declarations.iter().cloned());

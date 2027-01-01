@@ -838,6 +838,8 @@ impl PartialEq for Variables {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowDocument {
     id: Id,
+    // A declaration's in-memory identity travels with its edit history.
+    identity: Arc<()>,
     revision: u64,
     variables: Box<Variables>,
     body: Vec<Node>,
@@ -956,6 +958,7 @@ impl WorkflowDocument {
         }
         let document = Self {
             id,
+            identity: Arc::new(()),
             revision,
             body,
             variables,
@@ -1039,6 +1042,8 @@ pub struct EditorSession {
     // A caller can still bind these IDs until the edited subflow is applied.
     // Keep reservations out of the wire document and its equality checks.
     removed_declarations: HashSet<Id>,
+    // IDs reserved outside this child at the time its draft was opened.
+    parent_ids: Arc<HashSet<Id>>,
     // Copies can outlive a binding edit. Track caller and port IDs without changing
     // the document or history, including when Undo runs on a detached draft.
     copied_call_variables: Arc<Mutex<CopiedCallVariables>>,
@@ -1139,6 +1144,7 @@ impl EditorSession {
             orientation: Orientation::default(),
             last_issued: HistoryStateId::ROOT,
             removed_declarations: HashSet::new(),
+            parent_ids: Default::default(),
             copied_call_variables: Default::default(),
             undo: Vec::new(),
         }
@@ -1600,6 +1606,7 @@ impl EditorSession {
             orientation: self.orientation,
             last_issued: self.last_issued,
             removed_declarations: self.removed_declarations.clone(),
+            parent_ids: self.parent_ids.clone(),
             copied_call_variables: self.copied_call_variables.clone(),
             undo: Vec::new(),
         }
