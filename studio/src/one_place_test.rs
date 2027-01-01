@@ -232,7 +232,10 @@ fn the_list_has_every_action_once_and_none_that_cannot_be_added(app: &mut TestAp
             ("var.set", 2),
             ("var.set", 3),
         ];
-        assert_eq!(several, if show_all { &kept[..] } else { &kept[2..] });
+        // Windows can run the two versions of the web request, so they are in
+        // the list from the start there.
+        let all = show_all || cfg!(windows);
+        assert_eq!(several, if all { &kept[..] } else { &kept[2..] });
     }
 }
 
@@ -557,7 +560,10 @@ fn editing_a_step_brings_its_card_into_view(app: &mut TestAppContext) {
 #[gpui::test]
 fn the_form_is_narrow_until_there_are_rows(app: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let (studio, cx) = with_rows(app, &folder.path().join("orders.csv"));
+    // Windows may give the folder by its short name, which is never read.
+    let real = folder.path().canonicalize().unwrap();
+    let real = real.to_str().unwrap().trim_start_matches(r"\\?\");
+    let (studio, cx) = with_rows(app, &std::path::Path::new(real).join("orders.csv"));
     choose(&studio, cx, "read");
     studio.update_in(cx, |s, w, c| s.edit_step(w, c));
     frame(cx);
