@@ -224,6 +224,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[],"body":[]}"#;
@@ -234,6 +235,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     };
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::En;
+        s.library_show_all = true;
         s.apply_theme(false, c);
         s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
         s.workbench.prefs[Side::Right as usize].open = true;

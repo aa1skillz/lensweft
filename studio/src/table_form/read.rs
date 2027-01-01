@@ -1025,11 +1025,12 @@ impl Studio {
             )
             .children(problem.map(|problem| problem_line("read-problem", problem.words, theme)));
         let file = parts.field_group("read-file", say("File", "Tệp"), file, None);
-        let mut options = div()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .gap(px(metrics::SPACE_14));
+        let compact = Self::compact(window);
+        let mut options = div().flex().flex_none().gap_2().when_else(
+            compact,
+            |options| options.flex_wrap(),
+            |options| options.flex_col(),
+        );
         let found = read.found(cx);
         for (at, option) in OPTIONS.into_iter().enumerate() {
             let label = locale.label(option_label(option));
@@ -1081,23 +1082,43 @@ impl Studio {
                 })
             });
             let note = note.map(SharedString::from).or(other);
-            let field = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(list)
-                .children(note.map(|note| {
-                    parts
-                        .caption(note.clone())
-                        .id(("read-note", at))
-                        .debug_selector(move || format!("read-note-{at}"))
-                        .role(Role::Note)
-                        .aria_label(note)
-                        .whitespace_normal()
-                }));
+            let note = note.map(|note| {
+                parts
+                    .caption(note.clone())
+                    .id(("read-note", at))
+                    .debug_selector(move || format!("read-note-{at}"))
+                    .role(Role::Note)
+                    .aria_label(note)
+                    .whitespace_normal()
+            });
             let group = SharedString::from(format!("{id}-group"));
-            let field = parts.field_group(group, label, field, None);
-            options = options.child(field.flex_basis(px(122.)).flex_grow(1.).min_w_0());
+            options = if compact {
+                let field = div().flex().flex_col().gap_1().child(list).children(note);
+                options.child(
+                    parts
+                        .field_group(group, label, field, None)
+                        .flex_basis(px(122.))
+                        .flex_grow(1.)
+                        .min_w_0(),
+                )
+            } else {
+                let field = div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .items_center()
+                    .child(parts.caption(label))
+                    .child(div().w(px(117.)).child(list));
+                options.child(
+                    div()
+                        .id(group)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(field)
+                        .children(note),
+                )
+            };
         }
         vec![
             file.flex_none().into_any_element(),

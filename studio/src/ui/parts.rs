@@ -342,6 +342,7 @@ impl<'a> Parts<'a> {
         self.choice_field_of(id, label, value, shown, open)
             .border_color(gpui::transparent_black())
             .bg(gpui::transparent_black())
+            .justify_end()
             .px_0()
     }
 
