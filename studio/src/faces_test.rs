@@ -154,8 +154,7 @@ fn folding_hides_cards_and_unfolding_returns_them_without_a_workflow_edit(
     let mut wire: serde_json::Value =
         serde_json::from_slice(include_bytes!("fixtures/order-check.lwflow")).unwrap();
     wire["layout"]["groups"] = json!([{"id": "prep", "name": "Prepare", "members": ["a", "b"]}]);
-    let OpenedWorkflow::Editable(workflow) =
-        decode_for_run(&wire.to_string().into_bytes()).unwrap()
+    let OpenedWorkflow::Editable(workflow) = decode_for_run(wire.to_string().as_bytes()).unwrap()
     else {
         panic!("editable fixture");
     };
@@ -166,14 +165,14 @@ fn folding_hides_cards_and_unfolding_returns_them_without_a_workflow_edit(
     let original = studio.read_with(cx, revision);
     for (fold, card) in [
         (step_blocks::Fold::Step(Id::new("g").unwrap()), "node-y"),
-        (step_blocks::Fold::Block(Id::new("prep").unwrap()), "node-a"),
+        (step_blocks::Fold::Block(Id::new("prep").unwrap()), "node-b"),
     ] {
         let shown = |s: &Studio, _: &App| s.canvas_controls.borrow().contains_key(card);
         assert!(studio.read_with(cx, shown));
         for folded in [true, false] {
             studio.update_in(cx, |s, w, c| s.fold(&fold, folded, w, c));
             rest(cx);
-            assert_eq!(studio.read_with(cx, shown), !folded);
+            assert_eq!(studio.read_with(cx, shown), !folded, "{card}");
             assert_eq!(studio.read_with(cx, revision), original);
         }
     }
