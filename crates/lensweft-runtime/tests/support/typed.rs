@@ -1,5 +1,5 @@
 // Sort and Filter version 2 as the workflow file holds them.
-use crate::tables::{from, literal, step};
+use super::tables::{from, literal, step};
 use serde_json::{json, Value as Json};
 
 pub fn text(ignore_case: bool) -> Json {
