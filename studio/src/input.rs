@@ -1344,6 +1344,18 @@ impl Element for TextElement {
         let mask = (!whole).then_some(gpui::ContentMask { bounds: edge });
         window.with_content_mask(mask, |window| {
             for row in prepaint.drain(..) {
+                // ShapedLine paints its backgrounds separately. Selection stays on top.
+                row.layout
+                    .line
+                    .paint_background(
+                        row.layout.bounds.origin,
+                        window.line_height(),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .unwrap();
                 if focus_handle.is_focused(window)
                     && let Some(selection) = row.selection
                 {
