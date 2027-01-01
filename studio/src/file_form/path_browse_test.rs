@@ -343,6 +343,11 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
     let listed = |cx: &mut VisualTestContext| -> Vec<String> {
         serde_json::from_str(&text(&studio, cx, 0)).unwrap()
     };
+    assert_eq!(listed(cx), ["/a b", "/ c\né", "/d"]);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    frame(cx);
     assert_eq!(listed(cx), ["/ c\né", "/a b", "/d"]);
     click(cx, "chosen-file-up-2");
     assert_eq!(listed(cx), ["/ c\né", "/d", "/a b"]);
@@ -371,6 +376,45 @@ fn zip_adds_files_to_the_list_and_folders_use_a_folder_dialog(app: &mut TestAppC
     });
     frame(cx);
     assert_eq!(text(&studio, cx, 0), "/thư mục");
+}
+
+#[gpui::test]
+fn merge_pdf_saves_the_displayed_file_order_as_one_edit(app: &mut TestAppContext) {
+    let (studio, cx) = window(app);
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
+    mount(&studio, cx, &flow(json!([])), Locale::En);
+    let before = snapshot(&studio, cx);
+    insert(&studio, cx, "pdf.merge");
+
+    focus(&studio, cx, |form, _| {
+        form.path_browse.focus(0, &form.rows[0]).unwrap().clone()
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(["/first.pdf", "/second.pdf"].map(PathBuf::from).to_vec())
+    });
+    frame(cx);
+    click(cx, "chosen-file-up-1");
+    browse(&studio, cx, 1, "enter");
+    cx.simulate_new_path_selection(|_| Some(PathBuf::from("/merged.pdf")));
+    frame(cx);
+    assert_eq!(snapshot(&studio, cx), before);
+    click(cx, "commit-insert");
+    let (wire, undo) = snapshot(&studio, cx);
+    assert_eq!(undo, 1);
+    assert_eq!(
+        wire["body"][0]["inputs"]["files"],
+        json!({"kind":"literal","value":{"type":"List","value":[
+            {"type":"FilePath","value":"/second.pdf"},
+            {"type":"FilePath","value":"/first.pdf"}
+        ]}})
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    frame(cx);
+    let (mut wire, undo) = snapshot(&studio, cx);
+    wire["revision"] = before.0["revision"].clone();
+    assert_eq!((wire, undo), before);
 }
 
 #[gpui::test]

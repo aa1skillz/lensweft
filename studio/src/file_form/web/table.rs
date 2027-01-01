@@ -129,7 +129,11 @@ impl Form {
                     Value::Number(number) => number.to_string(),
                     _ => default.to_owned(),
                 };
-                cx.new(|c| TextInput::single_line(theme, &text, say(en, vi), c).for_a_form(0.))
+                cx.new(|c| {
+                    TextInput::new(theme, "", say(en, vi), c)
+                        .with_value(&text)
+                        .for_a_form(0.)
+                })
             })
             .collect();
         let watch = [&sample, &list, &settings[1]]

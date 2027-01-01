@@ -120,8 +120,7 @@ impl Studio {
                 let (id, words, glyph) = edit.button();
                 let label = locale.label(words);
                 let enabled = edit.available(index, files.controls.len());
-                let click = key.clone();
-                let keyboard = key.clone();
+                let painted = key.clone();
                 let parts = if enabled {
                     parts
                 } else {
@@ -136,12 +135,8 @@ impl Studio {
                     .when(enabled, |button| {
                         button
                             .track_focus(key)
-                            .key_context("ActivateChoice")
-                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                                this.edit_file_rows(field, edit, &keyboard, w, cx);
-                            }))
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                this.edit_file_rows(field, edit, &click, w, cx);
+                                this.edit_file_rows(field, edit, &painted, w, cx);
                             }))
                     });
                 row = row.child(
