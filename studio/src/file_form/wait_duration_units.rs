@@ -1,6 +1,6 @@
 //! Lossless display-unit switching for the exact Wait and saved Request Input literals.
 use super::*;
-use herogpui_components::{Dropdown, MenuItem};
+use crate::ui::menu::{self, Choice};
 use lensweft_editor::workflow::{DurationLiteral, RequestInputTimeoutMillis, WaitDurationMillis};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -259,9 +259,14 @@ impl Visit {
         };
         let units: Vec<_> = Unit::ALL.into_iter().filter_map(painted).collect();
         let items = { units.iter().enumerate() }
-            .map(|(at, unit)| MenuItem::new(at.to_string(), unit.unit.description(locale)))
+            .map(|(at, unit)| {
+                Some(Choice {
+                    key: at.to_string().into(),
+                    label: unit.unit.description(locale).into(),
+                    checked: unit.unit == active,
+                })
+            })
             .collect();
-        let chosen = Unit::ALL.iter().position(|unit| *unit == active);
         let profile = self.profile;
         let trigger = button(theme, self.list_focus())
             .debug_selector(move || active.selector(profile).into())
@@ -279,26 +284,31 @@ impl Visit {
         let toggled = studio.clone();
         let open = form.list_is_open(one_field::UNITS);
         Some(
-            Dropdown::new("duration-units", trigger, items, open)
-                .selection_mode(herogpui_components::SelectionMode::Single)
-                .indicator_content(move |_, on, _| crate::studio::library::check(theme, on))
-                .selected_keys(chosen.map(|at| at.to_string()))
-                .on_open_change(move |open, window, cx| {
-                    let _ = toggled.update(cx, |studio, cx| {
-                        studio.open_field_list(one_field::UNITS, *open, window, cx);
-                    });
-                })
-                .on_action(move |key, window, cx| {
-                    let unit = { key.parse::<usize>().ok() }.and_then(|key| units.get(key));
-                    let Some(unit) = unit.cloned() else { return };
-                    let studio = studio.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = studio.update(cx, |studio, cx| {
-                            studio.open_field_list(one_field::UNITS, false, window, cx);
-                            unit.stage(studio, theme, window, cx);
+            div()
+                .key_context(crate::ui::KIT_SURFACE)
+                .child(menu::choices(
+                    "duration-units",
+                    (trigger, self.list_focus()),
+                    gpui::Anchor::TopLeft,
+                    open,
+                    items,
+                    move |open, window, cx| {
+                        let _ = toggled.update(cx, |studio, cx| {
+                            studio.open_field_list(one_field::UNITS, *open, window, cx);
                         });
-                    });
-                })
+                    },
+                    move |key, window, cx| {
+                        let unit = { key.parse::<usize>().ok() }.and_then(|key| units.get(key));
+                        let Some(unit) = unit.cloned() else { return };
+                        let studio = studio.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = studio.update(cx, |studio, cx| {
+                                studio.open_field_list(one_field::UNITS, false, window, cx);
+                                unit.stage(studio, theme, window, cx);
+                            });
+                        });
+                    },
+                ))
                 .into_any_element(),
         )
     }

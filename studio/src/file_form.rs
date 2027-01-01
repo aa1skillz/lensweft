@@ -10097,8 +10097,7 @@ impl Studio {
                                 let button = Self::data_button(button, theme, locale);
                                 self.field_list(form, i, button, offered, cx).into_any_element()
                             } else if lists {
-                                self.field_list(form, i, button, offered, cx)
-                                    .sx(|shell| shell.w_full().items_stretch())
+                                self.field_list(form, i, button.w_full(), offered, cx)
                                     .into_any_element()
                             } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.

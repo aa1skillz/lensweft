@@ -1,7 +1,7 @@
 //! One control for each field: the text itself, with a small button in it that
 //! takes data from an earlier step, or a list to choose from.
 use super::*;
-use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
+use crate::ui::menu::{self, Choice};
 
 /// The one unit that a date can be moved by.
 const DAY: &str = "day";
@@ -287,52 +287,58 @@ impl Studio {
         trigger: Stateful<Div>,
         offered: Vec<(Picked, SharedString)>,
         cx: &Context<Self>,
-    ) -> Dropdown {
-        let theme = self.theme();
+    ) -> Div {
         let small = form.rows[at].is_typed();
         let picked = form.rows[at].picked();
         let chosen = offered.iter().position(|(one, _)| *one == picked);
         let items = { offered.iter().enumerate() }
-            .map(|(at, (_, words))| MenuItem::new(at.to_string(), words.clone()))
+            .map(|(at, (_, words))| {
+                Some(Choice {
+                    key: at.to_string().into(),
+                    label: words.clone(),
+                    checked: chosen == Some(at),
+                })
+            })
             .collect();
         let focus = form.rows[at].focus.clone();
         let studio = cx.entity().downgrade();
         let toggled = studio.clone();
-        Dropdown::new(
-            SharedString::from(format!("field-list-{at}")),
-            trigger,
-            items,
-            form.open == Some(at),
-        )
-        .placement(match small {
-            true => DropdownPlacement::BottomEnd,
-            false => DropdownPlacement::BottomStart,
-        })
-        .selection_mode(herogpui_components::SelectionMode::Single)
-        .indicator_content(move |_, on, _| crate::studio::library::check(theme, on))
-        .selected_keys(chosen.map(|at| at.to_string()))
-        .on_open_change(move |open, window, cx| {
-            let _ = toggled.update(cx, |studio, cx| {
-                studio.open_field_list(at, *open, window, cx)
-            });
-        })
-        .on_action(move |key, window, cx| {
-            let picked = { key.parse::<usize>().ok() }.and_then(|key| offered.get(key));
-            let Some((picked, _)) = picked.cloned() else {
-                return;
-            };
-            let (studio, focus) = (studio.clone(), focus.clone());
-            // The list goes with the press, so its end asks for no focus.
-            let _ = studio.update(cx, |studio, _| studio.field_list_is_done());
-            // The stock menu moves the keyboard while it closes. It goes back
-            // to the field afterwards.
-            window.defer(cx, move |window, cx| {
-                let _ = studio.update(cx, |studio, cx| {
-                    let intent = BindingChoiceIntent::Pick(picked);
-                    studio.stage_binding_choice(at, &focus, intent, window, cx);
-                });
-            });
-        })
+        let opener = focus.clone();
+        div()
+            .when(!small, |frame| frame.w_full())
+            .key_context(crate::ui::KIT_SURFACE)
+            .child(menu::choices(
+                format!("field-list-{at}"),
+                (trigger, &opener),
+                match small {
+                    true => gpui::Anchor::TopRight,
+                    false => gpui::Anchor::TopLeft,
+                },
+                form.open == Some(at),
+                items,
+                move |open, window, cx| {
+                    let _ = toggled.update(cx, |studio, cx| {
+                        studio.open_field_list(at, *open, window, cx)
+                    });
+                },
+                move |key, window, cx| {
+                    let picked = { key.parse::<usize>().ok() }.and_then(|key| offered.get(key));
+                    let Some((picked, _)) = picked.cloned() else {
+                        return;
+                    };
+                    let (studio, focus) = (studio.clone(), focus.clone());
+                    // The list goes with the press, so its end asks for no focus.
+                    let _ = studio.update(cx, |studio, _| studio.field_list_is_done());
+                    // The stock menu moves the keyboard while it closes. It goes back
+                    // to the field afterwards.
+                    window.defer(cx, move |window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            let intent = BindingChoiceIntent::Pick(picked);
+                            studio.stage_binding_choice(at, &focus, intent, window, cx);
+                        });
+                    });
+                },
+            ))
     }
 
     /// An answer was chosen. What it does next gives the focus its place.
