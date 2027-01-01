@@ -23,3 +23,11 @@ validation. The owner-approved CVI-DATE-BOUNDARY-WIRE-PROPOSAL adds only
 reference archive and schema are unchanged. The two case-sensitive Text
 values are `start_of_month` and `end_of_month`, with no default or
 migration. Collision, paper, method and button choices remain unconfirmed.
+
+For form presentation, use `form_input_choices(id, version, key)`. It also
+knows the literal sets admitted by narrower runtime and editor profiles.
+In particular, a fixed collision policy in an inert editor profile says
+nothing about the adapter. Existing validators still see the original
+`Field.choices`. Check the additional generated table without the archive
+with `python3 -B generate.py --forms-only --check`. The archive command
+regenerates both files and accepts `--check` for a byte comparison.

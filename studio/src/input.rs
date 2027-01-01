@@ -18,6 +18,7 @@ use crate::style::{Theme, metrics};
 actions!(
     text_input,
     [
+        UndoStageEdit,
         NewLine,
         AcceptTextPart,
         PreviousLine,
@@ -55,6 +56,47 @@ fn inserted_text(text: &str, multiline: bool) -> Cow<'_, str> {
     }
 }
 
+/// The marked ranges are derived from the current draft, never stored in it.
+pub(crate) enum StageInk {
+    Plain,
+    Main,
+    Trim,
+    Pattern(gpui::WeakEntity<TextInput>),
+    Filename,
+}
+
+impl StageInk {
+    fn spans(&self, text: &str, cx: &App) -> Vec<Range<usize>> {
+        if text.len() > lensweft_runtime::portable_text::MAX_TEXT_BYTES {
+            return vec![];
+        }
+        match self {
+            Self::Trim => {
+                let start = text.len() - text.trim_start().len();
+                vec![0..start, start + text.trim().len()..text.len()]
+            }
+            Self::Pattern(other) => {
+                let Some(other) = other.upgrade() else {
+                    return vec![];
+                };
+                let part = other.read(cx);
+                if part.is_composing() || part.value().is_empty() {
+                    return vec![];
+                }
+                text.match_indices(part.value())
+                    .map(|(i, m)| i..i + m.len())
+                    .collect()
+            }
+            Self::Filename => text
+                .char_indices()
+                .filter(|(_, c)| c.is_control() || r#"<>:"/\|?*"#.contains(*c))
+                .map(|(i, c)| i..i + c.len_utf8())
+                .collect(),
+            _ => vec![],
+        }
+    }
+}
+
 pub struct TextInput {
     theme: Theme,
     focus_handle: FocusHandle,
@@ -78,6 +120,11 @@ pub struct TextInput {
     /// One line that grows with the text, up to four.
     grows: bool,
     inline_slot: bool,
+    navigation_focus: bool,
+    stage_number: Option<f32>,
+    result_name: Option<crate::style::Family>,
+    stage: Option<StageInk>,
+    history: Vec<(SharedString, Range<usize>, bool)>,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -99,6 +146,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("ctrl-z", UndoStageEdit, Some("StageInput")),
         KeyBinding::new("ctrl-a", SelectAll, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-c", Copy, context),
@@ -137,6 +185,11 @@ impl TextInput {
             fit_lines: false,
             grows: false,
             inline_slot: false,
+            navigation_focus: false,
+            stage_number: None,
+            result_name: None,
+            stage: None,
+            history: Vec::new(),
             field: None,
             lead: 12.,
             align_start_at_rest: false,
@@ -452,6 +505,7 @@ impl TextInput {
         if self.is_composing() || self.value() == value {
             return;
         }
+        self.history.clear();
         self.content = value.to_owned().into();
         self.retire_diagnostic_caret();
         self.selected_range = value.len()..value.len();
@@ -480,6 +534,7 @@ impl TextInput {
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
         } else {
@@ -488,6 +543,7 @@ impl TextInput {
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
         if self.selected_range.is_empty() {
             self.move_to(self.next_boundary(self.selected_range.end), window, cx);
         } else {
@@ -580,6 +636,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.navigation_focus = false;
         self.is_selecting = true;
 
         if event.modifiers.shift {
@@ -656,6 +713,56 @@ impl TextInput {
 
     pub(crate) fn dismiss_query(&mut self) {
         self.typed_brace = None;
+    }
+
+    pub(crate) fn navigated(&mut self, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
+        cx.notify();
+    }
+
+    pub(crate) fn set_stage_number(&mut self, size: f32) {
+        self.stage_number = Some(size);
+    }
+
+    fn remember_stage_edit(&mut self) {
+        if self.stage.is_none() || self.is_composing() {
+            return;
+        }
+        if self.content.len() > lensweft_runtime::portable_text::MAX_TEXT_BYTES {
+            self.history.clear();
+            return;
+        }
+        if self.history.len() == 32 {
+            self.history.remove(0);
+        }
+        self.history.push((
+            self.content.clone(),
+            self.selected_range.clone(),
+            self.selection_reversed,
+        ));
+    }
+    fn undo_stage_edit(&mut self, _: &UndoStageEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        if let Some((text, selection, reversed)) = self.history.pop() {
+            self.content = text;
+            self.selected_range = selection;
+            self.selection_reversed = reversed;
+            self.typed_brace = None;
+            self.retire_diagnostic_caret();
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn stage_ink(&mut self, ink: StageInk) {
+        self.stage = Some(ink);
+    }
+
+    pub(crate) fn result_name(mut self, family: crate::style::Family) -> Self {
+        self.result_name = Some(family);
+        self
     }
 
     pub(crate) fn set_inline_slot(&mut self, inline: bool) {
@@ -899,6 +1006,7 @@ impl EntityInputHandler for TextInput {
                 .then_some(query.start..range.start + new_text.len())
             })
         };
+        self.remember_stage_edit();
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()
             + &self.content[range.end..])
@@ -927,6 +1035,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
+        self.remember_stage_edit();
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()
             + &self.content[range.end..])
@@ -1078,6 +1187,12 @@ impl Element for TextElement {
             || input.is_composing();
         let cursor = input.cursor_offset();
         let content = input.content.as_ref();
+        let highlights = input
+            .stage
+            .as_ref()
+            .filter(|_| !input.is_composing())
+            .map(|ink| ink.spans(content, cx))
+            .unwrap_or_default();
         // Keep byte offsets in the original literal, including CRLF. Shape
         // only the visible rows and scroll them with the caret.
         let first = if input.multiline {
@@ -1144,6 +1259,37 @@ impl Element for TextElement {
                 .into_iter()
                 .filter(|run| run.len > 0)
                 .collect()
+            } else if !highlights.is_empty() && !content.is_empty() {
+                let tone = input.theme.tone(crate::style::Family::File);
+                let mut runs = Vec::new();
+                let mut last = 0;
+                for range in &highlights {
+                    let a = local(range.start);
+                    let b = local(range.end);
+                    if a >= b {
+                        continue;
+                    }
+                    if a > last {
+                        runs.push(TextRun {
+                            len: a - last,
+                            ..run.clone()
+                        });
+                    }
+                    runs.push(TextRun {
+                        len: b - a,
+                        color: rgb(tone.ink).into(),
+                        background_color: Some(rgb(tone.fill).into()),
+                        ..run.clone()
+                    });
+                    last = b;
+                }
+                if last < display_text.len() {
+                    runs.push(TextRun {
+                        len: display_text.len() - last,
+                        ..run
+                    });
+                }
+                runs
             } else {
                 vec![run]
             };
@@ -1154,7 +1300,9 @@ impl Element for TextElement {
                 .shape_line(display_text, font_size, &runs, None);
 
             let cursor_pos = line.x_for_index(local(cursor));
-            let x = if active && keep_caret_visible {
+            let x = if input.stage_number.is_some() && line.width + px(4.) < bounds.size.width {
+                bounds.left() + (bounds.size.width - line.width) * 0.5
+            } else if active && keep_caret_visible {
                 bounds.left() - (cursor_pos + px(3.) - bounds.size.width).max(px(0.))
             } else {
                 bounds.left()
@@ -1278,7 +1426,13 @@ impl Render for TextInput {
             .w_full()
             .px_2()
             .overflow_hidden()
-            .key_context(if self.logical_line_navigation {
+            .key_context(if self.stage.is_some() && self.logical_line_navigation {
+                "PickerInput StageInput MultilineInput LogicalLineTextInput"
+            } else if self.stage.is_some() && self.multiline {
+                "PickerInput StageInput MultilineInput"
+            } else if self.stage.is_some() {
+                "PickerInput StageInput"
+            } else if self.logical_line_navigation {
                 "PickerInput MultilineInput LogicalLineTextInput"
             } else if self.multiline {
                 "PickerInput MultilineInput"
@@ -1287,6 +1441,7 @@ impl Render for TextInput {
             })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::undo_stage_edit))
             .on_action(cx.listener(Self::new_line))
             .on_action(
                 cx.listener(|this, _: &PreviousLine, window, cx| this.move_line(false, window, cx)),
@@ -1326,9 +1481,57 @@ impl Render for TextInput {
             .when_else(
                 self.inline_slot,
                 |el| el.border_0().px_0(),
-                |el| el.focus(move |style| theme.typing(style)),
+                |el| {
+                    el.when(
+                        self.result_name.is_none()
+                            && self.stage.is_none()
+                            && self.stage_number.is_none(),
+                        |el| el.focus(move |style| theme.typing(style)),
+                    )
+                },
             )
+            .when_some(self.stage.as_ref(), |el, ink| {
+                el.bg(rgb(theme.panel))
+                    .border_color(gpui::transparent_black())
+                    .when(!matches!(ink, StageInk::Plain), |el| el.text_size(px(16.)))
+                    .when(
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
+            .when_some(self.result_name, |el, family| {
+                let tone = theme.tone(family);
+                el.h(px(28.))
+                    .bg(rgb(tone.fill))
+                    .text_color(rgb(tone.ink))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_color(gpui::transparent_black())
+                    .when(
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
             .line_height(px(20.))
+            .when_some(self.stage_number, |el, size| {
+                let digits = self.content.chars().count().max(1) as f32;
+                let font = (130. / digits).clamp(15., size);
+                el.h(px(size + 18.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(font))
+                    .line_height(px(font + 6.))
+                    .border_color(gpui::transparent_black())
+                    .bg(rgb(theme.panel))
+                    .when(
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
             .when_else(
                 summary.is_some(),
                 |input| {

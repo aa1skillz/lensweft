@@ -82,6 +82,8 @@ mod saved_fields;
 mod saved_values;
 #[path = "file_form/shared_field_edit.rs"]
 mod shared_field_edit;
+#[path = "ui/form_controls/stages.rs"]
+mod stages;
 #[path = "file_form/step_form.rs"]
 mod step_form;
 #[path = "step_rows_view.rs"]
@@ -2799,6 +2801,8 @@ pub(super) struct BindingForm {
     saved_local: Option<saved_local_ui::SavedLocal>,
     /// Set while a Properties row, not the dialog, shows this form.
     inline: Option<Box<inline_edit::Visit>>,
+    date_stage: Option<stages::DateStage>,
+    questions: Option<stages::Questions>,
     typed_data: Vec<gpui::Subscription>,
     /// The field whose list is open.
     open: Option<usize>,
@@ -3303,7 +3307,12 @@ impl BindingForm {
 
     /// Leaving ends a composition with the text it shows, as any field does.
     pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Studio>) {
-        for input in self.rows.iter().filter_map(Row::literal) {
+        for input in self
+            .rows
+            .iter()
+            .filter_map(Row::literal)
+            .chain(self.questions.iter().flat_map(|q| q.inputs()))
+        {
             if input.read(cx).is_composing() {
                 input.update(cx, |input, cx| {
                     gpui::EntityInputHandler::unmark_text(input, window, cx);
@@ -3313,6 +3322,16 @@ impl BindingForm {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
+        if self
+            .questions
+            .as_ref()
+            .is_some_and(|q| q.active(cx) && q.inputs().any(|i| i.read(cx).is_composing()))
+        {
+            return true;
+        }
+        if self.date_stage.as_ref().is_some_and(|s| s.composing(cx)) {
+            return true;
+        }
         if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
             return local.name.read(cx).is_composing();
         }
@@ -3441,7 +3460,18 @@ impl BindingForm {
 
     /// What takes the keyboard in one row, in its order.
     fn row_controls(&self, index: usize, row: &Row, cx: &App) -> Vec<FocusHandle> {
+        if index == 0
+            && let Some(q) = &self.questions
+            && q.active(cx)
+        {
+            return q.inputs().map(|i| i.focus_handle(cx)).collect();
+        }
         let mut controls = Vec::new();
+        if let Some(stage) = &self.date_stage
+            && index == 1
+        {
+            return vec![stage.number_focus(cx)];
+        }
         if let Some(web) = &row.web_connection {
             controls.extend(web.controls(row));
             return controls;
@@ -3503,6 +3533,20 @@ impl BindingForm {
             controls.extend(focuses.iter().cloned());
         }
         controls
+    }
+
+    pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {
+        for row in &self.rows {
+            if let Some(input) = row
+                .active_local()
+                .map(|own| &own.name)
+                .or_else(|| row.shown_input())
+                && input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.navigated(cx));
+                break;
+            }
+        }
     }
 
     /// Where the keyboard starts.
@@ -3648,6 +3692,15 @@ impl BindingForm {
     /// Never focus a retired chooser when the Literal is the actual control.
     fn focus_refused_row(&self, index: usize, window: &mut Window, cx: &mut Context<Studio>) {
         let row = &self.rows[index];
+        if index == 0
+            && let Some(q) = &self.questions
+            && q.active(cx)
+            && let Some(i) = q.inputs().next()
+        {
+            window.focus(&i.focus_handle(cx), cx);
+            self.reveal_row(0);
+            return;
+        }
         if let Some(target) = &row.browser_target {
             window.focus(&target.refused_focus(cx), cx);
         } else if let Some(projection) = &row.projection {
@@ -3658,6 +3711,10 @@ impl BindingForm {
             .filter(|_| self.path_browse.has_file_rows(index))
         {
             window.focus(focus, cx);
+        } else if let Some(stage) = &self.date_stage
+            && index == 1
+        {
+            window.focus(&stage.number_focus(cx), cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -7675,6 +7732,8 @@ impl Studio {
             reveal_control: Rc::default(),
             saved_local,
             inline: None,
+            date_stage: None,
+            questions: None,
             typed_data: Vec::new(),
             open: None,
         };
@@ -7704,7 +7763,26 @@ impl Studio {
                 .iter_mut()
                 .for_each(|row| row.start_with_usual(cx));
         }
+        if one_field::lists() && form.batch.is_none() {
+            let size = match (form.entry.id, form.entry.version) {
+                ("system.wait", 2) if form.wait_display_units.is_some() => Some(44.),
+                ("number.compare", 1) if form.rows.len() >= 3 => Some(22.),
+                _ => None,
+            };
+            if let Some(size) = size {
+                for row in form.rows.iter().take(2) {
+                    if let Some(editor) = &row.input {
+                        editor
+                            .entity()
+                            .update(cx, |input, _| input.set_stage_number(size));
+                    }
+                }
+            }
+        }
         form.watch_for_data(window, cx);
+        stages::prepare(&form, cx);
+        form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
+        form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
             for input in form.rows.iter().filter_map(|row| row.input.as_ref()) {
                 input.entity().update(cx, |input, _| input.grow_with_text());
@@ -8037,6 +8115,9 @@ impl Studio {
             }
             picker.error = None;
             window.focus(&focus, cx);
+            if matches!(form.entry.id, "text.replace" | "text.split") {
+                stages::prepare(form, cx);
+            }
             form.reveal_focus(window, cx);
             cx.notify();
             return;
@@ -9059,6 +9140,7 @@ impl Studio {
         &self,
         form: &BindingForm,
         field_cap: Pixels,
+        window: &Window,
         locale: Locale,
         theme: Theme,
         cx: &Context<Self>,
@@ -9226,7 +9308,21 @@ impl Studio {
             "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
+        let mut mounted = stages::Mounted::default();
+        if lists && !batch {
+            let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
+            body = body
+                .when(view.is_some() && !grouped, |el| el.pt_0().gap(px(8.)))
+                .children(view);
+            mounted = fields;
+        }
         for (i, row) in form.rows.iter().enumerate() {
+            if mounted.mounts(row.field) {
+                if i > 0 {
+                    body = body.child(div().hidden());
+                }
+                continue;
+            }
             let offered = match lists {
                 true => self.offered(form, i, locale),
                 false => Vec::new(),
@@ -9384,7 +9480,23 @@ impl Studio {
             } else {
                 name
             };
+            let segments = if lists && !batch && row.input.is_none() {
+                stages::segments(form, i, locale, theme, cx)
+            } else {
+                None
+            };
+            let setting = segments.is_none()
+                && lists
+                && !batch
+                && !grouped
+                && row.fixed_choices() > 1
+                && row.input.is_none()
+                && row.choices.is_empty()
+                && row.field.role == FieldRole::Input;
             let mut line = field_anatomy::row()
+                .when(setting, |line| {
+                    line.flex_row().items_center().justify_between().gap_2()
+                })
                 .debug_selector(move || format!("r4-config-field-row-{i}"))
                 .on_key_down(cx.listener(move |studio, event, window, cx| {
                     studio.data_by_key(i, event, window, cx);
@@ -9465,8 +9577,12 @@ impl Studio {
                 body = body.child(div().hidden());
                 continue;
             }
-            if let Some(words) = row.only_answer(form.entry.id, locale) {
-                body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+            if row.only_answer(form.entry.id, locale).is_some() {
+                body = body.child(div().hidden());
+                continue;
+            }
+            if let Some(segments) = segments {
+                body = body.child(line.child(segments));
                 continue;
             }
             if let Some(files) = self.file_rows(form, i, theme, cx) {
@@ -10097,8 +10213,9 @@ impl Studio {
                                 let button = Self::data_button(button, theme, locale);
                                 self.field_list(form, i, button, offered, cx).into_any_element()
                             } else if lists {
-                                self.field_list(form, i, button.w_full(), offered, cx)
-                                    .into_any_element()
+                                let button=button.w_full().when(setting,|el|el.border_0().bg(rgb(theme.panel)));
+                                let list=self.field_list(form,i,button,offered,cx);
+                                if setting {div().w(px(146.)).min_w_0().child(list).into_any_element()} else {list.into_any_element()}
                             } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()
@@ -10534,6 +10651,7 @@ impl Studio {
     ) -> impl IntoElement + use<> {
         let locale = self.locale;
         configuration_header::Header {
+            tile: self.comparison_tile(entry, theme),
             entry,
             authored: draft
                 .selected_node()

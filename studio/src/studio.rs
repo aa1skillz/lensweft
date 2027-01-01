@@ -2685,6 +2685,9 @@ impl Studio {
                 }
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
+            if let Phase::Bindings(form) = &picker.phase {
+                form.navigated(window, cx);
+            }
             if picker.searching() {
                 let results = picker.search_results(cx);
                 if let Some(index) = results
@@ -6188,7 +6191,7 @@ impl Studio {
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, height, locale, theme, cx))
+                    form.child(self.binding_fields(bindings, height, window, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
@@ -6216,7 +6219,14 @@ impl Studio {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI))),
                         )
-                        .child(self.log_insert_controls(form, theme, cx)),
+                        .child(
+                            div()
+                                .pl_3()
+                                .border_l_2()
+                                .border_color(rgb(theme.border))
+                                .text_size(px(17.))
+                                .child(self.log_insert_controls(form, theme, cx)),
+                        ),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
@@ -6245,6 +6255,7 @@ impl Studio {
                     .children(self.discard_button(picker, theme, cx))
                     .child(
                         crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .when(hosted, |el| el.border_0())
                             .debug_selector(move || {
                                 let id = if asked { "form-keep" } else { "cancel-insert" };
                                 id.into()

@@ -607,6 +607,13 @@ macro_rules! assets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
                 Ok(match path {
                     $($path => Some(Cow::Borrowed(include_bytes!(concat!("../assets/", $path)))),)+
+                    // Calendar and NumberInput icons from the pinned Kit bundle.
+                    "icons/chevron-left.svg" => Some(Cow::Borrowed(include_bytes!(
+                        "../../.gpui-kit/crates/assets/assets/icons/chevron-left.svg"
+                    ))),
+                    "icons/minus.svg" => Some(Cow::Borrowed(include_bytes!(
+                        "../../.gpui-kit/crates/assets/assets/icons/minus.svg"
+                    ))),
                     _ => None,
                 })
             }
