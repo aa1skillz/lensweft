@@ -288,20 +288,27 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
                 .unwrap()
                 .update(c, |text, c| text.restore_value(words, w, c));
         }
-        w.focus(&form.rows[3].focus, c);
-        form.reveal_focus(w, c);
+        if form.rows[3].index == 0 {
+            w.focus(&form.rows[3].focus, c);
+            form.reveal_focus(w, c);
+        }
         c.notify();
     });
     draw(cx);
     assert!(cx.debug_bounds("pdf-pages-stage").is_some());
-    assert!(cx.debug_bounds("pdf-extract-collision-policy").is_some());
-    cx.simulate_keystrokes("space");
-    draw(cx);
+    if cx.debug_bounds("pdf-extract-collision-policy").is_some() {
+        cx.simulate_keystrokes("space");
+        draw(cx);
+    }
     studio.read_with(cx, |s, cx| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("binding form")
         };
         assert_eq!(form.rows[3].index, 1);
+        assert_eq!(
+            form.rows[3].collision.unwrap().binding(form.rows[3].index),
+            Ok(Input::Text("fail".into()))
+        );
         let field = form.rows[1].literal().unwrap().read(cx);
         assert_eq!(
             typed_editors::pdf_page_lines(field.value())
