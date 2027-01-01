@@ -365,7 +365,13 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "data-tab");
     assert!(cx.debug_bounds("data-page").is_some());
-    for words in ["Inputs", "Outputs", "Data", "Orders, Table", "Note, Text"] {
+    for words in [
+        "Asks for",
+        "Gives back",
+        "Data",
+        "Orders, Table",
+        "Note, Text",
+    ] {
         assert!(says(cx, words), "{words}");
     }
     assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
@@ -2069,3 +2075,6 @@ fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext
         assert_eq!(draft.editor().undo_depth(), 1);
     });
 }
+
+#[path = "data_page_frame.rs"]
+mod frame;

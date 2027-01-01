@@ -32,16 +32,8 @@ pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str 
 }
 
 pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
-    match ty {
-        Scalar::DataTable => (Icon::Table, Family::Table),
-        Scalar::FilePath | Scalar::FolderPath => (Icon::File, Family::File),
-        Scalar::Date => (Icon::Calendar, Family::Neutral),
-        Scalar::Integer => (Icon::Hash, Family::Number),
-        Scalar::Boolean => (Icon::Branch, Family::Logic),
-        Scalar::List => (Icon::List, Family::Logic),
-        Scalar::Json | Scalar::Record => (Icon::Json, Family::Text),
-        _ => (Icon::FormatText, Family::Text),
-    }
+    let tile = variables::type_tile(ty);
+    (tile.icon, tile.family)
 }
 
 impl Reading {
@@ -277,24 +269,18 @@ impl Studio {
                 continue;
             }
             let words = match group {
-                Part::Tables => say(locale, "Tables", "Bảng"),
-                Part::Asked => say(locale, "Inputs", "Đầu vào"),
+                Part::Asked => say(locale, "Asks for", "Cần cung cấp"),
                 Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
-                Part::Variables => say(locale, "Other values", "Giá trị khác"),
-                Part::Outputs => say(locale, "Outputs", "Đầu ra"),
+                Part::Variables => say(locale, "In this workflow", "Trong quy trình này"),
+                Part::Outputs => say(locale, "Gives back", "Trả về"),
                 Part::Unused => say(locale, "Not used", "Không dùng đến"),
             };
-            let quantity = Parts::new(theme, Density::Compact).caption(locale.quantity(count));
             // A search shows what it found, so there is nothing to close.
             let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
             let label = if closes {
                 self.unused_button(page, words, count, open, theme, cx)
             } else {
                 heading(words, theme)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(quantity)
             };
             // The names are what one reads. A heading only parts them, and what
             // it can add is one small button at its end.
@@ -336,6 +322,10 @@ impl Studio {
                 let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
                 let detail =
                     on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
+                let preview = (!on
+                    && row.1 == Some(say(locale, "in", "vào"))
+                    && variable.ty == Scalar::DataTable)
+                    .then(|| self.data_samples(&variable.id, theme));
                 // One child for each name, as the list scrolls to them by number.
                 list = list.child(
                     div()
@@ -343,8 +333,15 @@ impl Studio {
                         .flex_none()
                         .flex_col()
                         .min_w_0()
+                        .when(on, |group| {
+                            group
+                                .group("chosen-data")
+                                .rounded(px(10.))
+                                .bg(rgb(theme.selection))
+                        })
                         .child(item)
-                        .children(detail),
+                        .children(detail)
+                        .children(preview),
                 );
             }
             at += count;
@@ -464,6 +461,61 @@ impl Studio {
         Some(results::current_table(&report, id)?.rows)
     }
 
+    /// A bounded preview of the table the selected step reads. Never reopen its file.
+    fn data_samples(&self, id: &Id, theme: Theme) -> Div {
+        let root = div()
+            .flex()
+            .flex_col()
+            .ml(px(18.))
+            .border_l_1()
+            .border_color(rgb(theme.border))
+            .pl_3();
+        let Some((report, at)) = self.kept_table(id) else {
+            return root;
+        };
+        let sample = |name: &str, ty: Scalar, cell: Option<&String>| {
+            let tile = variables::type_tile(ty);
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .pr_2()
+                .child(tile.icon.glyph(theme.tone(tile.family).ink).size(px(15.)))
+                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .when_some(cell, |row, value| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.45))
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(run_results::readable(value)),
+                    )
+                })
+        };
+        let root = root.when(self.last_run_is_old(), |v| v.opacity(0.65));
+        if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
+            let cells = table.rows().first().map(|r| r.cells()).unwrap_or_default();
+            return root.children(
+                table
+                    .columns()
+                    .take(FEW_COLUMNS)
+                    .enumerate()
+                    .map(|(i, col)| sample(col.name, col.ty, cells.get(i))),
+            );
+        }
+        if let Some(Cells::Few { names, rows }) = results::first_cells(&report, id) {
+            return root.children(
+                names.iter().take(FEW_COLUMNS).enumerate().map(|(i, name)| {
+                    sample(name, Scalar::Text, rows.first().and_then(|r| r.get(i)))
+                }),
+            );
+        }
+        root
+    }
+
     fn data_item(
         &self,
         page: &Page,
@@ -504,15 +556,12 @@ impl Studio {
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        // Keep the full type in the accessible name and the detail pane.
-        let shown = match (shown, variable.ty, self.locale) {
-            (Some(value), _, _) => value,
-            (None, Scalar::List, Locale::Vi) => "DS văn bản".into(),
-            _ => caption,
+        let shown = if variable.ty == Scalar::DataTable {
+            self.data_rows(&id).filter(|_| !opened).map(|_| caption)
+        } else {
+            self.data_last_value(&id).or(shown)
         };
         let (icon, family) = type_tile(variable.ty);
-        // The same ink as its thread on the canvas.
-        let thread = self.thread_ink(&id, theme);
         let lit = id.clone();
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
@@ -526,62 +575,67 @@ impl Studio {
             .aria_selected(on)
             .aria_expanded(opened)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
-            .when(on, |row| row.bg(rgb(theme.selection)))
+            .hover(move |row| row.bg(rgb(if opened { theme.selection } else { theme.hover })))
             .h_auto()
-            .min_h(px(ITEM))
+            .min_h(px(34.))
             .w_full()
             .flex_none()
             .px_2()
-            .gap(px(10.))
-            .child(
-                icon.glyph(thread.unwrap_or(theme.tone(family).ink))
-                    .flex_none(),
+            .gap_2()
+            .when(
+                role == Some(say(self.locale, "out", "ra")) && !opened,
+                |row| row.opacity(0.68),
             )
-            .on_hover(cx.listener(move |s, on: &bool, _, cx| s.light_table(&lit, *on, cx)))
+            .child(
+                Parts::new(theme, Density::Compact)
+                    .tile(icon, family)
+                    .size(px(21.))
+                    .rounded(px(5.)),
+            )
+            .on_hover(cx.listener(move |s, on: &bool, _, cx| {
+                if let Some(page) = &mut s.data.0 {
+                    if *on {
+                        page.hovered = Some(lit.clone());
+                    } else if page.hovered.as_ref() == Some(&lit) {
+                        page.hovered = None;
+                    }
+                }
+                s.light_table(&lit, *on, cx);
+                cx.notify();
+            }))
             .py_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .when(on, |name| {
-                                name.debug_selector(|| "data-title".into())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .child(variable.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(px(metrics::CAPTION))
-                            .line_height(px(metrics::CAPTION_LINE))
-                            .text_color(rgb(theme.muted))
-                            .when(before, |line| {
-                                let mark = Icon::Clock.glyph(theme.muted);
-                                line.child(
-                                    div()
-                                        .debug_selector(|| "data-from-before".into())
-                                        .flex_none()
-                                        .child(mark.size(px(12.))),
-                                )
-                            })
-                            .child(div().min_w_0().truncate().child(shown)),
-                    ),
+                    .when(!opened, |name| name.truncate())
+                    .when(opened, |name| name.whitespace_normal())
+                    .when(on, |name| {
+                        name.debug_selector(|| "data-title".into())
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(variable.name.clone()),
             )
-            .children(role.map(|role| {
-                div()
-                    .debug_selector(|| "data-role".into())
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(thread.unwrap_or(theme.muted)))
-                    .child(role)
-            }))
+            .when(before, |line| {
+                line.child(
+                    div()
+                        .debug_selector(|| "data-from-before".into())
+                        .flex_none()
+                        .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                )
+            })
+            .when_some(shown, |line, value| {
+                line.child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(0.45))
+                        .truncate()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .when(before, |v| v.opacity(0.7))
+                        .child(value),
+                )
+            })
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
                     return;
@@ -643,7 +697,10 @@ impl Studio {
                 .button("data-rename", Button::Icon, words, Some(Icon::Edit))
                 .debug_selector(|| "data-rename".into())
                 .flex_none()
-                .track_focus(&page.rename);
+                .track_focus(&page.rename)
+                .opacity(0.)
+                .group_hover("chosen-data", |s| s.opacity(1.))
+                .focus_visible(|s| s.opacity(1.));
             in_memory_run::pressed(rename, cx, move |s, w, c| {
                 s.start_data_name(Some(id.clone()), w, c);
             })
@@ -700,9 +757,9 @@ impl Studio {
                     .children(pin),
             )
             .children(self.saved_value_view(page, variable, theme, cx))
+            .child(self.data_around(draft, all, variable, theme, cx))
             .children(rows.map(|rows| div().flex().child(rows)))
             .children(self.data_body(page, variable, theme, cx))
-            .child(self.data_around(draft, all, variable, theme, cx))
             .children(
                 self.delete_port_button(page, variable, theme, cx)
                     .map(|delete| div().flex().pt_2().ml(px(-8.)).child(delete)),
@@ -1137,7 +1194,6 @@ impl Studio {
             parts.swap(0, 1);
         }
         for (words, steps, id) in parts {
-            around = around.child(heading(words, theme).pt_2().pb_1());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
                 let none = match (id, part(draft.document(), all, variable)) {
@@ -1159,7 +1215,25 @@ impl Studio {
                 );
             }
             for (place, node) in steps.iter().enumerate() {
-                around = around.child(self.data_step((id, place), draft, node, theme, cx));
+                around = around.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(words),
+                        )
+                        .child(div().min_w_0().flex_1().child(self.data_step(
+                            (id, place),
+                            draft,
+                            node,
+                            theme,
+                            cx,
+                        ))),
+                );
             }
         }
         around

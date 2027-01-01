@@ -324,6 +324,7 @@ struct Page {
     saved: Option<saved::SavedField>,
     /// The steps of the chosen one stand out, because a person chose it.
     lit: bool,
+    hovered: Option<Id>,
 }
 
 #[derive(Default)]
@@ -342,7 +343,6 @@ struct Bookmark {
 /// The parts of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
-    Tables,
     Asked,
     /// Given like the ones above, by the file.
     Config,
@@ -353,8 +353,7 @@ enum Part {
 }
 
 impl Part {
-    const ORDER: [Self; 6] = [
-        Self::Tables,
+    const ORDER: [Self; 5] = [
         Self::Asked,
         Self::Config,
         Self::Variables,
@@ -377,7 +376,6 @@ fn part(document: &WorkflowDocument, uses: &HashMap<&Id, Uses<'_>>, variable: &V
         (Scope::Input, _) => Part::Asked,
         (Scope::Output, _) => Part::Outputs,
         _ if !uses.contains_key(&variable.id) => Part::Unused,
-        (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
 }
@@ -397,31 +395,37 @@ fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
 
 type Row<'a> = (Part, &'a Variable);
 
-/// The variables in the order of the list. The table that the steps end in
-/// leads: it is what most people come for.
+/// Locals follow their first writer, including nested steps. Ties keep declaration order.
 fn listed(draft: &Draft) -> Vec<Row<'_>> {
     let document = draft.document();
     let uses = uses(document);
-    let variables = document.variables();
-    let is_table = |id: &Id| {
-        variables
-            .iter()
-            .any(|one| one.id == *id && one.ty == Scalar::DataTable)
-    };
-    // The steps that make a table out of another one.
-    let makers: HashSet<&Id> = { uses.iter() }
-        .filter(|(id, _)| is_table(id))
-        .flat_map(|(_, uses)| uses.writers.iter().map(|node| node.id()))
-        .collect();
-    let goes_on = |variable: &Variable| {
-        uses.get(&variable.id).is_none_or(|uses| {
-            uses.writers.is_empty() || uses.readers.iter().any(|node| makers.contains(node.id()))
-        })
-    };
-    let mut all: Vec<_> = { variables.iter() }
+    let mut pending: Vec<_> = document.body().iter().rev().collect();
+    let mut ranks = HashMap::new();
+    while let Some(node) = pending.pop() {
+        ranks.insert(node.id(), ranks.len());
+        let arms: Vec<_> = node.arms().collect();
+        pending.extend(
+            arms.into_iter()
+                .rev()
+                .flat_map(|(_, nodes)| nodes.iter().rev()),
+        );
+    }
+    let mut all: Vec<_> = document
+        .variables()
+        .iter()
         .map(|variable| (part(document, &uses, variable), variable))
         .collect();
-    all.sort_by_key(|(part, variable)| (*part, *part == Part::Tables && goes_on(variable)));
+    all.sort_by_key(|(part, variable)| {
+        let rank = (*part == Part::Variables)
+            .then(|| {
+                uses.get(&variable.id)?
+                    .writers
+                    .first()
+                    .and_then(|n| ranks.get(n.id()).copied())
+            })
+            .flatten();
+        (*part, rank)
+    });
     all
 }
 
@@ -583,6 +587,7 @@ impl Studio {
             naming: bookmark.and_then(|b| b.naming),
             saved: None,
             lit: false,
+            hovered: None,
         }));
         self.bring_left(window);
         self.fill_data(window, cx);
