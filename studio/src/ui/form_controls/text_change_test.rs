@@ -1,5 +1,6 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext, size};
+use crate::ui::form_controls::field::gallery::draw as settle;
+use gpui::{TestAppContext, size};
 
 #[test]
 fn text_change_bounds_and_offsets() {
@@ -20,38 +21,12 @@ fn text_change_bounds_and_offsets() {
 #[gpui::test]
 fn mounted_text_change(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
-    let _head = std::env::var_os("LENSWEFT_FORM_GALLERY").map(|_| {
-        let h = gpui::HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(crate::style::Assets),
-            gpui_platform::current_headless_renderer,
-        );
-        app.app = h.app.clone();
-        app.foreground_executor = h.foreground_executor.clone();
-        app.background_executor = h.background_executor.clone();
-        app.dispatcher = h
-            .background_executor
-            .dispatcher()
-            .as_test()
-            .unwrap()
-            .clone();
-        h
-    });
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
     app.update(|c| {
         crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
-    let settle = |cx: &mut VisualTestContext| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update(|w, c| {
-                w.refresh();
-                w.draw(c).clear(c);
-                w.simulate_next_frame(c);
-            });
-        }
-    };
     for (id, _name, text) in [
         ("text.replace", "replace", "Order 42 is open"),
         ("text.trim", "trim", "  Minh Tran  "),
@@ -69,6 +44,8 @@ fn mounted_text_change(app: &mut TestAppContext) {
             s.locale = Locale::En;
             s.apply_theme(false, c);
             s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+            s.workbench.prefs[Side::Right as usize].open = true;
+            s.workbench.prefs[Side::Right as usize].size = 340;
             w.activate_window();
             w.focus(&s.focus, c);
             c.notify();
@@ -85,6 +62,7 @@ fn mounted_text_change(app: &mut TestAppContext) {
                 panic!("expected binding form")
             };
             assert_eq!(form.entry.id, id);
+            assert_eq!(s.form_bounds(w).size.width, px(340.));
             for (key, value) in [("text", text), ("from", "open"), ("to", "closed")] {
                 if let Some(row) = form
                     .rows
