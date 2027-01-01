@@ -24,11 +24,13 @@ pub(super) enum Picked {
 }
 
 /// The guide that repairs a step still goes through the choices one by one.
+#[cfg(test)]
 pub(super) fn lists() -> bool {
-    #[cfg(test)]
-    if crate::studio::step_shown::one_field_at_a_time::is_on() {
-        return false;
-    }
+    !crate::studio::step_shown::one_field_at_a_time::is_on()
+}
+
+#[cfg(not(test))]
+pub(super) fn lists() -> bool {
     true
 }
 

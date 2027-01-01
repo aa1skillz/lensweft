@@ -137,9 +137,9 @@ impl Studio {
                     .debug_selector(move || format!("chosen-file-{id}-{index}"))
                     .flex_none()
                     .child(glyph)
-                    .tooltip(super::super::super::commands::tip(theme, label))
                     .when(enabled, |button| {
                         button
+                            .tooltip(super::super::super::commands::tip(theme, label))
                             .track_focus(key)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.edit_file_rows(field, edit, &painted, w, cx);
