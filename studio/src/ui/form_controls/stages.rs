@@ -837,6 +837,33 @@ fn grouped(n: i64, locale: Locale) -> String {
     out
 }
 
+// Picker labels may include scope and decoration. A stage shows the declaration.
+fn stage_label(variables: &[Variable], (id, fallback): &(Id, String)) -> String {
+    variables.iter().find(|v| &v.id == id).map_or_else(
+        || fallback.clone(),
+        |v| variable_label(v, &name_counts(variables)),
+    )
+}
+
+fn selected_label(studio: &Studio, row: &Row) -> Option<String> {
+    let selected = row.selected()?;
+    let draft = studio.document.editable()?;
+    Some(stage_label(draft.document().variables(), selected))
+}
+
+#[test]
+fn stage_label_keeps_braces_written_in_the_declaration() {
+    let variable = |id: &str, name: &str| Variable {
+        id: Id::new(id).unwrap(),
+        name: name.into(),
+        ty: Scalar::Integer,
+        scope: Scope::Input,
+    };
+    let vars = [variable("a", "Shop"), variable("b", "{Shop}")];
+    let choice = (vars[1].id.clone(), "{{Shop}} · input".to_owned());
+    assert_eq!(stage_label(&vars, &choice), "{Shop}");
+}
+
 fn compare(
     studio: &Studio,
     form: &BindingForm,
@@ -868,15 +895,9 @@ fn compare(
         Some(n)
     };
     let caption = |row: &Row| {
-        number(row).map(|n| grouped(n, locale)).or_else(|| {
-            row.selected().map(|(_, s)| {
-                field_anatomy::bare(s)
-                    .split(" · ")
-                    .next()
-                    .unwrap_or(s)
-                    .to_owned()
-            })
-        })
+        number(row)
+            .map(|n| grouped(n, locale))
+            .or_else(|| selected_label(studio, row))
     };
     let operand = |i: usize, row: &Row| {
         let mut line = div()
@@ -917,20 +938,11 @@ fn compare(
             line = line.child(div().text_size(px(22.)).text_color(rgb(t.muted)).child("—"));
         }
         if !choices.is_empty() {
-            let name = row
-                .selected()
-                .map(|(_, s)| {
-                    field_anatomy::bare(s)
-                        .split(" · ")
-                        .next()
-                        .unwrap_or(s)
-                        .to_owned()
-                })
-                .unwrap_or_else(|| {
-                    locale
-                        .label(Msg::Source("Earlier result", "Kết quả trước"))
-                        .to_owned()
-                });
+            let name = selected_label(studio, row).unwrap_or_else(|| {
+                locale
+                    .label(Msg::Source("Earlier result", "Kết quả trước"))
+                    .to_owned()
+            });
             let trigger = button(t, &row.focus)
                 .track_focus(&row.focus)
                 .h(px(25.))

@@ -476,15 +476,10 @@ impl Studio {
                         control.tooltip(commands::tip(theme, &format!("{value} · {scope}")))
                     })
                 })
-                .child(field_anatomy::held(
-                    if bound {
-                        field_anatomy::bare(&value).to_owned()
-                    } else {
-                        value
-                    },
-                    bound
-                        .then(|| bound_type(node.bindings(), field, vars))
-                        .flatten(),
+                .child(field_anatomy::binding_chip(
+                    value,
+                    bound_variable(node.bindings(), field, vars).filter(|_| bound),
+                    &names,
                     theme,
                 ))
                 .child(field_anatomy::value_mark(scope.is_some(), theme))

@@ -1145,10 +1145,7 @@ fn extra_reading_formats_are_described_as_warnings() {
 
 fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let [left, right] = join
-        .sides
-        .each_ref()
-        .map(|side| file_form::field_anatomy::bare(&side.name).to_owned());
+    let [left, right] = join.sides.each_ref().map(|side| side.name.clone());
     let tables = &made.tables[0];
     let named = [
         ("table-form-joined", say("Result", "Kết quả")),

@@ -280,6 +280,8 @@ pub(super) fn encoding_state(draft: &Draft) -> Option<(&'static Field, bool)> {
 pub(super) fn encoding_label(explicit: bool) -> Msg {
     if explicit {
         Msg::Source("UTF-8", "UTF-8")
+    } else if one_field::lists() {
+        Msg::Source("Default (UTF-8)", "Mặc định (UTF-8)")
     } else {
         Msg::NotSet
     }

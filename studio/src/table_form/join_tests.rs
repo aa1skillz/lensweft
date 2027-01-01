@@ -251,8 +251,7 @@ fn a_filter_goes_from_the_joined_rows_to_those_with_no_match(app: &mut TestAppCo
         form(&studio, cx, |form, _| {
             let (now, _) = form.place.known.as_ref().unwrap();
             let names = form.sources.iter();
-            let names = names
-                .map(|(id, name)| (file_form::field_anatomy::bare(name).to_owned(), id == now));
+            let names = names.map(|(id, name)| (name.clone(), id == now));
             names.collect::<Vec<_>>()
         })
     };
