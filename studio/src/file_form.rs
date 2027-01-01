@@ -10651,6 +10651,7 @@ impl Studio {
     ) -> impl IntoElement + use<> {
         let locale = self.locale;
         configuration_header::Header {
+            tile: self.comparison_tile(entry, theme),
             entry,
             authored: draft
                 .selected_node()

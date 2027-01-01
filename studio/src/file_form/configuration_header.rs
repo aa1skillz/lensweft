@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct Header<'a> {
     pub entry: &'static Entry,
+    pub tile: Option<Div>,
     pub compact: bool,
     /// The place of the step under its name, and not before it.
     pub step_below: bool,
@@ -24,6 +25,7 @@ impl Header<'_> {
             step,
             step_below,
             compact,
+            tile,
             locale,
             theme,
             surface,
@@ -61,16 +63,18 @@ impl Header<'_> {
             .min_w_0()
             .flex_none()
             .child(
-                div()
-                    .debug_selector(move || format!("{surface}-action-icon"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_none()
-                    .size(px(if compact { 20. } else { 28. }))
-                    .rounded(px(metrics::CONTROL_RADIUS))
-                    .bg(rgb(tone.fill))
-                    .child(library::library_icon(entry).glyph(tone.ink)),
+                tile.unwrap_or_else(|| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .size(px(if compact { 20. } else { 28. }))
+                        .rounded(px(metrics::CONTROL_RADIUS))
+                        .bg(rgb(tone.fill))
+                        .child(library::library_icon(entry).glyph(tone.ink))
+                })
+                .debug_selector(move || format!("{surface}-action-icon")),
             )
             .child(
                 div()

@@ -343,7 +343,7 @@ impl DateStage {
             .w_full()
             .h(px(50.))
             .justify_start()
-            .child(date_pair(day, false, locale, theme));
+            .child(date_pair(day, false, locale, theme).absolute().left_0());
         let picker = Popover::new("start-calendar")
             .open(open.get())
             .anchor(gpui::Anchor::TopLeft)
@@ -459,12 +459,17 @@ impl DateStage {
                             ))
                             .child(self.number.clone()),
                     )
-                    .children([7, 30, 90].map(|days| {
+                    .children([7, 30, 90].map(|magnitude| {
+                        let days = if amount.is_some_and(|n| n < 0) {
+                            -magnitude
+                        } else {
+                            magnitude
+                        };
                         let number = self.number.clone();
                         div()
                             .debug_selector(move || format!("date-preset-{days}"))
                             .child(
-                                Button::new(("date-offset", days as usize))
+                                Button::new(("date-offset", magnitude as usize))
                                     .ghost()
                                     .small()
                                     .accessibility_label(format!(
@@ -652,6 +657,30 @@ fn date_pair(day: Option<Day>, result: bool, locale: Locale, t: Theme) -> Div {
                 .children(caption),
         )
 }
+impl Studio {
+    pub(in crate::studio) fn comparison_tile(&self, entry: &Entry, theme: Theme) -> Option<Div> {
+        let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
+        if entry.id != "number.compare" || !std::ptr::eq(entry, form.entry()) {
+            return None;
+        }
+        let op = form
+            .rows
+            .iter()
+            .find(|row| row.field.key == "operator")?
+            .option()?;
+        Some(
+            library::tile_ground()
+                .bg(rgb(theme.selection))
+                .text_color(rgb(theme.accent))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(sign(op)),
+        )
+    }
+}
+
 fn sign(key: &str) -> &'static str {
     match key {
         "eq" => "=",
@@ -1114,6 +1143,16 @@ fn mount(
         };
         check("-90", cx);
         capture("negative", cx);
+        let earlier = cx.debug_bounds("date-preset--7").unwrap();
+        cx.simulate_click(earlier.center(), Default::default());
+        check("-7", cx);
+        studio.update_in(cx, |s, w, c| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!()
+            };
+            w.focus(&form.date_stage.as_ref().unwrap().number_focus(c), c);
+        });
+        draw(cx);
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("300");
         check("300", cx);

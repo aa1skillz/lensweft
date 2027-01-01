@@ -177,7 +177,7 @@ fn preview(ui: &Instrument<'_, '_>) -> Option<Div> {
                 .child(ui.locale.label(Msg::Source("Empty text", "Văn bản trống"))),
         );
     }
-    Some(answer().child(marked.view(ui.t, false)))
+    Some(answer().pl_0().child(marked.view(ui.t, false)))
 }
 
 pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
