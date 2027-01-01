@@ -553,6 +553,9 @@ impl Studio {
                 })
                 .debug_selector(|| "run-answer".into())
                 .flex_initial()
+                .when(self.last_width >= 1260 && scalar.is_some(), |title| {
+                    title.flex_none()
+                })
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
