@@ -258,10 +258,15 @@ impl<'a> Graph<'a> {
         c: f32,
         widths: &mut Widths,
     ) -> f32 {
-        let (node_length, node_width) = self.node_size();
+        let (length, width) = self.node_size();
         let mut open: Option<folds::Open> = None;
         let mut next = 0;
         while let Some(node) = sequence.nodes.get(next) {
+            let (node_length, node_width) = match self.folds.heights.get(node.id()) {
+                Some(&height) if self.orientation == Orientation::Vertical => (height, width),
+                Some(&height) => (length, height),
+                None => (length, width),
+            };
             let index = next;
             next += 1;
             if let Some(block) = open.take_if(|block| block.until == index) {

@@ -4544,29 +4544,9 @@ impl Studio {
                         .pt(px(9. * zoom))
                         .gap(px(5. * zoom))
                         .child(header);
-                    if let Some(inside) = inside {
+                    if let Some(inside) = inside.filter(|i| i.stopped.is_some()) {
                         let room = (room - 20.) * whole - 24. * zoom;
-                        let card = card.child(inside.view(id.as_str(), room, zoom, theme));
-                        let data = subflow_card::CardData::for_draft(&self.card_data, draft);
-                        let names = data.passed_on(&id);
-                        let gives = self.locale.label(Msg::Source("Gives", "Tạo ra"));
-                        let note = if names.is_empty() {
-                            detail.to_owned()
-                        } else {
-                            let values = names
-                                .iter()
-                                .map(|(_, name, _)| name.as_str())
-                                .collect::<Vec<_>>();
-                            format!("{gives} {}", values.join(" · "))
-                        };
-                        return card.child(
-                            div()
-                                .w_full()
-                                .truncate()
-                                .text_size(px(flowchart_paint::caption_size(13., zoom)))
-                                .text_color(rgb(theme.muted))
-                                .child(note),
-                        );
+                        return card.child(inside.view(id.as_str(), room, zoom, theme));
                     }
                     let face = flowchart_values::Face::new(
                         draft,
@@ -4913,7 +4893,9 @@ impl Studio {
                         item.origin.1 + item.size.1,
                     );
                     let line = (line.0 * z, line.1 * z);
-                    if self.gives_what_stands_there(node) {
+                    if (folds.values && (self.last_run().is_none() || self.last_run_is_old()))
+                        || self.gives_what_stands_there(node)
+                    {
                         return None;
                     }
                     self.step_tables(draft, node, data.passed_on(node.id()), (line, z), theme, cx)

@@ -155,6 +155,9 @@ impl Studio {
         // Do not count an entire long flow on every pan.
         let nodes = draft.root().nodes;
         folds.values = nodes.len() <= 12 && step_blocks::all_steps(nodes) <= 12;
+        if folds.values && self.navigation.rows.get().is_none() {
+            folds.heights = flowchart_values::heights(draft, nodes, self.locale);
+        }
         folds.rooms.clone_from(&self.navigation.rooms.borrow());
         folds.ghost = self.ghost_place().cloned();
         let folds = Rc::new(folds);

@@ -19,6 +19,7 @@ pub struct Folds {
     pub ghost: Option<lensweft_editor::InsertionSlot>,
     /// All cards in this projection reserve the same space for values.
     pub values: bool,
+    pub heights: HashMap<Id, f32>,
     starts: HashMap<Id, usize>,
 }
 
@@ -44,6 +45,7 @@ impl Folds {
             rooms: Vec::new(),
             ghost: None,
             values: false,
+            heights: HashMap::new(),
             starts,
         }
     }

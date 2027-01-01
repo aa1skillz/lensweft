@@ -498,6 +498,8 @@ impl Studio {
             for writer in writers.get(table).into_iter().flatten() {
                 if let Some(card) = card(items, writer)
                     && card.origin.1 < chosen.origin.1
+                    && (card.origin.0 != chosen.origin.0
+                        || chosen.origin.1 - card.origin.1 - card.size.1 > 2. * Graph::MIDDLE + 1.)
                     && !from.iter().any(|(one, ..)| std::ptr::eq(*one, card))
                 {
                     from.push((card, side, (table, writer)));

@@ -6,7 +6,7 @@ pub(super) type Line = ((f32, f32), (f32, f32));
 /// The tip and the two corners behind it.
 pub(super) type ArrowHead = [(f32, f32); 3];
 
-pub(super) const WIRE_DIPS: f32 = 2.;
+pub(super) const WIRE_DIPS: f32 = 1.5;
 const MIN_JOIN_DIPS: f32 = 6.;
 pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 
@@ -643,9 +643,9 @@ mod tests {
         assert_eq!(
             vertical,
             PaintBox {
-                x: 11.25,
+                x: 11.5,
                 y: 20.,
-                width: 2.,
+                width: 1.5,
                 height: 60.,
             }
         );
@@ -656,19 +656,19 @@ mod tests {
             horizontal,
             PaintBox {
                 x: 5.,
-                y: 9.75,
+                y: 10.,
                 width: 30.,
-                height: 2.,
+                height: 1.5,
             }
         );
         let degenerate = connector_quad((1., 4.), (1., 4.));
         assert_eq!(
             degenerate,
             PaintBox {
-                x: 0.,
-                y: 3.,
-                width: 2.,
-                height: 2.,
+                x: 0.25,
+                y: 3.25,
+                width: 1.5,
+                height: 1.5,
             }
         );
     }

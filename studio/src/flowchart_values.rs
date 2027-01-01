@@ -19,6 +19,44 @@ struct Line {
 pub(super) struct Face {
     lines: Vec<Line>,
     output: bool,
+    call: bool,
+}
+
+// A loop continues on its parent's baseline. Each fork starts separate rows.
+pub(super) fn heights(draft: &Draft, nodes: &[Node], locale: Locale) -> HashMap<Id, f32> {
+    fn row<'a>(nodes: &'a [Node], rows: &mut Vec<Vec<&'a Node>>, at: usize) {
+        for node in nodes {
+            rows[at].push(node);
+            for (_, body) in node.arms() {
+                let lane = if matches!(node, Node::ForEach { .. }) {
+                    at
+                } else {
+                    rows.push(Vec::new());
+                    rows.len() - 1
+                };
+                row(body, rows, lane);
+            }
+        }
+    }
+    let mut rows = vec![Vec::new()];
+    row(nodes, &mut rows, 0);
+    let mut heights = HashMap::new();
+    for row in rows {
+        let mut tallest = 0_f32;
+        for node in &row {
+            let named = flowchart_node_output::known(draft, node, locale);
+            let face = Face::new(draft, node, named.as_deref(), "", locale);
+            let h = 44. + 20. * face.lines.len().max(1) as f32;
+            heights.insert(node.id().clone(), h);
+            tallest = tallest.max(h);
+        }
+        if draft.direction() == Orientation::Horizontal {
+            for node in row {
+                heights.insert(node.id().clone(), tallest);
+            }
+        }
+    }
+    heights
 }
 
 impl Face {
@@ -40,6 +78,36 @@ impl Face {
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let mut rules = false;
+        if let Node::Call {
+            inputs, outputs, ..
+        } = node
+        {
+            let names = |id: &Id| draft.variable_name(id).unwrap_or("…").to_owned();
+            let from = inputs
+                .values()
+                .map(|input| match input {
+                    Input::Variable(id) => names(id),
+                    _ => say("Fixed value", "Giá trị cố định").to_owned(),
+                })
+                .collect::<Vec<_>>();
+            if !from.is_empty() {
+                add(
+                    say("In", "Vào"),
+                    from.join(" · "),
+                    Some(Family::Logic),
+                    false,
+                );
+            }
+            if !outputs.is_empty() {
+                add(
+                    say("Out", "Ra"),
+                    outputs.values().map(names).collect::<Vec<_>>().join(" · "),
+                    Some(Family::Logic),
+                    false,
+                );
+            }
+            rules = !inputs.is_empty() || !outputs.is_empty();
+        }
         if let Node::Action {
             action: Action::Catalog(step),
             ..
@@ -126,6 +194,18 @@ impl Face {
             let (label, chip) = match node {
                 Node::If { .. } | Node::IfV2 { .. } => (say("When", "Khi"), Some(Family::Logic)),
                 Node::ForEach { .. } => (say("In", "Trong"), Some(Family::Table)),
+                Node::Action {
+                    action: Action::Log { .. },
+                    ..
+                } => (say("Text", "Văn bản"), None),
+                Node::Action {
+                    action: Action::Catalog(step),
+                    ..
+                } if step.bindings().inputs.contains_key("message")
+                    || step.message_parts().is_some() =>
+                {
+                    (say("Text", "Văn bản"), Some(Family::Text))
+                }
                 _ => ("", None),
             };
             add(label, detail.to_owned(), chip, false);
@@ -133,11 +213,14 @@ impl Face {
         Self {
             lines,
             output: named.is_some(),
+            call: matches!(node, Node::Call { .. }),
         }
     }
 
     pub(super) fn view(self, step: &str, zoom: f32, theme: Theme) -> Div {
-        let prefix = if self.output {
+        let prefix = if self.call {
+            "flowchart-inside"
+        } else if self.output {
             "flowchart-node-output"
         } else {
             "flowchart-detail"

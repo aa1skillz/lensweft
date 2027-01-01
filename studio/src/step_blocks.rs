@@ -476,7 +476,7 @@ impl Studio {
                 let fill = gpui::Hsla::from(rgb(theme.tone(node_family(node)).fill));
                 ground
                     .debug_selector(move || selector)
-                    .bg(fill.opacity(if passed { 0.2 } else { 0.45 }))
+                    .bg(fill.opacity(if passed { 0.09 } else { 0.22 }))
             }
             crate::graph::Under::Block { block, .. } => {
                 let block = &folds.blocks[block].0;
