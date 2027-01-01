@@ -273,6 +273,32 @@ fn mounted_wave(app: &mut TestAppContext) {
         });
         if name == "compose" {
             cx.simulate_input(a);
+            settle(cx);
+            crate::studio::table_form::presses::press(cx, "compose-add-value");
+            crate::studio::table_form::presses::choose(
+                &studio,
+                cx,
+                crate::studio::table_form::Open::Rule(1, crate::studio::table_form::Part::Column),
+                0,
+            );
+        } else if name == "if" {
+            crate::studio::table_form::presses::choose_subject(&studio, cx, 2);
+        } else if name == "ask" {
+            settle(cx);
+            for key in ["question-add-0", "question-kind-1", "question-required-1"] {
+                let bounds = cx.debug_bounds(key).unwrap();
+                cx.simulate_click(bounds.center(), Default::default());
+                settle(cx);
+                if key == "question-add-0" {
+                    cx.simulate_input("Gift wrap?");
+                    settle(cx);
+                }
+            }
+            studio.read_with(cx,|s,c|{
+                let Phase::Bindings(form)=&s.picker.as_ref().unwrap().phase else {panic!()};
+                let schema:serde_json::Value=serde_json::from_str(form.rows[0].literal().unwrap().read(c).value()).unwrap();
+                assert_eq!(schema["fields"][1],serde_json::json!({"label":"Gift wrap?", "key":"gift_wrap_2", "type":"Boolean", "required":false}));
+            });
         }
         settle(cx);
         if let Some(dir) = &out {

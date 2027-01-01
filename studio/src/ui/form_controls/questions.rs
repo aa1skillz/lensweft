@@ -114,12 +114,22 @@ impl Questions {
         if !self.active(c) || self.inputs().any(|i| i.read(c).is_composing()) {
             return;
         }
-        let fields=self.items.iter().enumerate().map(|(i,q)|{
-            let label=q.label.read(c).value();
-            let key=q.key.read(c).value();
-            let key=if key.is_empty(){default_key(label,i)}else{key.to_owned()};
-            serde_json::json!({"key":key,"label":label,"type":if q.boolean {"Boolean"} else {"Text"},"required":q.required})
-        }).collect::<Vec<_>>();
+        let fields = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let label = q.label.read(c).value();
+                let key = q.key.read(c).value();
+                let key = if key.is_empty() {
+                    default_key(label, i)
+                } else {
+                    key.to_owned()
+                };
+                let ty = if q.boolean { "Boolean" } else { "Text" };
+                serde_json::json!({"key":key, "label":label, "type":ty, "required":q.required})
+            })
+            .collect::<Vec<_>>();
         let raw = if fields.len() == 1
             && fields[0]["label"] == ""
             && !self.items[0].boolean
@@ -144,6 +154,8 @@ impl Questions {
         for (i, q) in self.items.iter().enumerate() {
             let action = |id: &'static str, label: &'static str| {
                 button_base(ui.t, (id, i))
+                    .aria_label(label)
+                    .debug_selector(move || format!("{id}-{i}"))
                     .border_0()
                     .px_1()
                     .text_size(px(12.))
