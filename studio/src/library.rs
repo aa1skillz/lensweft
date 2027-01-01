@@ -843,18 +843,15 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = self.document.editable() else {
-            return;
-        };
-        let target = draft.target_after_selection();
-        self.configure_library_entry(entry, revision, target, window, cx);
+        self.configure_library_entry(entry, revision, None, window, cx);
     }
 
+    /// A drop names its `place`. A press in the list names none.
     pub(super) fn configure_library_entry(
         &mut self,
         entry: &'static Entry,
         revision: u64,
-        target: Target,
+        place: Option<Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -870,29 +867,29 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        if &target.slot.workflow != draft.document().id() {
+        if { place.as_ref() }.is_some_and(|it| &it.slot.workflow != draft.document().id()) {
             return;
         }
+        let named = match place.map(|place| draft.drop_target(place, revision)) {
+            Some(Err(message)) => return self.refuse_drop(message, cx),
+            Some(Ok(place)) => Some(place),
+            None => None,
+        };
         if self.form_is_open() {
-            // A press in the list names no place: the new step goes where the
-            // one that is filled in would go. A drop names its place.
-            let named = target.slot != draft.target_after_selection().slot;
-            let picker = self.picker.as_ref().filter(|picker| picker.adds());
-            let place = match picker {
-                Some(picker) if !named => Some(picker.target.clone()),
-                _ if !named => None,
-                _ => match draft.drop_target(target, revision) {
-                    Ok(target) => Some(target),
-                    Err(message) => return self.refuse_drop(message, cx),
-                },
-            };
+            // Without a place of its own, the new step goes where the one that
+            // is filled in would go.
+            let adds = self.picker.as_ref().filter(|picker| picker.adds());
+            let place = named.or_else(|| adds.map(|picker| picker.target.clone()));
             let place = place.map(Box::new);
             self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
             return;
         }
-        let target = match draft.drop_target(target, revision) {
-            Ok(target) => target,
-            Err(message) => return self.refuse_drop(message, cx),
+        let target = match named {
+            Some(place) => place,
+            None => match draft.drop_target(draft.target_after_selection(), revision) {
+                Ok(place) => place,
+                Err(message) => return self.refuse_drop(message, cx),
+            },
         };
         self.stage_entry(entry, target, window, cx);
     }
@@ -990,7 +987,7 @@ impl Studio {
                     this.configure_library_entry(
                         drag.entry,
                         drag.revision,
-                        target.clone(),
+                        Some(target.clone()),
                         window,
                         cx,
                     );
