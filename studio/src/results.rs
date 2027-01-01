@@ -833,7 +833,11 @@ impl Results {
             && let Some(rows) = &self.rows
             && let Some(source) = self.table_source(Item::Output(at))
         {
-            rows.enable_result(Arc::new(source), cx);
+            rows.enable_result(
+                Arc::new(source),
+                self.check.as_ref().and_then(|check| check.measure),
+                cx,
+            );
         }
     }
 
@@ -846,6 +850,14 @@ impl Results {
     }
 
     /// The most rows and the most entries in the list that there are to see.
+    pub(super) fn activity_height(&self) -> Option<f32> {
+        (self.page == Page::Steps && self.peek.is_none()).then(|| {
+            self.summary.step_ids().len() as f32 * 32.
+                + 16.
+                + if self.sent_inputs.is_empty() { 0. } else { 84. }
+        })
+    }
+
     pub(super) fn extent(&self) -> (f32, usize) {
         if self.item == Some(Item::Problem) && !self.shows_item_list() {
             // A sentence and a button leave the room to the steps.
@@ -873,7 +885,8 @@ impl Results {
                     Value::ListText(texts) => lines(texts.len()),
                     Value::Boolean(_) | Value::Integer(_) | Value::Date(_) => 60.,
                     Value::Text(text) if text.len() > 70 || text.contains('\n') => lines(6),
-                    Value::Json(_) | Value::Record(_) => lines(6),
+                    Value::Record(fields) => fields.len() as f32 * 30. + 26.,
+                    Value::Json(_) => lines(6),
                     _ => lines(1),
                 },
                 Item::Rows(at) => {
@@ -1472,7 +1485,7 @@ impl Studio {
             return;
         };
         results.page = page;
-        if page == Page::Steps && results.peek.is_none() {
+        if page == Page::Steps && self.last_width < 900 && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());
             if let Some(step) = failed.or_else(first) {

@@ -14,6 +14,7 @@ pub(super) struct Check {
     pub input: usize,
     pub output: usize,
     pub group: usize,
+    pub measure: Option<usize>,
     reasons: Vec<Option<String>>,
 }
 
@@ -142,7 +143,15 @@ impl Check {
         {
             return None;
         }
+        let measure = condition.rules.iter().find_map(|rule| {
+            if rule.compare != CellCompare::Number(NumberFormat::PLAIN) {
+                return None;
+            }
+            let name = rule.column.saved_name()?;
+            held.columns.iter().position(|cell| cell.text == name)
+        });
         Some(Self {
+            measure,
             input,
             output,
             group: 2,

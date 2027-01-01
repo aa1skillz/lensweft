@@ -569,8 +569,15 @@ impl Studio {
                 let step = step.clone();
                 let handle = results.focus.source.clone();
                 let identity = results.identity;
-                let button = Parts::new(theme, Density::Compact)
-                    .button("result-source", Button::Quiet, title, Some(Icon::Canvas))
+                let button = div()
+                    .id("result-source")
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .cursor_pointer()
+                    .child(crate::ui::form_controls::field::result_tag(
+                        theme,
+                        title.into(),
+                    ))
                     .debug_selector(|| "result-source".into())
                     .max_w(px(180.))
                     .track_focus(&handle);
@@ -586,7 +593,6 @@ impl Studio {
                     }
                 })
             });
-        use gpui_component::{Sizable, tab::TabBar};
         let check = results
             .check
             .as_ref()
@@ -612,19 +618,30 @@ impl Studio {
                     Locale::En => ["All", "Stayed", "Left out"],
                     Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
                 };
-                let tabs = TabBar::new("filter-check")
-                    .small()
-                    .segmented()
-                    .children(
-                        words
-                            .into_iter()
-                            .zip(counts)
-                            .map(|(word, n)| format!("{word} {n}")),
-                    )
-                    .selected_index(check.group)
-                    .on_click(
-                        cx.listener(move |s, i: &usize, w, c| s.choose_check(*i, identity, w, c)),
-                    );
+                use crate::ui::form_controls::field::{segment, segment_track};
+                let tabs = segment_track(theme, div().flex().items_center()).children(
+                    words
+                        .into_iter()
+                        .zip(counts)
+                        .enumerate()
+                        .map(|(i, (word, n))| {
+                            let label = format!("{word} {n}");
+                            let button = div()
+                                .id(("filter-choice", i))
+                                .role(Role::Button)
+                                .aria_label(label.clone())
+                                .cursor_pointer()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .child(label);
+                            in_memory_run::pressed(
+                                segment(button, theme, i == check.group),
+                                cx,
+                                move |s, w, c| s.choose_check(i, identity, w, c),
+                            )
+                        }),
+                );
                 let back = Parts::new(theme, Density::Compact).button(
                     "return-output",
                     Button::Quiet,
@@ -1170,7 +1187,9 @@ impl Studio {
             }
             _ => caption,
         };
+        let empty = matches!(item,Item::Output(at) if !results.comparisons.contains_key(&at) && matches!(&results.report.outputs[at].1,Value::Table(t) if t.rows().is_empty()));
         let body = match item {
+            _ if empty => self.reading(results, theme).into_any_element(),
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
             Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
             Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
@@ -1492,14 +1511,14 @@ impl Studio {
 
     /// Room for words that can be longer than the window. It takes the keyboard
     /// for the keys that scroll.
-    fn reading(&self, results: &Results, _theme: Theme) -> Stateful<Div> {
+    fn reading(&self, results: &Results, theme: Theme) -> Stateful<Div> {
         let reading = results.focus.reading.clone();
         let scroll = results.scroll[1].clone();
         div()
             .id("result-reading")
             .debug_selector(|| "result-reading".into())
             .track_focus(&reading)
-            .focus_visible(|area| area.underline())
+            .focus_visible(move |area| area.border_l_2().border_color(rgb(theme.accent)))
             .aria_keyshortcuts("PageUp PageDown Home End")
             .flex()
             .flex_col()
@@ -1970,7 +1989,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .when(peek.is_none(), |list| list.flex_1())
                     .when(stacked && peek.is_some(), |list| {
-                        list.flex_none().h(px(114.)).border_b_1()
+                        list.flex_none().h(px(68.)).border_b_1()
                     })
                     .when(side_by_side, |list| {
                         list.flex_none()

@@ -109,6 +109,11 @@ impl Studio {
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
             natural(content, items, screen)
+        } else if let Some(content) = results
+            .and_then(results::Results::activity_height)
+            .filter(|_| self.last_width >= 900)
+        {
+            natural(content, 0, screen)
         } else if self.sheet.height.get() as f32 >= 260. {
             // Another page of the same run keeps the height.
             self.sheet.height.get() as f32

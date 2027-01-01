@@ -101,6 +101,7 @@ struct Grid {
     rows: Option<Vec<usize>>,
     widths: Vec<f32>,
     fitted: Option<i32>,
+    measure: Option<(usize, f32)>,
     natural: Vec<f32>,
     names: Vec<SharedString>,
     /// Columns with nothing but numbers.
@@ -265,6 +266,7 @@ impl Grid {
         }
         Self {
             fitted: None,
+            measure: None,
             natural: longest.iter().copied().map(width).collect(),
             widths: longest.into_iter().map(width).collect(),
             numbers: number_columns(names.len(), measured)
@@ -302,6 +304,9 @@ impl Grid {
     fn shown(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
         let cell = self.raw(row, column);
         match self.counts.get(column) {
+            _ if self.measure.is_some_and(|(at, _)| at == column) => {
+                self.locale.grouped(cell).into()
+            }
             Some(true) => self.locale.grouped(cell).into(),
             _ => cell.into(),
         }
@@ -417,10 +422,12 @@ impl TableDelegate for Grid {
             .child(
                 div()
                     .truncate()
-                    .when(column > 0 && self.fitted.is_some(), |d| {
-                        d.child(if number { "#  " } else { "Aa  " })
-                    })
-                    .child(name),
+                    .child(if column > 0 && self.fitted.is_some() {
+                        let mark = if number { "#" } else { "Aa" };
+                        format!("{mark}  {name}")
+                    } else {
+                        name.to_string()
+                    }),
             )
             .children(origin.map(|origin| {
                 div()
@@ -453,7 +460,26 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
-            Some(at) => cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning),
+            Some(at) => {
+                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning);
+                if let Some((_, max)) = self.measure.filter(|(i, _)| *i == at) {
+                    let ratio = self.raw(row, at).parse::<f32>().unwrap_or_default() / max;
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .h_full()
+                                .w(relative(ratio))
+                                .bg(cx.theme().primary.opacity(0.13)),
+                        )
+                        .child(value)
+                } else {
+                    value
+                }
+            }
         };
         #[cfg(test)]
         let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));
@@ -499,6 +525,13 @@ impl RenderOnce for ResultGrid {
                     .zip(&grid.names)
                     .map(|(w, n)| w.max(n.chars().count() as f32 * 8. + 66.))
                     .collect::<Vec<_>>();
+                let minimum = if minimum.iter().sum::<f32>() + NUMBER > self.room
+                    && grid.natural.iter().sum::<f32>() + NUMBER <= self.room
+                {
+                    &grid.natural
+                } else {
+                    &minimum
+                };
                 let extra = ((self.room - NUMBER - 12. - minimum.iter().sum::<f32>())
                     / minimum.len().max(1) as f32)
                     .max(0.)
@@ -549,10 +582,24 @@ impl RowsView {
     pub(crate) fn enable_result(
         &self,
         source: Arc<dyn crate::studio::table_view::Source>,
+        measure: Option<usize>,
         cx: &mut App,
     ) {
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().reader = Some(source);
+            let grid = table.delegate_mut();
+            grid.reader = Some(source);
+            // This comes only from a verified, complete filter preview.
+            grid.measure = measure.and_then(|at| {
+                let mut max = 0f32;
+                for row in 0..grid.cells.count() {
+                    let n = grid.raw(row, at).parse::<f32>().ok()?;
+                    if !n.is_finite() || n < 0. {
+                        return None;
+                    }
+                    max = max.max(n);
+                }
+                (max > 0.).then_some((at, max))
+            });
             table.sortable = true;
             table.cell_selectable = true;
             table.row_header = false;
