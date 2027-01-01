@@ -227,10 +227,17 @@ impl Studio {
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What had the keyboard went away, such as the button of a file that is
         // chosen now. The form goes on with its first control.
-        if let Some(picker) = &self.picker
+        // The one of the chosen step stands beside everything else, so it only
+        // answers for what was its own.
+        let focused = window.focused(cx);
+        let own = |picker: &Picker| {
+            let had = { focused.as_ref() }.is_some_and(|had| picker.stops(cx).contains(had));
+            had || !self.shows_step_form()
+        };
+        if let Some(picker) = { self.picker.as_ref() }.filter(|picker| own(picker))
             && let Some(form) = &picker.table_form
         {
-            let mut held = window.focused(cx).into_iter();
+            let mut held = focused.into_iter();
             if !held.any(|focused| focused.is_rendered(window)) {
                 let mut stops = form.stops(cx).into_iter();
                 let first = stops.find(|stop| stop.is_rendered(window));
@@ -467,7 +474,9 @@ impl Studio {
             // Centred in the ground between two sheets.
             .map(|line| match side {
                 Side::Left => line.top_0().bottom_0().w(px(HIT)).right(edge),
-                Side::Right => line.top_0().bottom_0().w(px(HIT)).left(edge),
+                // The form of the chosen step lies exactly on its panel, so
+                // all of the handle stands beside it.
+                Side::Right => line.top_0().bottom_0().w(px(HIT)).left(px(-HIT)),
                 Side::Bottom => line.left_0().right_0().h(px(HIT)).top(edge),
             })
             .child(
@@ -842,7 +851,9 @@ impl Studio {
             // The list of the run lies here, above the locked workbench.
             (Panel::Properties, _) if progress => div().into_any_element(),
             // Its form lies over the panel, and is the only one of the step.
-            (Panel::Properties, _) if self.shows_step_form() => div().into_any_element(),
+            (Panel::Properties, _) if self.shows_step_form() || self.form_lies_behind() => {
+                div().into_any_element()
+            }
             (Panel::Properties, Document::Editable(draft)) if self.check_open() => {
                 self.check_panel(draft, theme, cx).into_any_element()
             }
@@ -1269,7 +1280,6 @@ mod tests {
             (crate::catalog::LOOP_ID, 1),
             (crate::catalog::IF_ID, 1),
             (crate::catalog::EXTRACT_JSON_ID, 2),
-            (crate::catalog::EXTRACT_JSON_ID, 1),
             ("data.parse_json", 1),
             ("data.lookup", 1),
             ("data.map_columns", 1),
@@ -1308,7 +1318,6 @@ mod tests {
             ("boolean.and", 1),
             (crate::catalog::SET_VARIABLE_ID, 3),
             (crate::catalog::SET_VARIABLE_ID, 2),
-            (crate::catalog::SET_VARIABLE_ID, 1),
             ("date.components", 1),
             ("date.weekday", 1),
             ("date.compare", 1),
@@ -1324,7 +1333,6 @@ mod tests {
             ("text.length", 1),
             ("text.case", 1),
             (crate::catalog::REGEX_ID, 1),
-            (crate::catalog::FORMAT_ID, 1),
             (crate::catalog::FORMAT_ID, 2),
             (crate::catalog::DATE_FORMAT_ID, 1),
             ("date.parse", 1),
@@ -1383,7 +1391,9 @@ mod tests {
         cx.simulate_keystrokes("enter");
         let check_versioned = |cx: &mut VisualTestContext, id, version, selector| {
             cx.run_until_parked();
-            let bounds = cx.debug_bounds(selector).unwrap();
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
@@ -1583,23 +1593,18 @@ mod tests {
                 cx.simulate_keystrokes("enter");
                 check(cx, id, selector);
                 studio.read_with(cx, |s, _| {
-                    assert!(s.picker.is_none());
+                    assert!(s.no_open_form());
                     assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
                 });
             }
         }
+        // Of an action with several versions only the newest is listed.
         cx.simulate_keystrokes("up");
         check_versioned(
             cx,
             crate::catalog::EXTRACT_JSON_ID,
             2,
             "library-data.extract_json@2",
-        );
-        cx.simulate_keystrokes("up");
-        check(
-            cx,
-            crate::catalog::EXTRACT_JSON_ID,
-            "library-data.extract_json",
         );
         cx.simulate_keystrokes("up");
         check(cx, "data.parse_json", "library-data.parse_json");
@@ -1670,8 +1675,6 @@ mod tests {
         check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 3, "library-var.set@3");
         cx.simulate_keystrokes("up");
         check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 2, "library-var.set@2");
-        cx.simulate_keystrokes("up");
-        check(cx, crate::catalog::SET_VARIABLE_ID, "library-var.set");
         for (id, selector) in [
             ("date.components", "library-date.components"),
             ("date.weekday", "library-date.weekday"),
@@ -1700,9 +1703,7 @@ mod tests {
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");
-        check(cx, crate::catalog::FORMAT_ID, "library-text.format");
-        cx.simulate_keystrokes("up");
-        check_versioned(cx, crate::catalog::FORMAT_ID, 2, "library-text.format");
+        check_versioned(cx, crate::catalog::FORMAT_ID, 2, "library-text.format@2");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::DATE_FORMAT_ID, "library-date.format");
         cx.simulate_keystrokes("up");
@@ -1777,7 +1778,7 @@ mod tests {
             &s.picker.as_ref().unwrap().phase,
             Phase::Bindings(form) if !form.of_step()
         )));
-        cx.simulate_keystrokes("x tab tab space tab tab enter");
+        cx.simulate_keystrokes("x enter");
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(matches!(
@@ -1787,6 +1788,8 @@ mod tests {
             ));
             assert_eq!(draft.editor().undo_depth(), 1);
         });
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
             studio.update(cx, |s, c| {
                 s.locale = locale;
@@ -2658,7 +2661,7 @@ mod tests {
         cx.simulate_keystrokes("a");
         assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
         cx.simulate_keystrokes("escape");
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()
             && s.workbench.drawer == Some(Side::Right)));
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {

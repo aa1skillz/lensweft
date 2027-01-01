@@ -1148,6 +1148,8 @@ impl Studio {
     fn reveal_results_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench.drawer = None;
         self.sheet.leaving = None;
+        // They need the room that the rows beside a form took.
+        self.leave_rows_of_step(window, cx);
         if std::mem::replace(&mut self.sheet.results, true) {
             return;
         }
@@ -1187,6 +1189,7 @@ impl Studio {
             ),
         };
         window.focus(&focus, cx);
+        self.leave_rows_of_step(window, cx);
         if let Some(step) = failed.filter(|step| self.step_is_there(step)) {
             self.show_failed_step(&step, window, cx);
         }

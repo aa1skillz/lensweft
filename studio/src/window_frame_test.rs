@@ -186,6 +186,32 @@ fn dialogs_leave_the_window_buttons_free(app: &mut TestAppContext) {
     assert!(palette.top() >= bounds(cx, "window-buttons").bottom());
 }
 
+/// The form of the chosen step, and the one of a new step, stand beside the
+/// workflow. The buttons on the bar of the window go on working.
+#[gpui::test]
+fn a_form_in_the_panel_leaves_the_bar_alone(app: &mut TestAppContext) {
+    let (studio, cx) = open(app);
+    show(cx, 1366., 768.);
+    cx.update(|w, _| w.activate_window());
+    draw(cx);
+    assert!(studio.read_with(cx, |s, _| s.shows_step_form()));
+    assert!(cx.debug_bounds("window-dialog-drag").is_none());
+    // Flowchart is left, Steps is right.
+    let views = bounds(cx, "designer-canvas-view-tabs");
+    let steps = gpui::point(views.right() - px(20.), views.center().y);
+    cx.simulate_click(steps, Default::default());
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.document.editable().unwrap().view == View::Steps);
+    });
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("text.trim");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(studio.read_with(cx, |s, _| s.form_is_open() && !s.shows_step_form()));
+    assert!(cx.debug_bounds("window-dialog-drag").is_none());
+}
+
 /// The bar counts once: the form stands right below it, and its last row with
 /// Cancel and Add is inside the window.
 #[gpui::test]

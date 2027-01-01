@@ -84,7 +84,7 @@ impl Studio {
         // The Variables modal itself is the deliberate owner of this edit.
         if self.file_busy
             || self.open_file_request.is_some()
-            || self.picker.is_some()
+            || !self.shows_step_form() && self.picker.is_some()
             || self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.test_panel.is_some()

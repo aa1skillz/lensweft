@@ -478,7 +478,7 @@ mod tests {
         press(cx, "enter");
         assert!(cx.debug_bounds("library-system.log").is_some());
         assert_eq!(unchanged(&studio, cx), before);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
     }
 
     #[gpui::test]
@@ -509,7 +509,7 @@ mod tests {
             press(cx, key);
         }
         assert_eq!(unchanged(&studio, cx), before);
-        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert!(studio.read_with(cx, |s, _| s.no_open_form()));
         press(cx, "end");
         assert!(!on(cx, Group::System));
         press(cx, "home");

@@ -836,6 +836,8 @@ pub struct Studio {
     panel_focus: [FocusHandle; 2],
     status: Notice,
     notice_epoch: u64,
+    /// The open form had rows or code beside its fields at the last frame.
+    form_was_wide: bool,
     toast: shell_bar::Toast,
     error: bool,
 }
@@ -979,6 +981,11 @@ impl Focusable for Phase {
 impl Picker {
     fn searching(&self) -> bool {
         !self.authorizing_tabular_insert() && matches!(self.phase, Phase::Search(_))
+    }
+
+    /// Nothing is chosen in it yet.
+    fn only_searches(&self) -> bool {
+        self.searching() && self.action_preview.is_none()
     }
 
     /// A loop form without any list has nothing to add.
@@ -1320,6 +1327,7 @@ impl Studio {
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             status: Notice::Label(Msg::SampleHint),
             notice_epoch: 0,
+            form_was_wide: false,
             toast: Default::default(),
             error: false,
         }
@@ -1395,6 +1403,14 @@ impl Studio {
         self.status = Notice::Label(key);
         self.notice_epoch += 1;
         self.error = error;
+    }
+
+    /// What the chosen card and the form show already. A screen reader says it,
+    /// and nothing lies over the workflow.
+    fn set_heard(&mut self, key: Msg) {
+        self.status = Notice::Heard(self.locale.label(key).into());
+        self.notice_epoch += 1;
+        self.error = false;
     }
 
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
@@ -1950,8 +1966,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.opens_quietly() {
-            self.leave_step_form(window, cx);
+        match (self.opens_quietly(), search) {
+            (true, _) => {}
+            (false, true) => self.leave_step_form_behind(window, cx),
+            (false, false) => self.leave_step_form(window, cx),
         }
         if self.file_busy || self.picker.is_some() || self.document.editable().is_none() {
             return;
@@ -2358,7 +2376,7 @@ impl Studio {
                         if let Some(message) = form.batch_label(locale, true) {
                             self.set_status(message, false);
                         } else {
-                            self.set_notice(said, false);
+                            self.set_heard(said);
                         }
                     }
                     self.close_picker(window, cx);
@@ -2399,7 +2417,7 @@ impl Studio {
         ) {
             Ok(()) => {
                 if !form.changes_step() {
-                    self.set_notice(Msg::AddedLog, false);
+                    self.set_heard(Msg::AddedLog);
                 }
                 self.close_picker(window, cx);
                 if let Some(anchor) = edit_point {
@@ -2606,9 +2624,9 @@ impl Studio {
                 Phase::Loop(form) => form.controls(cx),
                 Phase::Call(form) => form.controls(cx),
             };
-            if let Some(focus) = self.configuration_back_focus(window, cx) {
-                controls.push(focus);
-            }
+            // The head comes before the fields, so the last field leads to
+            // Cancel and Add.
+            controls.splice(0..0, self.configuration_back_focus(window, cx));
             if !picker.searching() {
                 controls.splice(0..0, self.stops_in_head(window));
                 controls.extend(picker.leaving.discard.clone());
@@ -3512,6 +3530,7 @@ impl Studio {
         if self.check_open() {
             return self.check_panel(draft, theme, cx);
         }
+        self.tab_stops_at_ways(true);
         if !draft.additional_steps.is_empty() {
             let content = self.shared_properties(draft, theme, cx);
             return div()
@@ -4146,7 +4165,7 @@ impl Studio {
             matches!(presentation, NodePresentation::Flow { width, .. } if width < 180.);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         // At a stop only one card is lit: the one that waits.
-        let selected = draft.step_selected(&id) && self.navigation.held.get().is_none();
+        let selected = self.marks_step(draft, &id) && self.navigation.held.get().is_none();
         let (element, control) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
         let painted = DraftPin::for_draft(&self.document_session, draft);
@@ -5346,7 +5365,7 @@ impl Studio {
                         let quiet = passed[depth];
                         passed.truncate(depth + 1);
                         passed.push(quiet);
-                        let selected = draft.chooses(&block);
+                        let selected = draft.chooses(&block) && self.ghost_place().is_none();
                         let node = steps.last().expect("a block has steps");
                         let rails = steps_place::rails(
                             level,
@@ -5378,7 +5397,7 @@ impl Studio {
                         ..
                     } => {
                         let quiet = passed[level.depth()];
-                        let selected = draft.step_selected(node.id());
+                        let selected = self.marks_step(draft, node.id());
                         let rails = steps_place::rails(
                             level,
                             rails,
@@ -6128,6 +6147,7 @@ impl Render for Studio {
         if self.ghost_place().is_some() && self.picker.as_mut().is_some_and(Picker::takes_place) {
             self.show_ghost(window, cx);
         }
+        self.settle_form_room(window, cx);
         self.settle_library(window, cx);
         self.settle_folds(window, cx);
         if !cx.has_active_drag() {
@@ -6290,6 +6310,7 @@ impl Studio {
             self.measure_shell(window, scale)
         };
         let step_form = self.shows_step_form();
+        let behind = self.draw_form_behind(window, cx);
         // The bar stays as it is when the lens takes a part of the workbench.
         let lens_width = self.docked_lens_width(window);
         let bar_shell = lens_width.map(|_| self.measure_shell(window, scale));
@@ -6565,8 +6586,19 @@ impl Studio {
                 if let Some(picker) = &this.picker
                     && (this.form_waits(cx) || this.step_form_has_keys(window, cx))
                 {
+                    let over = (this.workbench.drawer == Some(Side::Right)
+                        || Self::compact(window))
+                        && !this.form_waits(cx)
+                        && !picker.changed(cx);
                     if !picker.is_composing(cx) && !this.dismiss_browser_strategy(window, cx) {
-                        this.cancel_picker(window, cx);
+                        if over {
+                            // It only shows the step, and goes with the panel
+                            // that lies over the workflow.
+                            this.leave_step_form(window, cx);
+                            this.dismiss_layout(window, cx);
+                        } else {
+                            this.cancel_picker(window, cx);
+                        }
                     }
                     return;
                 }
@@ -6679,8 +6711,9 @@ impl Studio {
                 self.picker
                     .as_ref()
                     .filter(|_| step_form && !self.editing_inline()),
-                |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
+                |root, picker| root.child(self.beside_bar(self.picker(picker, theme, window, cx))),
             )
+            .children(behind.map(|form| self.beside_bar(form)))
             .when(self.menu.is_some(), |root| {
                 root.child(
                     div()
@@ -6720,7 +6753,13 @@ impl Studio {
                 self.picker
                     .as_ref()
                     .filter(|_| !step_form && !self.editing_inline()),
-                |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
+                |root, picker| {
+                    let form = self.picker(picker, theme, window, cx);
+                    root.child(match self.form_is_open() {
+                        true => self.beside_bar(form),
+                        false => self.below_bar(form),
+                    })
+                },
             );
         self.canvas_controls
             .get_mut()

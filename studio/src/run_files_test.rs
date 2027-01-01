@@ -40,6 +40,21 @@ mod run_files_journey {
         if selector == "runtime-v1-submit" || selector.starts_with("run-file-") {
             questions::read_first(cx);
         }
+        // The chosen step shows its form already; this goes into it.
+        if ["saved-table-edit", "saved-read-edit"].contains(&selector) {
+            let studio = cx.update(|w, _| w.root::<Studio>().flatten());
+            let studio = studio.expect("Studio window");
+            studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+            settle(cx);
+            return;
+        }
+        // There is nothing to apply while the form says what the step says.
+        if selector == "table-form-apply" && cx.debug_bounds(selector).is_none() {
+            let studio = cx.update(|w, _| w.root::<Studio>().flatten());
+            let studio = studio.expect("Studio window");
+            studio.read_with(cx, |s, c| assert!(s.shows_step_form() && !s.form_waits(c)));
+            return;
+        }
         let at = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"))
@@ -124,8 +139,12 @@ mod run_files_journey {
             Some(vec![file])
         });
         cx.executor().allow_parking();
+        // The form of the chosen step can show the same rows from the last run.
+        let opened = |cx: &mut VisualTestContext| {
+            cx.update(|w, c| !w.root::<Studio>().flatten().unwrap().read(c).file_busy)
+        };
         for _ in 0..200 {
-            if says(cx, row) {
+            if opened(cx) && says(cx, row) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -263,7 +282,9 @@ mod run_files_journey {
             }
             comparison_pause(cx);
         }
-        panic!("expected {count} ready files");
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let open = studio.read_with(cx, |s, _| s.in_memory.is_some());
+        panic!("expected {count} ready files, setup {open}, got {tree}");
     }
 
     fn run_is_focused(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> bool {
@@ -523,15 +544,14 @@ mod run_files_journey {
         for key in ["version", "items", "item", "cells"] {
             assert_eq!(saved["body"][1][key], wire["body"][1][key]);
         }
-        // Its table is shown, and the form for lists does not offer to change it.
+        // The form for rows shows its table, and not the one for lists.
         studio.update(cx, |s, cx| {
             s.document.editable_mut().unwrap().selected = Some(Id::new("every").unwrap());
             cx.notify();
         });
         settle(cx);
-        assert!(cx.debug_bounds("loop-table").is_some());
-        assert!(cx.debug_bounds("loop-items").is_none());
-        assert!(cx.debug_bounds("loop-item-name").is_some());
+        assert!(cx.debug_bounds("table-form").is_some());
+        assert!(cx.debug_bounds("loop-lists").is_none());
         setup(cx);
         click(cx, "run-file-confirm-0");
         click(cx, "runtime-v1-submit");
@@ -1141,6 +1161,8 @@ mod run_files_journey {
             step["inputs"]["delimiter"] = saved.clone();
             let wire = flow(json!([table("rows", "output")]), json!([step]));
             let (studio, cx) = mount(app, &wire, Locale::En, false);
+            // The repair guide opens this check for one field of a step.
+            step_shown::one_field_at_a_time::turn_on();
             keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
                 keys(cx, "ctrl-k");

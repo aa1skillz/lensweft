@@ -33,8 +33,23 @@ pub(super) fn takes_a_result(ty: &FieldType) -> bool {
     )
 }
 
+/// What the field waits for, in one line.
+pub(in crate::studio) fn needs(ty: &FieldType, locale: Locale) -> Option<String> {
+    let what = locale.label(made_by(ty)?.0);
+    Some(match (locale, takes_a_result(ty)) {
+        (Locale::En, true) => format!("Needs {what} from an earlier step."),
+        (Locale::Vi, true) => format!("Cần {what} từ một bước đứng trước."),
+        (Locale::En, false) => {
+            format!("Needs {what} that comes in with the run. Make it in Data, under Inputs.")
+        }
+        (Locale::Vi, false) => {
+            format!("Cần {what} đưa vào khi chạy. Tạo trong Dữ liệu, mục Đầu vào.")
+        }
+    })
+}
+
 /// The step before this one that would fill the field.
-pub(super) fn offer(ty: &FieldType) -> Option<&'static Entry> {
+pub(in crate::studio) fn offer(ty: &FieldType) -> Option<&'static Entry> {
     let (_, id) = made_by(ty).filter(|_| takes_a_result(ty))?;
     let offered = crate::catalog::Filter::default().results(id);
     let runs = |entry: &&Entry| entry.id == id && entry.can_insert();
@@ -55,6 +70,7 @@ impl Row {
             && self.new_local.is_none()
             && !month_boundary_field(self.field)
             && !browser_wait_condition(self.field)
+            && !saved_file_write_text_path::is_encoding_field(self.field)
     }
 }
 
@@ -69,19 +85,7 @@ impl Studio {
         if !row.waits_for_a_value() {
             return None;
         }
-        let (what, _) = made_by(&row.field.ty)?;
-        let what = locale.label(what);
-        let result = takes_a_result(&row.field.ty);
-        let words = match (locale, result) {
-            (Locale::En, true) => format!("Needs {what} from an earlier step."),
-            (Locale::Vi, true) => format!("Cần {what} từ một bước đứng trước."),
-            (Locale::En, false) => {
-                format!("Needs {what} that comes in with the run. Make it in Data, under Inputs.")
-            }
-            (Locale::Vi, false) => {
-                format!("Cần {what} đưa vào khi chạy. Tạo trong Dữ liệu, mục Đầu vào.")
-            }
-        };
+        let words = needs(&row.field.ty, locale)?;
         let maker = offer(&row.field.ty);
         Some(
             div()
@@ -99,22 +103,33 @@ impl Studio {
                         .child(words),
                 )
                 .children(maker.map(|entry| {
-                    let title = locale.label(entry.title);
-                    let label = match locale {
-                        Locale::En => format!("Add “{title}” first"),
-                        Locale::Vi => format!("Thêm “{title}” trước"),
-                    };
-                    Parts::new(theme, Density::Compact)
-                        .action(("add-first", index), Button::Secondary, label.clone())
-                        .debug_selector(move || format!("add-first-{index}"))
-                        .track_focus(&row.focus)
-                        .max_w_full()
-                        .child(div().truncate().child(label))
-                        .on_click(cx.listener(move |studio, _, window, cx| {
-                            studio.add_first(entry, window, cx);
-                        }))
+                    self.add_first_button(index, entry, &row.focus, (theme, locale), cx)
                 })),
         )
+    }
+
+    pub(in crate::studio) fn add_first_button(
+        &self,
+        index: usize,
+        entry: &'static Entry,
+        focus: &FocusHandle,
+        (theme, locale): (Theme, Locale),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title = locale.label(entry.title);
+        let label = match locale {
+            Locale::En => format!("Add “{title}” first"),
+            Locale::Vi => format!("Thêm “{title}” trước"),
+        };
+        Parts::new(theme, Density::Compact)
+            .action(("add-first", index), Button::Secondary, label.clone())
+            .debug_selector(move || format!("add-first-{index}"))
+            .track_focus(focus)
+            .max_w_full()
+            .child(div().truncate().child(label))
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.add_first(entry, window, cx);
+            }))
     }
 
     /// The step that is needed goes where the one that needs it would go.

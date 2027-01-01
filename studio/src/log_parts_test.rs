@@ -379,7 +379,7 @@ fn mount_wrapped_log_add(app: &mut TestAppContext) -> (Entity<Studio>, &mut Visu
     cx.simulate_resize(size(px(640.), px(430.)));
     draw(cx);
     for literal in [
-        "Prepare the review data before composing this message ".to_owned(),
+        "Prepare the review data before composing this message, and send it to everybody who asked for it ".to_owned(),
         "W".repeat(240),
     ] {
         cx.simulate_input(&literal);

@@ -614,6 +614,18 @@ impl Files {
             .flat_map(|(index, row)| row.controls().map(move |focus| (index, focus.clone())))
     }
 
+    /// What one yes to the rows opens: every file that the workflow names, and
+    /// the question for the only one that it does not.
+    pub(in crate::studio) fn to_open(&self) -> impl Iterator<Item = FocusHandle> {
+        let one = self.rows.len() == 1;
+        let rows = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.choice, Choice::Empty));
+        rows.filter(move |row| row.literal().is_some() || one)
+            .map(|row| row.first_focus().clone())
+    }
+
     /// The buttons for another file, where every row has one.
     pub(in crate::studio) fn others(&self) -> impl Iterator<Item = FocusHandle> {
         let rows = self.rows.iter().filter(|row| row.browses());

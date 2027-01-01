@@ -377,7 +377,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return;
         }
         let Some(draft) = self.document.editable() else {
@@ -425,7 +425,7 @@ impl Studio {
             let binding = lensweft_editor::Binding::ConditionV2(condition);
             let changed = draft.set_binding(&place, binding).map_err(|_| stale())?;
             if changed {
-                self.set_notice(Msg::ConditionChanged, false);
+                self.set_heard(Msg::ConditionChanged);
             }
         } else {
             let node_id = draft.fresh_authored_id("if", target.slot.revision);
@@ -438,7 +438,7 @@ impl Studio {
             inserted.map_err(|_: EditError| stale())?;
             draft.selected = Some(node_id);
             draft.additional_steps.clear();
-            self.set_notice(crate::model::STEP_ADDED, false);
+            self.set_heard(crate::model::STEP_ADDED);
         }
         self.close_picker(window, cx);
         if let Some(anchor) = anchor {

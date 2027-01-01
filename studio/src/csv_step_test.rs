@@ -16,6 +16,8 @@ fn open(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(cx);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
+    // These controls exist in tests only and stand over the list of fields.
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_resize(size(px(1366.), px(900.)));
     cx.simulate_keystrokes("ctrl-o");
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/read-csv.lwflow");

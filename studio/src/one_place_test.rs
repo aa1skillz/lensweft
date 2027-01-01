@@ -23,7 +23,7 @@ fn open(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
-    let flow = include_bytes!("../samples/order-check.lwflow");
+    let flow = include_bytes!("fixtures/order-check.lwflow");
     let Ok(OpenedWorkflow::Editable(flow)) = decode(flow) else {
         panic!("the sample stays editable");
     };
@@ -380,4 +380,251 @@ fn a_menu_opens_over_the_form_of_the_chosen_step(app: &mut TestAppContext) {
     cx.simulate_click(low, Modifiers::default());
     frame(cx);
     studio.read_with(cx, |s, _| assert!(s.menu.is_none() && s.shows_step_form()));
+}
+
+/// A file that is read, a loop over its rows, and enough steps after it that the
+/// last ones are out of view.
+fn with_rows<'a>(
+    app: &'a mut TestAppContext,
+    file: &std::path::Path,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    std::fs::write(file, "Region,Item\nNorth,Tea\nSouth,Cup\n").unwrap();
+    let text = |id: String| serde_json::json!({"id":id,"name":id,"type":"Text","scope":"local"});
+    let mut variables = vec![
+        serde_json::json!({"id":"orders","name":"Orders","type":"DataTable","scope":"local"}),
+        text("row".into()),
+        text("what".into()),
+    ];
+    let mut body = vec![
+        serde_json::json!({"id":"read","kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":file}}},
+            "outputs":{"table":"orders"}}),
+        serde_json::json!({"id":"every","kind":"for_each","version":2,"items":"orders",
+            "item":"row","cells":[{"item":"what","column":{"table_id":"orders",
+            "provider_id":"p","schema_id":"s","schema_revision":"r",
+            "column_id":"column_p_0000000000000001:Item"}}],
+            "body":[{"id":"log","kind":"action","action":"system.log","version":1,
+                "inputs":{"message":{"kind":"variable","id":"what"}},"outputs":{}}]}),
+    ];
+    for at in 0..12 {
+        variables.push(text(format!("t{at}")));
+        body.push(serde_json::json!({"id":format!("s{at}"),"kind":"action",
+            "action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"x"}}},
+            "outputs":{"text":format!("t{at}")}}));
+    }
+    let flow = serde_json::json!({"schema_version":1,"workflow_id":"rows","name":"Rows",
+        "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":variables,"body":body});
+    let (studio, cx) = open(app);
+    let saved = file.with_extension("lwflow");
+    std::fs::write(&saved, serde_json::to_vec(&flow).unwrap()).unwrap();
+    let draft = Document::open(saved).unwrap();
+    assert!(draft.editable().is_some());
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(draft, "Rows", w, c);
+        c.notify();
+    });
+    cx.simulate_resize(gpui::size(px(1366.), px(768.)));
+    frame(cx);
+    (studio, cx)
+}
+
+fn choose(studio: &Entity<Studio>, cx: &mut VisualTestContext, step: &str) {
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new(step).unwrap());
+        c.notify();
+    });
+    frame(cx);
+}
+
+/// Open the form that adds this action after the chosen step.
+fn add(studio: &Entity<Studio>, cx: &mut VisualTestContext, id: &str) {
+    let entry = crate::catalog::registered_entry(id, 1).expect("the action is there");
+    studio.update_in(cx, |s, w, c| {
+        let target = s.document.editable().unwrap().target_after_selection();
+        s.stage_entry(entry, target, w, c);
+    });
+    frame(cx);
+}
+
+/// The search for an action opens beside the chosen step: the panel goes on
+/// showing the same form, not an older list of the values.
+#[gpui::test]
+fn the_form_stays_in_the_panel_while_an_action_is_looked_for(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = with_rows(app, &dir.path().join("orders.csv"));
+    for step in ["s1", "read"] {
+        choose(&studio, cx, step);
+        let head = cx.debug_bounds("properties-scroll").unwrap();
+        assert!(studio.read_with(cx, |s, _| s.shows_step_form()));
+        cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
+        cx.simulate_keystrokes("a");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.as_ref().unwrap().only_searches() && s.form_lies_behind());
+        });
+        assert_eq!(cx.debug_bounds("properties-scroll"), Some(head), "{step}");
+        // It is only shown: a press there closes the search and does no more.
+        cx.simulate_click(head.center(), gpui::Modifiers::default());
+        frame(cx);
+        assert!(studio.read_with(cx, |s, _| s.shows_step_form() && !s.form_lies_behind()));
+    }
+}
+
+/// The card is in the part of the workflow that nothing lies over.
+fn in_view(studio: &Entity<Studio>, cx: &mut VisualTestContext, step: &str) -> bool {
+    // The workflow moves there, and does not jump.
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.update(|w, c| w.simulate_next_frame(c));
+        frame(cx);
+    }
+    studio.read_with(cx, |s, _| {
+        let card = s.canvas_controls.borrow()[&format!("node-{step}")]
+            .bounds
+            .get();
+        let view = s.clear_view();
+        view.contains(&card.origin) && view.contains(&card.bottom_right())
+    })
+}
+
+#[gpui::test]
+fn enter_goes_into_the_first_field_that_is_on_the_screen(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = with_rows(app, &folder.path().join("orders.csv"));
+    for step in ["read", "every", "s0"] {
+        choose(&studio, cx, step);
+        let card = studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            controls[&format!("node-{step}")].focus.clone()
+        });
+        cx.update(|w, c| w.focus(&card, c));
+        cx.simulate_keystrokes("enter");
+        // A button is pressed when the key is let go.
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        frame(cx);
+        cx.update(|w, c| {
+            let keys = w.focused(c).expect("something has the keyboard");
+            assert!(keys.is_rendered(w), "{step}: on the screen");
+            assert!(studio.read(c).step_form_has_keys(w, c), "{step}");
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+    }
+}
+
+/// Tab goes from the first field to the button for the rows, and never to a
+/// control that is not on the screen.
+#[gpui::test]
+fn tab_goes_through_the_form_of_the_chosen_step(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = with_rows(app, &folder.path().join("orders.csv"));
+    for (step, fields) in [("read", 6), ("every", 4), ("s0", 2)] {
+        choose(&studio, cx, step);
+        studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+        frame(cx);
+        let mut seen = 0;
+        while studio.update_in(cx, |s, w, c| s.step_form_has_keys(w, c)) {
+            seen += 1;
+            assert!(seen < 20, "{step}: the way out of the form");
+            cx.simulate_keystrokes("tab");
+            frame(cx);
+            cx.update(|w, c| {
+                let keys = w.focused(c).expect("something has the keyboard");
+                assert!(keys.is_rendered(w), "{step}: after {seen}");
+            });
+        }
+        assert!(seen >= fields, "{step}: {seen} controls");
+    }
+}
+
+#[gpui::test]
+fn editing_a_step_brings_its_card_into_view(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = with_rows(app, &folder.path().join("orders.csv"));
+    choose(&studio, cx, "s11");
+    assert!(!in_view(&studio, cx, "s11"), "it starts out of view");
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    frame(cx);
+    assert!(in_view(&studio, cx, "s11"));
+}
+
+/// Before there are rows the fields stand alone, with one button. The rows take
+/// their room at the left, and the card of the step stays in view.
+#[gpui::test]
+fn the_form_is_narrow_until_there_are_rows(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (studio, cx) = with_rows(app, &folder.path().join("orders.csv"));
+    choose(&studio, cx, "read");
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    frame(cx);
+    let narrow = cx.debug_bounds("table-form").unwrap();
+    assert_eq!(narrow.size.width, px(360.));
+    assert!(cx.debug_bounds("table-form-side").is_none());
+    assert!(
+        cx.debug_bounds("run-file-confirm-0").is_none(),
+        "one button"
+    );
+
+    click(cx, "table-form-see-rows");
+    cx.executor().allow_parking();
+    for _ in 0..200 {
+        if cx.debug_bounds("table-form-total").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        frame(cx);
+    }
+    let wide = cx.debug_bounds("table-form").unwrap();
+    assert!(cx.debug_bounds("table-form-side").is_some(), "the rows");
+    assert_eq!(wide.right(), narrow.right(), "it grows to the left");
+    assert!(wide.size.width > narrow.size.width);
+    assert!(cx.debug_bounds("table-form-see-rows").is_none());
+    assert!(in_view(&studio, cx, "read"), "beside the wide form");
+}
+
+#[gpui::test]
+fn while_a_step_is_added_only_its_card_is_marked(app: &mut TestAppContext) {
+    let (studio, cx) = open(app);
+    let marked = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let chosen = draft.selected.as_ref().expect("a step is chosen");
+            s.marks_step(draft, chosen)
+        })
+    };
+    card(&studio, cx, "node-a");
+    assert!(marked(&studio, cx));
+    add(&studio, cx, "text.trim");
+    assert!(cx.debug_bounds("ghost-card").is_some());
+    assert!(!marked(&studio, cx), "two cards never look chosen");
+    cx.simulate_input("x");
+    click(cx, "commit-insert");
+    assert!(cx.debug_bounds("ghost-card").is_none());
+    assert!(marked(&studio, cx), "the new step");
+    // The card and the form show it. Only a screen reader is told.
+    assert!(cx.debug_bounds("studio-status").is_none());
+    assert!(cx.debug_bounds("studio-heard").is_some());
+}
+
+#[gpui::test]
+fn a_loop_without_a_list_goes_to_the_step_that_makes_one(app: &mut TestAppContext) {
+    let (studio, cx) = open(app);
+    card(&studio, cx, "node-a");
+    add(&studio, cx, crate::catalog::LOOP_ID);
+    assert!(cx.debug_bounds("loop-no-list").is_some());
+    click(cx, "add-first-0");
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().expect("the form of the other step");
+        let Phase::Bindings(form) = &picker.phase else {
+            panic!("a form with fields");
+        };
+        assert_eq!(form.entry().id, "text.split");
+        assert!(picker.adds());
+    });
 }

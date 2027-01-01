@@ -168,6 +168,8 @@ fn add_loop(cx: &mut VisualTestContext, locale: Locale, name: &str) {
 
 /// Trim inside the current picker target, reading the named variable.
 fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, output: &str) {
+    // The guide that repairs a step asks for the place of the result.
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     cx.simulate_input("text.trim");
     keys(cx, "enter");
     let choice = |s: &Studio, row: usize, variable: bool| {
@@ -211,6 +213,7 @@ fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, o
             s.picker.as_ref().unwrap().error
         )
     });
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
 }
 
 fn run(cx: &mut VisualTestContext) {
@@ -601,6 +604,8 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
         (Locale::En, SIZES[2]),
     ] {
         let (studio, cx) = mount(app, &nested(), locale, extent, View::Steps);
+        // The guide that repairs a step asks for the place of the result.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         let submit = |cx: &mut VisualTestContext| {
             tab_to(&studio, cx, "Apply", |s, _| {
                 s.picker.as_ref().map(|picker| picker.submit.clone())
@@ -627,8 +632,10 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
         assert_eq!(source(cx), json!({"kind":"variable","id":"line"}));
         assert_eq!(undo_depth(&studio, cx), 1);
 
-        // Enter on the saved step opens it with its own choice. It takes the
-        // outer item.
+        // Enter on the saved step goes into its form, with its own choice. It
+        // takes the outer item, which is kept when the field is left.
+        crate::studio::step_shown::one_field_at_a_time::turn_off();
+        draw(cx);
         let step = selected(&studio, cx);
         tab_to_canvas(&studio, cx, &format!("node-{step}"));
         keys(cx, "enter");
@@ -638,7 +645,7 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
         });
         assert!(opened.is_some_and(|label| label.starts_with("Line ")));
         choose_row(&studio, cx, 0, "File ");
-        submit(cx);
+        keys(cx, "tab");
         assert_eq!(source(cx), json!({"kind":"variable","id":"file"}));
         assert_eq!(undo_depth(&studio, cx), 2);
         keys(cx, "ctrl-z");

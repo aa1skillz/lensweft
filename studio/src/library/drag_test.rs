@@ -79,13 +79,10 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     for (action, keys, view) in [
         ("system.log", "x enter", "alt-1"),
-        ("file.checksum", "x tab tab space tab tab enter", "alt-2"),
-        (
-            "file.read_text",
-            "x tab tab tab space tab tab enter",
-            "alt-3",
-        ),
-        ("file.exists", "x tab tab space tab tab enter", "alt-1"),
+        // The result has a ready name, so one value is all that is missing.
+        ("file.checksum", "x enter", "alt-2"),
+        ("file.read_text", "x enter", "alt-3"),
+        ("file.exists", "x enter", "alt-1"),
         ("csv.read", "", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
@@ -104,17 +101,17 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
         });
         if action == "csv.read" {
             use crate::studio::table_form::presses::SOME_FILE;
-            // The path, Browse, the separator, the letters, the name, the list
-            // of tables, Cancel.
             cx.simulate_input(SOME_FILE);
-            cx.simulate_keystrokes("tab tab tab tab tab tab tab enter");
+            cx.run_until_parked();
+            let add = cx.debug_bounds("table-form-apply").unwrap().center();
+            cx.simulate_click(add, Default::default());
         } else {
             cx.simulate_keystrokes(keys);
         }
         studio.read_with(cx, |s, _| {
             assert!(s.no_open_form(), "{action}");
             let d = s.document.editable().unwrap();
-            assert_eq!(d.editor().undo_depth(), 1);
+            assert_eq!(d.editor().undo_depth(), 1, "{action}");
             let Node::If { else_body, .. } = &d.document().body()[1] else {
                 panic!()
             };
@@ -190,7 +187,7 @@ fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
         cx.simulate_mouse_up(end, button, Default::default());
         cx.update(|_, app| {
             let state = studio.read(app);
-            assert!(!app.has_active_drag() && state.picker.is_none(), "{cancel}");
+            assert!(!app.has_active_drag() && state.no_open_form(), "{cancel}");
             assert!(!state.document.editable().unwrap().is_dirty());
         });
     }

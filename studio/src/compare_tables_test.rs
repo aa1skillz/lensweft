@@ -811,7 +811,7 @@ fn compare_tables_edit_cancel_undo_redo_and_reopen(app: &mut TestAppContext) {
         s.document.editable().unwrap().editor().undo_depth()
     });
     // Properties says which table is which, and what makes a pair.
-    for words in ["First table: Unpaid", "Second table: Ledger", "Matched by: "] {
+    for words in ["First table", "Unpaid", "Second table", "Ledger", "Match rows by"] {
         assert!(says(cx, words), "{words}");
     }
     click(cx, "saved-table-edit");
@@ -1044,7 +1044,7 @@ fn compare_tables_settings_and_result_names_follow_tab_order(app: &mut TestAppCo
         cx.update(|w, _| assert!(stop.is_focused(w), "Tab stop {index}"));
     }
     keys(cx, "escape");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(presses::closed(cx));
 }
 
 #[gpui::test]

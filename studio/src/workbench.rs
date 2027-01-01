@@ -884,7 +884,7 @@ mod r4_closed_panel_tests {
     fn a_wider_right_dock_takes_its_width_from_the_canvas() {
         let properties = State::default().solve_r4(1366, 768);
         let data = State::default().with_right_dock(414).solve_r4(1366, 768);
-        assert_eq!(properties.panel(Side::Right).size, 310);
+        assert_eq!(properties.panel(Side::Right).size, 360);
         assert_eq!(data.panel(Side::Right).size, 414);
         assert!(data.canvas.w < properties.canvas.w);
     }

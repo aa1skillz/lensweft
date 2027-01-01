@@ -67,7 +67,12 @@ pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
         return;
     }
     // There is nothing to apply while the form says what the step says.
-    if selector == "table-form-apply" && cx.debug_bounds(selector).is_none() {
+    let applies = [
+        "table-form-apply",
+        "native-grouping-submit",
+        "native-predicate-submit",
+    ];
+    if applies.contains(&selector) && cx.debug_bounds(selector).is_none() {
         studio.read_with(cx, |s, c| assert!(s.shows_step_form() && !s.form_waits(c)));
         return;
     }

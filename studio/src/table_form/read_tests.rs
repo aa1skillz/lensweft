@@ -192,7 +192,7 @@ fn a_typed_path_waits_for_a_choice(app: &mut TestAppContext) {
     cx.executor().allow_parking();
     wait(cx);
     assert!(form(&studio, cx, |form, _| form.preview.shown.is_none()));
-    click(cx, "run-file-confirm-0");
+    click(cx, "table-form-see-rows");
     wait(cx);
     assert_eq!(
         total(&studio, cx),

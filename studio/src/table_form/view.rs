@@ -89,7 +89,7 @@ impl Studio {
                         false => body.flex_initial(),
                     })
                     .min_h_0()
-                    .when(!compact || !form.shows_rows, |body| {
+                    .when(!compact || !form.shows_rows || !more, |body| {
                         let settings = self.table_form_settings(form, parts, cx);
                         body.child(
                             div()
@@ -217,8 +217,57 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = form.place.locale;
-        let preview = &form.preview;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let text = match &form.kind {
+            Kind::Compose(compose) => Some(self.composed_side(form, compose, theme, cx)),
+            Kind::Formula(formula) => Some(self.formula_side(form, formula, theme, cx)),
+            Kind::Script(script) => Some(self.script_side(form, script, theme, cx)),
+            Kind::If(condition) => Some(self.condition_side(form, condition, theme, cx)),
+            _ => None,
+        };
+        let body = match text {
+            Some(text) => div().flex().flex_1().min_h_0().child(text),
+            None => self.rows_body(form, width, theme, cx),
+        };
+        div()
+            .id("table-form-side")
+            .debug_selector(|| "table-form-side".into())
+            .role(Role::Group)
+            .aria_label(match form.kind {
+                Kind::Compose(_) => say("The text so far", "Văn bản hiện tại"),
+                Kind::Formula(_) => say("Try the formula", "Thử công thức"),
+                Kind::Script(_) => say("The code and what it gives", "Code và kết quả"),
+                Kind::If(_) => say("The condition in words", "Điều kiện bằng lời"),
+                _ => say("Rows with these settings", "Các hàng với cài đặt này"),
+            })
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_4()
+            .when(beside, |side| {
+                side.border_r_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.canvas))
+            })
+            .relative()
+            .children(self.waiting_line(form, theme, cx))
+            .child(body)
+    }
+
+    /// The rows, or what they wait for.
+    pub(super) fn rows_body(
+        &self,
+        form: &TableForm,
+        width: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = form.place.locale;
+        let preview = &form.preview;
         let note = |words: SharedString| {
             div()
                 .id("table-form-rows-note")
@@ -229,25 +278,12 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(words)
         };
-        let text = match &form.kind {
-            Kind::Compose(compose) => Some(self.composed_side(form, compose, theme, cx)),
-            Kind::Formula(formula) => Some(self.formula_side(form, formula, theme, cx)),
-            Kind::Script(script) => Some(self.script_side(form, script, theme, cx)),
-            Kind::If(condition) => Some(self.condition_side(form, condition, theme, cx)),
-            _ => None,
-        };
         let compares = form.join().is_some_and(|join| join.comparison.is_some());
         let shown = preview
             .shown
             .as_ref()
             .filter(|_| !compares || preview.compare_left_out().is_some());
         let body = match (&preview.state, shown) {
-            _ if text.is_some() => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .children(text)
-                .into_any_element(),
             (preview::State::None(words), _) => note(words.clone()).into_any_element(),
             (preview::State::Files, _) => {
                 let files = preview.files.as_ref();
@@ -297,32 +333,11 @@ impl Studio {
         let files = files.filter(|_| !matches!(preview.state, preview::State::Files));
         let files = files.map(|files| self.other_file_rows(files, theme, cx));
         div()
-            .id("table-form-side")
-            .debug_selector(|| "table-form-side".into())
-            .role(Role::Group)
-            .aria_label(match form.kind {
-                Kind::Compose(_) => say("The text so far", "Văn bản hiện tại"),
-                Kind::Formula(_) => say("Try the formula", "Thử công thức"),
-                Kind::Script(_) => say("The code and what it gives", "Code và kết quả"),
-                Kind::If(_) => say("The condition in words", "Điều kiện bằng lời"),
-                _ => say("Rows with these settings", "Các hàng với cài đặt này"),
-            })
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .min_h_0()
             .flex()
             .flex_col()
-            .px_4()
-            .py_4()
-            .when(beside, |side| {
-                side.border_r_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.canvas))
-            })
+            .flex_1()
+            .min_h_0()
             .gap_3()
-            .relative()
-            .children(self.waiting_line(form, theme, cx))
             .child(body)
             .children(files.into_iter().flatten())
     }
@@ -565,6 +580,7 @@ impl Studio {
             Kind::If(condition) => self.condition_settings(form, condition, parts, cx),
             Kind::Rows(rows) => self.row_loop_settings(form, rows, parts, cx),
         };
+        let theme = parts.theme;
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()
             .id("table-form-settings")
@@ -589,6 +605,18 @@ impl Studio {
             })
             .children(blocks)
             .children(results)
+            .children(self.rows_offer(form, theme, cx))
+            .children(self.names_left_out(theme))
+            .children(self.rows_of_last_run(form, theme))
+    }
+
+    /// What a chosen Read step gave in the last run, as long as the rows of the
+    /// form itself are not shown.
+    fn rows_of_last_run(&self, form: &TableForm, theme: Theme) -> Option<Div> {
+        let step = self.shown_step()?;
+        let shows = matches!(form.kind, Kind::Read(_)) && !self.form_shows_more();
+        (shows && self.run_has_rows_of(step))
+            .then(|| self.step_rows(step, theme, self.row_height()).flex_none())
     }
 
     /// The table that comes in. A list when the step can read another one.
@@ -631,17 +659,22 @@ impl Studio {
                 file_form::field_anatomy::held(bare(source), Some(Scalar::DataTable), parts.theme);
             div().child(held)
         };
+        // The mark stands beside the label. The news needs a line of its own.
+        let news = known.is_some_and(|table| self.recalled_are_old(&[table]));
         let origin = self.recalled_note(known, locale, parts.theme);
+        let (news, mark) = if news { (origin, None) } else { (None, origin) };
         let field = div()
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
             .child(shown)
-            .children(origin);
+            .children(news);
         parts
             .field_group("table-form-source", label, field, None)
             .flex_none()
+            .relative()
+            .children(mark.map(|mark| div().absolute().top(px(2.)).right_0().child(mark)))
     }
 
     /// A heading and at its right the ways to go on.

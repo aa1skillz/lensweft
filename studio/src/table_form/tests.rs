@@ -858,8 +858,9 @@ fn a_file_that_nobody_chose_is_asked_for(cx: &mut TestAppContext) {
     click(cx, "picker-filter-authorized");
     wait(cx);
     assert!(form(&studio, cx, |form, _| form.preview.shown.is_none()));
-    assert!(cx.debug_bounds("run-file-confirm-0").is_some());
-    click(cx, "run-file-confirm-0");
+    // One button in the narrow form, and nothing beside the fields yet.
+    assert!(cx.debug_bounds("table-form-side").is_none());
+    click(cx, "table-form-see-rows");
     wait(cx);
     assert_eq!(count(&studio, cx), [Some(2), None, None, None]);
     // A small window has the rows and the settings in place of each other.
@@ -910,7 +911,7 @@ fn the_keyboard_stays_in_the_form(cx: &mut TestAppContext) {
     picker(cx);
     click(cx, "picker-filter-authorized");
     wait(cx);
-    click(cx, "run-file-confirm-0");
+    click(cx, "table-form-see-rows");
     wait(cx);
     let inside = |cx: &mut VisualTestContext| {
         let stops = form(&studio, cx, |form, c| form.stops(c));

@@ -286,7 +286,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return false;
         }
         let Some(draft) = self.document.editable() else {

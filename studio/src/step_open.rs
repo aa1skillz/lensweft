@@ -25,19 +25,26 @@ impl Studio {
         self.open_step_editor(true, w, c);
     }
 
+    /// The card of the chosen step takes Enter, so a form that is left gives the
+    /// keyboard back to it.
+    pub(super) fn card_of_step(&self) -> FocusHandle {
+        let node = self.document.editable().and_then(Draft::selected_node);
+        let controls = self.canvas_controls.borrow();
+        node.and_then(|node| controls.get(&format!("node-{}", node.id().as_str())))
+            .map_or_else(|| self.focus.clone(), |control| control.focus.clone())
+    }
+
     fn open_step_editor(&mut self, edit_message: bool, w: &mut Window, c: &mut Context<Self>) {
         if !self.leave_inline(w, c) || self.blocked(c) || !self.can_edit_step() {
             return;
         }
+        // The keyboard comes back to the card when the form closes.
+        let card = self.card_of_step();
         let Some(node) = self.document.editable().and_then(Draft::selected_node) else {
             return;
         };
         let is_log = matches!(node, Node::Action { action, .. }
             if (action.id(), action.version()) == (LOG.id, LOG.version));
-        // The keyboard comes back to the card when the form closes.
-        let card = { self.canvas_controls.borrow() }
-            .get(&format!("node-{}", node.id().as_str()))
-            .map_or_else(|| self.focus.clone(), |control| control.focus.clone());
         self.show_properties_tab();
         if !self.show_panel(Panel::Properties, w) {
             self.toggle_panel(Panel::Properties, w, c);
@@ -45,6 +52,8 @@ impl Studio {
         }
         self.go_into_step_form();
         self.settle_step_form(w, c);
+        // The card may be out of view, and a wide form may come to lie over it.
+        self.keep_chosen_step_in_sight(w, c);
         if self.shows_step_form() {
             c.notify();
             return;
@@ -95,7 +104,8 @@ impl Studio {
             Node::Call { .. } => self.edit_call(card, w, c),
             Node::IfV2 { .. } => self.reopen_condition_form(&pin, &id, card, w, c),
             Node::ForEach { .. } => {
-                if !self.reopen_row_loop_form(&pin, &id, card.clone(), w, c) {
+                let over_rows = self.reopen_row_loop_form(&pin, &id, card.clone(), w, c);
+                if !over_rows {
                     self.open_loop_step(card, w, c);
                 }
             }
@@ -121,7 +131,7 @@ impl Studio {
 
     /// A form switch always chooses exactly one step before opening its editor.
     pub(super) fn switch_to_step_form(&mut self, id: &Id, w: &mut Window, c: &mut Context<Self>) {
-        if self.blocked(c) || !w.is_window_active() {
+        if self.blocked(c) || !self.may_open_form(w) {
             return;
         }
         let Some(draft) = self

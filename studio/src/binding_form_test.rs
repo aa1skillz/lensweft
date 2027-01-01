@@ -289,12 +289,14 @@ fn add_after_live_insert_destination(
             destination_id
         );
     });
-    for (expected, name) in [
-        (&back, "Back to results"),
-        (&cancel, "Cancel"),
-        (&add, "Add"),
+    // The way back stands in the head, before the first field.
+    for (key, expected, name) in [
+        ("tab", &cancel, "Cancel"),
+        ("tab", &add, "Add"),
+        ("tab", &back, "Back to results"),
+        ("shift-tab", &add, "Add"),
     ] {
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes(key);
         cx.run_until_parked();
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
@@ -2650,7 +2652,7 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
         cx.simulate_keystrokes("escape");
         draw(cx);
         cx.update(|w, c| {
-            assert!(studio.read(c).picker.is_none() && input.is_focused(w));
+            assert!(studio.read(c).no_open_form() && input.is_focused(w));
         });
 
         // Replace only the selected field's owner while its tooltip is open.
@@ -3653,7 +3655,7 @@ fn long_bound_caption_wraps_without_replacing_the_existing_typed_editor(cx: &mut
         });
         test.simulate_keystrokes("escape");
         settle(test);
-        test.update(|w, app| assert!(focus.is_focused(w) && studio.read(app).picker.is_none()));
+        test.update(|w, app| assert!(focus.is_focused(w) && studio.read(app).no_open_form()));
         assert_eq!(snapshot(&studio, test), before);
     }
 }

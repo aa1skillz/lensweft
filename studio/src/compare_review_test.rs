@@ -172,6 +172,14 @@ fn hears(cx: &mut VisualTestContext, words: &str) -> bool {
     heard(cx).iter().any(|name| name.contains(words))
 }
 
+/// No form is left open. The panel then shows the chosen step.
+fn form_done(cx: &mut VisualTestContext) -> bool {
+    cx.update(|w, c| {
+        let studio = w.root::<Studio>().flatten().expect("the window of Studio");
+        studio.read(c).no_open_form()
+    })
+}
+
 /// Add Read CSV after the last step and give it this file. False when the form
 /// does not take the file; it is then still open.
 fn read_file(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) -> bool {
@@ -193,7 +201,7 @@ fn read_file(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path) -
         }
         comparison_pause(cx);
     }
-    cx.debug_bounds("table-form").is_none()
+    form_done(cx)
 }
 
 fn start_compare(cx: &mut VisualTestContext) {
@@ -382,7 +390,7 @@ fn review_two_months_from_an_empty_canvas(app: &mut TestAppContext) {
     let (rows, counts) = answer(names, [&first[0], &first[1]], 1);
     counted(cx, counts, names);
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(form_done(cx));
     let made = bytes(&studio, cx);
     keys(cx, "f5");
     assert!(hears(cx, "Nothing to fix"), "{:#?}", heard(cx));
@@ -432,7 +440,7 @@ fn review_with_the_keyboard_alone(app: &mut TestAppContext) {
         wait_until(cx, "the rows of the file", |cx| {
             cx.debug_bounds("table-form-total").is_some()
         });
-        tab_to(cx, "Apply");
+        tab_to(cx, "Add");
         press(cx, "enter");
         wait_until(cx, "the file is read", |cx| {
             !studio.read_with(cx, |s, _| s.reads_file_columns())
@@ -448,9 +456,9 @@ fn review_with_the_keyboard_alone(app: &mut TestAppContext) {
     press(cx, "space");
     tab_to(cx, "Only differences");
     press(cx, "space");
-    tab_to(cx, "Apply");
+    tab_to(cx, "Add");
     press(cx, "enter");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(form_done(cx));
     keys(cx, "f5");
     assert!(hears(cx, "Nothing to fix"));
     keys(cx, "escape");
@@ -615,7 +623,7 @@ fn review_forty_shared_columns(app: &mut TestAppContext) {
     );
     click(cx, "compare-accept-columns");
     click(cx, "table-form-apply");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(form_done(cx));
     click(cx, "saved-table-edit");
     assert!(cx.debug_bounds("compare-too-many").is_none());
     wait_until(cx, "reopened comparison shows omitted columns", |cx| {
@@ -639,7 +647,7 @@ fn review_cancel_undo_and_redo(app: &mut TestAppContext) {
     let read = bytes(&studio, cx);
     click(cx, "compare-all");
     click(cx, "cancel-insert");
-    assert!(cx.debug_bounds("table-form").is_none());
+    assert!(form_done(cx));
     assert_eq!(bytes(&studio, cx), read);
 
     start_compare(cx);
@@ -1013,7 +1021,7 @@ fn offered_after(app: &mut TestAppContext, head: &str) {
     for name in ["one.csv", "two.csv"] {
         let path = write(dir.path(), name, format!("{head}\n1,2,3\n"));
         read_file(&studio, cx, &path);
-        if cx.debug_bounds("table-form").is_some() {
+        if !form_done(cx) {
             // Refused at once, with the reason: that is good too.
             return;
         }

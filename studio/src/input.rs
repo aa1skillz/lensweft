@@ -64,6 +64,8 @@ pub struct TextInput {
     label: &'static str,
     accessible_name: Option<SharedString>,
     path_focus: Option<[gpui::Subscription; 2]>,
+    /// A file: its name stands first while nobody types here.
+    names_file: bool,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
     log_query: bool,
@@ -124,6 +126,7 @@ impl TextInput {
             label,
             accessible_name: None,
             path_focus: None,
+            names_file: false,
             selected_range: 0..0,
             typed_brace: None,
             log_query: false,
@@ -197,15 +200,25 @@ impl TextInput {
     ) -> Self {
         let mut input =
             Self::multiline(theme, value, label, label, cx).with_initial_caret(value.len());
-        let focus = &input.focus_handle;
-        input.path_focus = Some([
+        input.names_file(window, cx);
+        input
+    }
+
+    /// The same for a field of a form.
+    pub(crate) fn for_a_file(mut self) -> Self {
+        self.names_file = true;
+        self
+    }
+
+    fn names_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = &self.focus_handle;
+        self.path_focus = Some([
             cx.on_focus_in(focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(focus, window, |this, _, _, cx| {
                 this.last_layout.clear();
                 cx.notify();
             }),
         ]);
-        input
     }
 
     pub fn multiline(
@@ -1203,6 +1216,9 @@ impl Render for TextInput {
         // The system can change its colours while someone is typing here.
         self.theme = crate::ui::shown_theme(cx).unwrap_or(self.theme);
         let theme = self.theme;
+        if self.names_file && self.path_focus.is_none() {
+            self.names_file(window, cx);
+        }
         let summary = (self.path_focus.is_some()
             && !self.focus_handle.is_focused(window)
             && !self.content.is_empty())

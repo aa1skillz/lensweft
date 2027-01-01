@@ -31,6 +31,13 @@ pub(super) struct Leaving {
 
 impl Picker {
     fn answers(&self, cx: &App) -> Vec<String> {
+        // Validate and Remove duplicates came before the phases.
+        if let Some(predicate) = &self.predicate {
+            return predicate.answers(cx);
+        }
+        if let Some(grouping) = &self.grouping {
+            return grouping.answers();
+        }
         match &self.phase {
             Phase::Search(_) => Vec::new(),
             Phase::Bindings(form) => form.answers(cx),
@@ -47,7 +54,8 @@ impl Picker {
 
     /// The form that opened since the last frame says what it starts with.
     pub(super) fn settle_answers(&mut self, cx: &App) {
-        if matches!(self.phase, Phase::Search(_)) {
+        let table = self.predicate.is_some() || self.grouping.is_some();
+        if matches!(self.phase, Phase::Search(_)) && !table {
             self.leaving.answers = None;
         } else if self.leaving.answers.is_none() {
             self.leaving.answers = Some(self.answers(cx));
@@ -307,6 +315,11 @@ impl Studio {
                 let target = target
                     .and_then(|target| draft.drop_target(*target, revision).ok())
                     .unwrap_or_else(|| draft.target_after_selection());
+                // Escape goes back to the action that was chosen in the list.
+                let row = self.library_rows.get(&(entry.id, entry.version));
+                if let Some(row) = row.filter(|row| row.is_rendered(window)) {
+                    window.focus(&row.clone(), cx);
+                }
                 self.stage_entry(entry, target, window, cx);
             }
         }

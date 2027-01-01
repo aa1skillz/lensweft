@@ -151,7 +151,7 @@ fn create(studio: &Entity<Studio>, cx: &mut VisualTestContext, locale: Locale) {
         search_picker(studio, cx, CREATE);
         click(cx, "picker-excel.create");
     }
-    says_only_that_it_cannot_run(&studio, cx);
+    says_only_that_it_cannot_run(studio, cx);
     assert!(cx.debug_bounds("r4-config-local-name-0").is_some());
     cx.update(|w, c| {
         let form = form(studio.read(c), CREATE);

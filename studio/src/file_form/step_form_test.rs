@@ -112,7 +112,7 @@ fn bound(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
 /// The form that adds this action after the first step of the order sample.
 fn adding(studio: &Entity<Studio>, cx: &mut VisualTestContext, (id, version): (&'static str, u32)) {
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
-    let sample = include_bytes!("../../samples/order-check.lwflow");
+    let sample = include_bytes!("../fixtures/order-check.lwflow");
     let Ok(OpenedWorkflow::Editable(flow)) = decode(sample) else {
         panic!("the sample stays editable");
     };

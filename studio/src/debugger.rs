@@ -1506,8 +1506,8 @@ impl Studio {
                 .panel(Side::Right)
                 .mode
                 != Mode::Docked
-            || !focus.is_focused(w)
-            || !focus.is_rendered(w)
+            // The keyboard went on to the first field of the step.
+            || !(focus.is_focused(w) && focus.is_rendered(w) || self.step_form_has_keys(w, c))
             || !self.debugger_designer_current(pin, node, view, c)
         {
             return;
@@ -5654,7 +5654,8 @@ mod search_tests {
                     instance: Rc::new(()),
                 };
                 let offset = s.scroll.offset();
-                assert!(s.message_focus.is_focused(w) && s.message_focus.is_rendered(w));
+                // The keyboard is on its way to the field of the message.
+                assert!(s.message_focus.is_focused(w) || s.at_field(0, w, c));
                 assert!(
                     !s.scroll
                         .bounds()
@@ -5668,8 +5669,9 @@ mod search_tests {
         cx.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(s.debugger.is_none() && s.message_focus.is_focused(w));
-            assert!(s.message_focus.is_rendered(w));
+            assert!(s.debugger.is_none());
+            // The keyboard is in the field of the message.
+            assert!(s.message_focus.is_focused(w) || s.at_field(0, w, c));
             assert_eq!(d.selected.as_ref(), Some(&target));
             assert!(d.view == view);
             assert_eq!(
@@ -5961,7 +5963,7 @@ mod search_tests {
                 assert_eq!(panel.selected, selected);
                 assert_eq!(panel.row().is_some(), results.contains(&selected));
                 assert!(s.document.editable().unwrap().selected.is_none());
-                assert!(s.property.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.no_open_form());
             });
         };
 
@@ -6047,7 +6049,7 @@ mod search_tests {
         cx.update(|w, c| {
             let s = studio.read(c);
             let draft = s.document.editable().unwrap();
-            assert!(s.debugger.is_none() && s.message_focus.is_focused(w));
+            assert!(s.debugger.is_none() && s.step_form_has_keys(w, c));
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "shared_00");
             assert!(
                 draft
@@ -6296,7 +6298,7 @@ mod search_tests {
                     ..
                 })
             ));
-            assert!(s.property.is_none() && s.picker.is_none());
+            assert!(s.property.is_none() && s.no_open_form());
             assert!(s.workbench.drawer.is_none());
             assert_eq!(
                 (draft.workflow_bytes(), draft.editor().history_state()),
@@ -6416,7 +6418,7 @@ mod search_tests {
                     (draft.workflow_bytes(), draft.editor().history_state()),
                     before
                 );
-                assert!(s.property.is_none() && s.test_panel.is_none() && s.picker.is_none());
+                assert!(s.property.is_none() && s.test_panel.is_none() && s.no_open_form());
             });
         };
         let then = cx.debug_bounds("debugger-then-child").unwrap();
@@ -6663,7 +6665,7 @@ mod search_tests {
                     ),
                     before
                 );
-                assert!(s.property.is_none() && s.picker.is_none() && s.test_panel.is_none());
+                assert!(s.property.is_none() && s.no_open_form() && s.test_panel.is_none());
             });
         };
         let click = |cx: &mut VisualTestContext, control: &'static str| {
@@ -7433,7 +7435,7 @@ mod search_tests {
                 s.debugger.is_none()
                     && s.test_panel.is_some()
                     && s.property.is_none()
-                    && s.picker.is_none()
+                    && s.no_open_form()
                     && s.live_presentation.is_none()
             )
         });
@@ -7511,7 +7513,7 @@ mod search_tests {
         assert!(studio.read_with(cx, |s, _| s.debugger.is_none()
             && s.test_panel.is_none()
             && s.property.is_none()
-            && s.picker.is_none()));
+            && s.no_open_form()));
     }
 
     #[cfg(debug_assertions)]
@@ -7552,7 +7554,7 @@ mod search_tests {
         assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()
             && s.debugger.is_none()
             && s.property.is_none()
-            && s.picker.is_none()));
+            && s.no_open_form()));
     }
     #[cfg(debug_assertions)]
     #[gpui::test]
@@ -8051,7 +8053,7 @@ mod search_tests {
                 );
                 assert!(
                     s.property.is_none()
-                        && s.picker.is_none()
+                        && s.no_open_form()
                         && s.test_panel.is_none()
                         && s.live_presentation.is_none()
                 );
@@ -8305,7 +8307,7 @@ mod search_tests {
             );
             assert_eq!(d.debugger_marks.1.len(), 2);
             assert!(
-                s.picker.is_none()
+                s.no_open_form()
                     && s.property.is_none()
                     && s.test_panel.is_none()
                     && s.live_presentation.is_none()
@@ -9597,7 +9599,7 @@ mod search_tests {
                     let location = s.debugger.as_ref().unwrap().location.as_ref().unwrap();
                     assert_eq!(location.result, next);
                     assert_eq!(snapshot(s, c), original);
-                    assert!(s.property.is_none() && s.picker.is_none() && s.test_panel.is_none());
+                    assert!(s.property.is_none() && s.no_open_form() && s.test_panel.is_none());
                 });
             };
             assert_marks(cx, true);
@@ -9714,7 +9716,7 @@ mod search_tests {
                 assert_eq!(page.id.as_str(), "review_row_26");
                 assert_eq!(page.result.as_str(), "control_boundary");
                 assert!(page.body.is_focused(w));
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
                 assert_eq!(snapshot(s, c), original);
             });
             if compact {
@@ -9826,7 +9828,7 @@ mod search_tests {
                 assert!(page.source == LocationSource::Finding && page.body.is_focused(w));
                 assert_eq!(page.result.as_str(), "review_row_26");
                 assert_eq!(snapshot(s, c), original);
-                assert!(s.test_panel.is_none() && s.property.is_none() && s.picker.is_none());
+                assert!(s.test_panel.is_none() && s.property.is_none() && s.no_open_form());
             });
             click(cx, "debugger-location-problems-back");
             assert!(cx.debug_bounds("test-results").is_some());
@@ -10017,7 +10019,7 @@ mod search_tests {
                     .contains(&(bounds.center() + panel.scroll.offset()))
             );
             assert!(
-                s.picker.is_none()
+                s.no_open_form()
                     && s.property.is_none()
                     && s.test_panel.is_none()
                     && s.live_presentation.is_none()
@@ -10129,7 +10131,7 @@ mod search_tests {
                     d.selected.as_ref().map(Id::as_str)
                 );
                 assert_eq!(d.selected.as_ref().unwrap().as_str(), "missing_attachment");
-                assert!(s.message_focus.is_rendered(w) && s.message_focus.is_focused(w));
+                assert!(s.message_focus.is_focused(w) || s.at_field(0, w, c));
                 assert!(s.debugger.is_none() && s.test_panel.is_none() && s.property.is_none());
                 assert_eq!(d.workflow_bytes(), before.0);
                 assert_eq!(d.editor().history_state(), before.1);

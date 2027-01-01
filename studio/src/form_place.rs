@@ -12,6 +12,8 @@ pub(super) const FIELDS: f32 = 360.;
 /// Rows or code beside the fields.
 const LEAST_BESIDE: f32 = 400.;
 const SHARE: f32 = 0.46;
+/// The key of a comparison and one column of both tables, read at one look.
+const PAIRS_BESIDE: f32 = 580.;
 
 impl Studio {
     /// The form of a step. Not the search for an action, and not one field that
@@ -51,8 +53,13 @@ impl Studio {
         let width = if compact {
             most
         } else if self.form_shows_more() {
-            let beside = f32::from(room.width) * SHARE;
-            beside.max(FIELDS + LEAST_BESIDE).min(most)
+            let share = f32::from(room.width) * SHARE;
+            let least = share.max(FIELDS + LEAST_BESIDE);
+            let pairs = self.table_form().is_some_and(|form| form.compares_two());
+            let pairs = pairs.then_some(most - edge - adaptive::FORM_CANVAS as f32);
+            pairs
+                .map_or(least, |room| least.max(room.min(FIELDS + PAIRS_BESIDE)))
+                .min(most)
         } else {
             self.fields_width(window).min(most)
         };
@@ -82,6 +89,22 @@ impl Studio {
     /// make room for.
     pub(super) fn form_shows_more(&self) -> bool {
         self.step_form_entered() && self.table_form().is_some_and(|form| form.shows_more())
+    }
+
+    /// Before a frame: what the form has to show, and the step beside it stays
+    /// in view when the form takes more room.
+    pub(super) fn settle_form_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.table_form() {
+            form.settle_room(cx);
+        }
+        self.settle_rows_offer(window, cx);
+        let wide = self.form_is_open() && self.form_shows_more();
+        if !std::mem::replace(&mut self.form_was_wide, wide) && wide {
+            match self.ghost_place().is_some() {
+                true => self.show_ghost(window, cx),
+                false => self.keep_chosen_step_in_sight(window, cx),
+            }
+        }
     }
 
     /// The fields take the width of the panel that they lie on, so nothing

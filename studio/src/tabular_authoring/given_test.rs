@@ -527,6 +527,10 @@ fn output_columns_follow_the_extracts_preceding_navigation(app: &mut TestAppCont
             c.notify();
         });
         cx.run_until_parked();
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        studio.update(cx, |_, c| c.notify());
+        cx.run_until_parked();
         click(cx, "file-edit-1");
         assert!(cx.debug_bounds("field-inline-1").is_some());
         cx.simulate_keystrokes("ctrl-a");
@@ -607,6 +611,10 @@ fn output_columns_follow_the_saved_extract_target(app: &mut TestAppContext) {
         click(cx, "cancel-insert");
 
         studio.update_in(cx, |s, w, c| s.close_results(w, c));
+        cx.run_until_parked();
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        studio.update(cx, |_, c| c.notify());
         cx.run_until_parked();
         click(cx, "file-edit-1");
         click(cx, "browser-target-test-id");

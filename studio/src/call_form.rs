@@ -478,7 +478,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         // The chosen step shows its form also in a window that is not in front.
-        if self.blocked(cx) || !(window.is_window_active() || self.opens_quietly()) {
+        if self.blocked(cx) || !self.may_open_form(window) {
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
@@ -527,7 +527,7 @@ impl Studio {
         match result {
             Ok(changed) => {
                 if changed {
-                    self.set_notice(Msg::ActionUpdated, false);
+                    self.set_heard(Msg::ActionUpdated);
                 }
                 self.close_picker(window, cx);
             }

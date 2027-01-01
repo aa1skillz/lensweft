@@ -1069,7 +1069,7 @@ mod tests {
             settle(test);
             let old = studio.read_with(test, |s, c| {
                 assert!(
-                    s.picker.is_none() && s.camera == camera,
+                    s.no_open_form() && s.camera == camera,
                     "typing authored declaration search must stay inside Properties"
                 );
                 let e = s.typed_condition_editor.as_ref().unwrap();

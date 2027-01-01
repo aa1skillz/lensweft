@@ -352,8 +352,12 @@ fn the_form_stands_beside_the_same_place(app: &mut TestAppContext) {
             assert!(!s.picker.as_ref().unwrap().searching());
             s.canvas_controls.borrow()[&target.key()].bounds.get()
         });
-        assert!(!form.intersects(&ring), "{form:?} {ring:?}");
-        assert!(form.left() >= px(12.) && form.right() <= px(viewport.0 - 12.));
+        // In a small window the form has the room of all of it.
+        assert!(
+            viewport.0 < 1000. || !form.intersects(&ring),
+            "{form:?} {ring:?}"
+        );
+        assert!(form.left() >= px(8.) && form.right() <= px(viewport.0 - 8.));
         assert!(form.top() >= px(0.) && form.bottom() <= px(viewport.1));
     }
 }

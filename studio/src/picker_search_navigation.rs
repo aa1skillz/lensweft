@@ -389,7 +389,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let draft = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(
                     (draft.workflow_bytes(), draft.editor().history_state()),
                     original
@@ -519,9 +519,8 @@ mod tests {
                 cx.simulate_click(back.center(), Default::default());
                 settle(cx);
             } else {
-                for _ in 0..3 {
-                    press(cx, "shift-tab", false);
-                }
+                // The way back stands in the head, before the first field.
+                press(cx, "shift-tab", false);
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     assert!(
@@ -565,7 +564,7 @@ mod tests {
             cx.update(|_, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
@@ -643,7 +642,7 @@ mod tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
-                    s.picker.is_none(),
+                    s.no_open_form(),
                     "Cancel closes, rather than returning to live results"
                 );
                 assert!(origin.is_focused(w) && origin.is_rendered(w));

@@ -60,7 +60,7 @@ mod inline_edit;
 #[path = "file_form/mode_presentation.rs"]
 mod mode_presentation;
 #[path = "file_form/needed_first.rs"]
-mod needed_first;
+pub(super) mod needed_first;
 #[path = "file_form/own_result.rs"]
 mod own_result;
 #[path = "file_form/path_browse.rs"]
@@ -720,7 +720,8 @@ fn label(field: &Field, locale: Locale) -> &'static str {
     {
         return locale.label(Msg::Source("Message", "Thông báo"));
     }
-    locale.label(binding_label(field).expect("supported binding"))
+    // Only the values of an action without a form come here without a name.
+    binding_label(field).map_or(field.key, |name| locale.label(name))
 }
 
 fn ea01_properties(entry: &Entry) -> bool {

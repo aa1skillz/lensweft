@@ -200,10 +200,11 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 fn binding_form(studio: &Studio) -> &BindingForm {
-    let Phase::Bindings(form) = &studio.picker.as_ref().expect("binding picker").phase else {
-        panic!("Factory did not open a mounted binding form");
-    };
-    form
+    match &studio.picker.as_ref().expect("binding picker").phase {
+        Phase::Bindings(form) => form,
+        Phase::Search(_) => panic!("the search is open, not a mounted binding form"),
+        _ => panic!("Factory did not open a mounted binding form"),
+    }
 }
 
 fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Value, usize) {
@@ -29575,6 +29576,7 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         studio.read_with(cx, |s, _| {
             let row = &binding_form(s).rows[0];
             let offered: Vec<_> = row.choices.iter().map(|(id, _)| id.as_str()).collect();
+            // The value that nothing writes any more is not among them.
             assert_eq!(
                 offered,
                 ["provided_set"],

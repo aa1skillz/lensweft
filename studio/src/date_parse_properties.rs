@@ -160,7 +160,7 @@ mod tests {
                 }));
                 let s = studio.read(app);
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none());
+                assert!(s.no_open_form());
                 assert_eq!(d.workflow_bytes(), before);
                 assert_eq!(d.editor().undo_depth(), 0);
             });

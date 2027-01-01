@@ -192,7 +192,7 @@ impl Read {
             by_user: saved.as_ref().map_or([false; 2], |saved| {
                 saved.options.map(|option| option.is_some())
             }),
-            path: ValueField::new(saved.map(|saved| saved.path), hint, label, cx),
+            path: ValueField::file(saved.map(|saved| saved.path), hint, label, cx),
             path_sources,
             browse,
             option_focus: [first, second],
@@ -406,7 +406,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+        if self.blocked(cx) || !self.may_open_form(window) || !pin.matches(self) {
             return;
         }
         let Some(draft) = self.document.editable() else {
@@ -697,6 +697,11 @@ impl Studio {
                 };
                 look.found = Some(found);
                 look.picked = picked;
+                // The file that the step has already was chosen again: there is
+                // nothing to apply, and the run need not ask for it either.
+                if let Some(step) = studio.unchanged_step(cx) {
+                    studio.remember_read_file(&step, cx);
+                }
                 studio.table_form_settled(cx);
             });
         })

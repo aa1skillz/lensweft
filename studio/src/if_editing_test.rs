@@ -257,6 +257,8 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
     );
     for (locale, node, index) in [(Locale::En, "trim", 0), (Locale::Vi, "replace", 1)] {
         let (studio, cx) = mount(app, &raw, locale, SIZES[2], View::Steps);
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         tab_to_canvas(&studio, cx, &format!("node-{node}"));
         keys(cx, "enter");
         let original = bytes(&studio, cx);

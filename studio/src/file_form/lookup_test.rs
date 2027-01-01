@@ -204,9 +204,11 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         (None, &table, "Table"),
         (Some("space tab"), &key, "Key"),
         (Some("space tab"), &record, "Record destination"),
-        (Some("space tab"), &back, "Back to results"),
-        (Some("tab"), &cancel, "Cancel"),
+        (Some("space tab"), &cancel, "Cancel"),
         (Some("tab"), &add, "Add"),
+        // The way back stands in the head, before the first field.
+        (Some("tab"), &back, "Back to results"),
+        (Some("shift-tab"), &add, "Add"),
     ] {
         if let Some(keys) = keys {
             cx.simulate_keystrokes(keys);
@@ -459,7 +461,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
         }),
         LookupGuidanceCase::MissingKey => {
             // Before the eligible table is selected, use existing "choose a data item".
-            cx.simulate_keystrokes("shift-tab enter");
+            cx.simulate_keystrokes("shift-tab shift-tab enter");
             cx.update(|window, app| {
                 let s = studio.read(app);
                 let picker = s.picker.as_ref().unwrap();
@@ -500,9 +502,11 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
             for (keys, expected, control) in [
                 (None, &table, "Table"),
                 (Some("space tab"), &record, "Record destination"),
-                (Some("space tab"), &back, "Back to results"),
-                (Some("tab"), &cancel, "Cancel"),
+                (Some("space tab"), &cancel, "Cancel"),
                 (Some("tab"), &add, "Add"),
+                // The way back stands in the head, before the first field.
+                (Some("tab"), &back, "Back to results"),
+                (Some("shift-tab"), &add, "Add"),
             ] {
                 if let Some(keys) = keys {
                     cx.simulate_keystrokes(keys);
@@ -533,7 +537,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
             })
         }
         LookupGuidanceCase::UnselectedEligibleKey => {
-            cx.simulate_keystrokes("space shift-tab enter");
+            cx.simulate_keystrokes("space shift-tab shift-tab enter");
             cx.update(|window, app| {
                 let s = studio.read(app);
                 let picker = s.picker.as_ref().unwrap();
@@ -562,7 +566,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     cx.run_until_parked();
     assert_eq!(snapshot(cx), original);
     cx.update(|window, app| {
-        assert!(studio.read(app).picker.is_none() && caller.is_focused(window));
+        assert!(studio.read(app).no_open_form() && caller.is_focused(window));
     });
     // Compare the copy last. On frozen R1 the four intended RED selectors
     // must first satisfy every structural, eligibility, and Cancel assertion.
@@ -657,9 +661,11 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
         for (keys, expected, control) in [
             (None, &table, "Table"),
             (Some("space tab"), &record, "Record destination"),
-            (Some("space tab"), &back, "Back to results"),
-            (Some("tab"), &cancel, "Cancel"),
+            (Some("space tab"), &cancel, "Cancel"),
             (Some("tab"), &add, "Add"),
+            // The way back stands in the head, before the first field.
+            (Some("tab"), &back, "Back to results"),
+            (Some("shift-tab"), &add, "Add"),
         ] {
             if let Some(keys) = keys {
                 cx.simulate_keystrokes(keys);
@@ -748,7 +754,7 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
         cx.simulate_keystrokes("escape");
         draw(cx);
         cx.update(|w, c| {
-            assert!(studio.read(c).picker.is_none() && caller.is_focused(w));
+            assert!(studio.read(c).no_open_form() && caller.is_focused(w));
         });
     }
 }

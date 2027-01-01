@@ -73,7 +73,7 @@ impl Studio {
         } else {
             self.library_aim
         };
-        self.library_goes = match &self.picker {
+        self.library_goes = match self.picker.as_ref().filter(|_| !self.shows_step_form()) {
             // The popup stands beside its place, which keeps its outline.
             Some(picker) => picker.place_key(),
             None => self

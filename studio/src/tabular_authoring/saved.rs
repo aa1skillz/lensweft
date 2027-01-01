@@ -343,7 +343,7 @@ impl Studio {
 
     /// The last run read one of these tables without a column that the steps
     /// still look for.
-    fn recalled_are_old(&self, tables: &[&Id]) -> bool {
+    pub(in crate::studio) fn recalled_are_old(&self, tables: &[&Id]) -> bool {
         let Some((report, _)) = self.last_run() else {
             return false;
         };
@@ -537,14 +537,7 @@ impl Studio {
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
         let told = summary.is_some();
-        let notice = (keeps_names(node) == Some(false)).then(|| {
-            div()
-                .id("saved-table-without-names")
-                .debug_selector(|| "saved-table-without-names".into())
-                .role(Role::Note)
-                .whitespace_normal()
-                .child(self.locale.label(WITHOUT_NAMES))
-        });
+        let notice = (keeps_names(node) == Some(false)).then(|| self.without_names(theme));
         // What the step does is told by its rules. One of version 1 names its
         // tables.
         let mut panel = div().flex().flex_col().min_w_0().gap_2().children(summary);
@@ -611,6 +604,34 @@ impl Studio {
         Some(panel.children(notice).into_any_element())
     }
 
+    /// The saved step had no room for the names of its columns.
+    pub(in crate::studio) fn names_left_out(&self, theme: Theme) -> Option<Stateful<Div>> {
+        let draft = self
+            .document
+            .editable()
+            .filter(|_| self.shows_step_form())?;
+        let Some(Node::Action {
+            action: Action::Catalog(node),
+            ..
+        }) = draft.selected_node()
+        else {
+            return None;
+        };
+        (keeps_names(node) == Some(false)).then(|| self.without_names(theme))
+    }
+
+    fn without_names(&self, theme: Theme) -> Stateful<Div> {
+        let words = self.locale.label(WITHOUT_NAMES);
+        div()
+            .id("saved-table-without-names")
+            .debug_selector(|| "saved-table-without-names".into())
+            .role(Role::Note)
+            .aria_label(words)
+            .whitespace_normal()
+            .text_color(rgb(theme.muted))
+            .child(words)
+    }
+
     pub(in crate::studio) fn table_selection_current(&self) -> bool {
         self.picker
             .as_ref()
@@ -638,13 +659,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|p| p.saved_table.is_some() && p.table_form.is_none())
         {
-            self.set_notice(
-                Msg::Source(
-                    "Table step updated (authoring only)",
-                    "Đã sửa bước bảng (chỉ soạn thảo)",
-                ),
-                false,
-            );
+            self.set_heard(Msg::ActionUpdated);
         }
         // Properties may be closed, so the status line says it as well.
         let unnamed = self.document.editable().is_some_and(|draft| {

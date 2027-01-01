@@ -97,11 +97,12 @@ fn review3_undo_with_the_condition_editor_open_keeps_the_keyboard_working(
             .push(list("parts", "Parts"));
         let raw = serde_json::to_vec(&raw).unwrap();
         let (studio, cx) = mount(app, &raw, locale, extent, View::Steps);
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         select(&studio, cx, "tail_a");
         keys(cx, "alt-down");
         assert_eq!(undo_depth(&studio, cx), 1);
-        tab_to_canvas(&studio, cx, "node-check");
-        keys(cx, "enter");
+        select(&studio, cx, "check");
         tab_to(&studio, cx, "condition", |s, _| {
             Some(s.condition_focus.clone())
         });
@@ -148,52 +149,20 @@ fn review3_set_variable_destination_never_offers_a_loop_item(app: &mut TestAppCo
     );
     let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
     select(&studio, cx, "set");
-    let mut offered = None;
-    for _ in 0..80 {
-        keys(cx, "tab");
-        let in_field = cx.update(|w, c| {
-            studio
-                .read(c)
-                .file_focus
-                .iter()
-                .any(|focus| focus.is_focused(w))
-        });
-        if !in_field {
-            continue;
-        }
-        keys(cx, "enter");
-        offered = studio.read_with(cx, |s, _| match &s.picker.as_ref()?.phase {
-            Phase::Bindings(form) => Some(form.test_choices(0)).filter(|rows| !rows.is_empty()),
-            _ => None,
-        });
-        if offered.is_some() {
-            break;
-        }
-        keys(cx, "escape");
-    }
+    // The step shows its form, and what it writes to is one of its fields.
+    let offered = studio.read_with(cx, |s, _| match &s.picker.as_ref()?.phase {
+        Phase::Bindings(form) => { (0..4).map(|row| form.test_choices(row)) }
+            .find(|rows| rows.iter().any(|row| row.starts_with("Two"))),
+        _ => None,
+    });
     let offered = offered.expect("the saved destination form");
     assert!(
         offered.iter().any(|row| row.starts_with("Two")),
         "{offered:?}"
     );
-    let before = bytes(&studio, cx);
-    for _ in 0..offered.len() {
-        let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
-            Phase::Bindings(form) => form.test_choice(0),
-            _ => None,
-        });
-        if chosen.is_some_and(|label| label.starts_with("Part ")) {
-            break;
-        }
-        keys(cx, "space");
-    }
-    keys(cx, "enter");
-    let refusal = studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|picker| picker.error));
-    let unchanged = bytes(&studio, cx) == before;
     assert!(
         !offered.iter().any(|row| row.starts_with("Part ")),
-        "Set variable offers the loop's own item: {offered:?}; \
-         after Apply: refusal {refusal:?}, draft unchanged {unchanged}"
+        "Set variable offers the loop's own item: {offered:?}"
     );
 }
 
@@ -254,6 +223,8 @@ fn open_list_choice(
     locale: Locale,
 ) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, cx) = mount(app, &many_lists(), locale, SIZES[2], View::Steps);
+    // The guide that repairs a step opens one field at a time.
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     studio.update_in(cx, |s, w, c| {
         s.document.editable_mut().unwrap().selected = Some(Id::new("loop").unwrap());
         if !s.show_panel(Panel::Properties, w) {
@@ -329,9 +300,10 @@ fn review3_shrinking_the_window_closes_the_condition_editor_without_losing_keys(
         .push(list("parts", "Parts"));
     let raw = serde_json::to_vec(&raw).unwrap();
     let (studio, cx) = mount(app, &raw, Locale::En, SIZES[0], View::Steps);
+    // The guide that repairs a step opens one field at a time.
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
     let before = bytes(&studio, cx);
-    tab_to_canvas(&studio, cx, "node-check");
-    keys(cx, "enter");
+    select(&studio, cx, "check");
     tab_to(&studio, cx, "condition", |s, _| {
         Some(s.condition_focus.clone())
     });
@@ -354,6 +326,8 @@ fn review3_shrinking_the_window_closes_the_condition_editor_without_losing_keys(
 fn review3_cancelled_loop_edits_change_nothing_and_return_focus(app: &mut TestAppContext) {
     for (locale, extent) in [(Locale::En, SIZES[0]), (Locale::Vi, SIZES[2])] {
         let (studio, cx) = mount(app, &nested(), locale, extent, View::Steps);
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
         let before = bytes(&studio, cx);
         tab_to_canvas(&studio, cx, "node-inner");
         keys(cx, "enter");

@@ -482,7 +482,7 @@ impl Studio {
                     } else {
                         crate::model::STEP_ADDED
                     };
-                    self.set_notice(said, false);
+                    self.set_heard(said);
                 }
                 self.close_picker(window, cx);
                 if let Some(anchor) = edit_point {
@@ -540,15 +540,20 @@ impl Studio {
         };
         let mut body = div().flex().flex_col().min_h_0().gap_1().px_4().py_2();
         if !form.ready() {
-            let message = locale.label(NO_LIST);
-            return body.child(
-                div()
-                    .id("loop-no-list")
-                    .debug_selector(|| "loop-no-list".into())
-                    .track_focus(&form.note)
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .child(message),
+            let list = lensweft_catalog::FieldType::List;
+            let maker = file_form::needed_first::offer(&list);
+            let message = file_form::needed_first::needs(&list, locale);
+            let message = message.unwrap_or_else(|| locale.label(NO_LIST).to_owned());
+            let note = div()
+                .id("loop-no-list")
+                .debug_selector(|| "loop-no-list".into())
+                .when(maker.is_none(), |note| note.track_focus(&form.note))
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .text_color(rgb(theme.muted))
+                .child(message);
+            return body.items_start().gap_2().child(note).children(
+                maker.map(|entry| self.add_first_button(0, entry, &form.note, (theme, locale), cx)),
             );
         }
         if !form.lists.is_empty() {

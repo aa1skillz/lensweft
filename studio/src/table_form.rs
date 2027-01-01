@@ -214,6 +214,9 @@ pub(super) struct TableForm {
     preview: Preview,
     /// In a small window: the rows are shown in place of the settings.
     shows_rows: bool,
+    /// There was something to show beside the fields. The room for it stays, so
+    /// that nothing jumps while the settings change.
+    grew: std::cell::Cell<bool>,
     tabs: [FocusHandle; 2],
     before: leaving::Before,
 }
@@ -253,22 +256,36 @@ impl TableForm {
         Some(first.input.read(cx).value().to_owned())
     }
 
-    /// Rows, code or a text to look at beside the fields.
+    /// Two tables side by side.
+    pub(super) fn compares_two(&self) -> bool {
+        matches!(&self.kind, Kind::Join(join) if join.comparison.is_some())
+    }
+
+    /// Rows, code or a text to look at beside the fields. Before there is
+    /// anything the fields stand alone.
     pub(super) fn shows_more(&self) -> bool {
-        match self.kind {
-            Kind::Script(_) | Kind::Compose(_) | Kind::Formula(_) => true,
+        self.grew.get()
+    }
+
+    pub(super) fn settle_room(&self, cx: &App) {
+        let now = match &self.kind {
+            Kind::Script(_) => true,
             Kind::If(_) => false,
-            _ => {
-                let files = self.preview.files.as_ref();
-                self.preview.shown.is_some()
-                    // Another file can be chosen there.
-                    || files.is_some_and(|files| files.others().next().is_some())
-                    || !matches!(
-                        self.preview.state,
-                        preview::State::Waiting | preview::State::None(_)
-                    )
-            }
+            Kind::Compose(compose) => compose.has_text(cx),
+            Kind::Formula(formula) => formula.has_answer(),
+            _ => self.preview.shown.is_some(),
+        };
+        if now {
+            self.grew.set(true);
         }
+    }
+
+    /// Rows come from files that Studio opens only when the user says so.
+    fn has_rows(&self) -> bool {
+        !matches!(
+            self.kind,
+            Kind::Script(_) | Kind::If(_) | Kind::Compose(_) | Kind::Formula(_)
+        )
     }
 }
 
@@ -501,6 +518,10 @@ impl TableForm {
         blocks
     }
 
+    pub(super) fn first_field(&self, cx: &App) -> Option<FocusHandle> {
+        self.blocks(cx).into_iter().flatten().next()
+    }
+
     /// Everything that takes the keyboard, from the top to the end.
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let tabs = self.tabs.iter().cloned();
@@ -516,6 +537,9 @@ impl TableForm {
         let blocks = self.blocks(cx);
         let mut blocks = blocks.iter();
         let held = blocks.position(|stops| stops.iter().any(|stop| stop.is_focused(window)));
+        // The button for the rows follows the last field.
+        let last = self.blocks(cx).len();
+        let held = held.or_else(|| self.preview.see.is_focused(window).then_some(last));
         if let Some(at) = held {
             self.scroll.scroll_to_item(at);
         }
@@ -713,6 +737,7 @@ impl Studio {
             scroll: ScrollHandle::new(),
             preview,
             shows_rows,
+            grew: std::cell::Cell::default(),
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             before: leaving::Before::default(),
         };

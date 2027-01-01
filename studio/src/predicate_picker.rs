@@ -293,6 +293,17 @@ impl PredicatePicker {
         (self.destination, self.rule_drafts.len())
     }
 
+    /// What the step would hold, to tell whether the form changed.
+    pub(super) fn answers(&self, cx: &App) -> Vec<String> {
+        let rules = self.rule_drafts.iter().map(|rule| {
+            let column = self.columns.iter().position(|(one, _)| *one == rule.column);
+            format!("{column:?} {:?} {}", rule.operator, rule.text)
+        });
+        let typed = self.text.read(cx).value().to_owned();
+        let places = format!("{:?}", self.destination);
+        rules.chain([typed, places]).collect()
+    }
+
     pub(super) fn focus_controls(&self, cx: &App) -> Vec<FocusHandle> {
         self.focus[..2]
             .iter()
@@ -1552,13 +1563,7 @@ impl Studio {
             };
             match result {
                 Ok(()) => {
-                    self.set_notice(
-                        Msg::Source(
-                            "Action added (authoring only)",
-                            "Đã thêm thao tác (chỉ soạn thảo)",
-                        ),
-                        false,
-                    );
+                    self.set_heard(crate::model::STEP_ADDED);
                     self.table_published();
                     self.close_picker(w, cx);
                     if let Some(anchor) = anchor {

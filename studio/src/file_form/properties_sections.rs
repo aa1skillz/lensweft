@@ -577,7 +577,7 @@ mod tests {
         assert!(aperture.contains(&test.debug_bounds("file-edit-0").unwrap().center()));
         test.update(|w, app| {
             assert!(first.is_focused(w), "requires the real first input focus");
-            assert!(studio.read(app).picker.is_none());
+            assert!(studio.read(app).no_open_form());
         });
         for (keys, id, focus) in [
             ("alt-pagedown", "file-edit-3", output),
@@ -590,7 +590,7 @@ mod tests {
                     focus.is_focused(w),
                     "PROPERTIES_ROLE_JUMP_DID_NOT_FOCUS_{id}"
                 );
-                assert!(studio.read(app).picker.is_none());
+                assert!(studio.read(app).no_open_form());
             });
             let aperture = test.debug_bounds("properties-scroll").unwrap();
             assert!(aperture.contains(&test.debug_bounds(id).unwrap().center()));
@@ -601,7 +601,7 @@ mod tests {
                 settle(test);
                 test.update(|w, app| {
                     assert!(focus.is_focused(w));
-                    assert!(studio.read(app).picker.is_none());
+                    assert!(studio.read(app).no_open_form());
                 });
                 assert_eq!(studio.read_with(test, snapshot), before);
             }

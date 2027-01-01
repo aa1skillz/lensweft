@@ -1311,7 +1311,7 @@ fn read_text_edit_all_compact_shows_result_and_reveals_it_at_tiny_size(app: &mut
             cx.simulate_keystrokes("escape");
             frame(cx);
             cx.update(|w, app| {
-                assert!(studio.read(app).picker.is_none());
+                assert!(studio.read(app).no_open_form());
                 assert!(w.focused(app).is_some_and(|focus| focus.is_rendered(w)));
             });
             assert_eq!(snapshot(&studio, cx), before);

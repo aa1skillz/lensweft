@@ -46,8 +46,6 @@ pub(super) fn after_designer_layout(
     cx.on_next_frame(w, move |_, w, c| c.on_next_frame(w, action));
 }
 
-/// Around the controls of the canvas.
-
 const MIN: f32 = 0.4;
 const READABLE_FIT_MIN: f32 = 0.75;
 const MAX: f32 = 2.;
@@ -5401,7 +5399,7 @@ mod r3_aperture_producer_witness {
         let state = |cx: &mut VisualTestContext| {
             studio.read_with(cx, |s, c| {
                 let d = s.document.editable().unwrap();
-                assert!(s.picker.is_none() && s.reorder.is_none() && !c.has_active_drag());
+                assert!(s.no_open_form() && s.reorder.is_none() && !c.has_active_drag());
                 (
                     d.workflow_bytes(),
                     d.editor().history_state(),

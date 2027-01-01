@@ -362,6 +362,9 @@ mod tests {
     #[gpui::test]
     fn a_long_name_and_a_text_of_several_lines_stay_inside_their_fields(cx: &mut TestAppContext) {
         let (_, cx) = open(cx, 640., 430.);
+        // The guide that repairs a step opens one field at a time.
+        crate::studio::step_shown::one_field_at_a_time::turn_on();
+        settle(cx);
         for (field, words) in [
             ("file-edit-0", concat!("field-words ", name!())),
             ("file-edit-1", concat!("field-words ", lines!())),

@@ -171,19 +171,13 @@ fn press(
 }
 
 fn open_form(studio: &Entity<Studio>, cx: &mut VisualTestContext, mouse: bool) {
-    if !mouse && !cx.update(|w, c| studio.read(c).edit_all_focus.is_focused(w)) {
-        // Close a docked panel first, so that the shortcut opens it.
+    if !studio.read_with(cx, |s, _| s.shows_step_form()) {
         keys(cx, "ctrl-alt-b");
     }
-    if cx.debug_bounds("properties-scroll").is_none() {
-        keys(cx, "ctrl-alt-b");
-    }
-    if mouse {
-        click(cx, "saved-table-edit");
-    } else {
-        press(studio, cx, "Edit step", |s, _| {
-            s.edit_all_focus.clone()
-        });
+    if !mouse {
+        // Enter on the step goes to its first field.
+        cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
+        keys(cx, "enter");
     }
     studio.read_with(cx, |s, _| {
         assert!(s.picker.as_ref().unwrap().authorizing_tabular_insert());
@@ -519,9 +513,8 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
             open_form(&studio, cx, false);
             assert!(says(cx, &told), "{told}");
             let before = bytes(&studio, cx);
-            let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
-            assert_eq!(presses::apply(&studio, cx), Some(choose), "Apply refuses it");
-            assert!(says(cx, choose), "and says what to do");
+            // There is nothing to apply before a column is chosen.
+            assert!(cx.debug_bounds("table-form-apply").is_none());
             assert_eq!(bytes(&studio, cx), before);
         }
 

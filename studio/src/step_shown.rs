@@ -32,49 +32,18 @@ pub(super) struct StepForm {
     enter: bool,
     /// Somebody is in the form, so the rows beside it may show.
     entered: bool,
+    /// Where the keyboard was when the rows made room for the results. Any
+    /// other field brings them back.
+    left_at: Option<FocusHandle>,
     /// The field that has the keyboard: leaving it keeps what is in it.
     field: Option<usize>,
     /// The step, and the place in its form where the keyboard was when the form
     /// was applied or taken back. The form that comes for it goes on there.
     stay: Option<(Id, usize)>,
     scope: Option<FocusHandle>,
+    /// The form that the search for an action lies over. It is only drawn.
+    behind: Option<(Shown, Picker)>,
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-}
-
-/// For tests of the rows themselves. The form of one field is what the repair
-/// guide and the edit of several steps open: these tests come to it through the
-/// list of fields in Properties. In a form that adds a step the results start
-/// at the values that are there, as "Use an existing value" does.
-#[cfg(test)]
-pub(crate) mod one_field_at_a_time {
-    thread_local! {
-        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    }
-
-    pub(crate) fn is_on() -> bool {
-        ON.get()
-    }
-
-    /// For the window of this test.
-    pub(crate) fn turn_on() {
-        ON.set(true);
-        READY.set(false);
-    }
-
-    /// A new step makes the values for its results, as it does in the app.
-    pub(crate) fn with_ready_results() {
-        READY.set(true);
-    }
-
-    pub(crate) fn has_ready_results() -> bool {
-        READY.get()
-    }
-
-    pub(in crate::studio) fn turn_off() {
-        ON.set(false);
-        READY.set(true);
-    }
 }
 
 impl StepForm {
@@ -108,14 +77,29 @@ impl Picker {
     }
 
     /// Everything in the form that takes the keyboard, in the order it shows.
-    fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+    pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         match (&self.table_form, &self.phase) {
             (Some(form), _) => form.stops(cx),
             (None, Phase::Bindings(form)) => form.controls(cx),
             (None, Phase::Loop(form)) => form.controls(cx),
             (None, Phase::Call(form)) => form.controls(cx),
             (None, Phase::Configure(_, form)) => form.editor.field_order(&form.input, cx),
-            (None, Phase::Search(_)) => Vec::new(),
+            (None, Phase::Search(_)) => {
+                let predicate = { self.predicate.as_ref() }.map(|form| form.focus_controls(cx));
+                let grouping = { self.grouping.as_ref() }.map(|form| form.focus_controls());
+                predicate.or(grouping).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Where the keyboard starts. A message goes on at the words that can be
+    /// typed in.
+    fn first_stop(&self, cx: &App) -> Option<FocusHandle> {
+        match (&self.table_form, &self.phase) {
+            (None, Phase::Configure(_, form)) => Some(form.input.focus_handle(cx)),
+            // Its tabs are only there in a small window.
+            (Some(form), _) => form.first_field(cx),
+            _ => self.stops(cx).into_iter().next(),
         }
     }
 
@@ -129,7 +113,13 @@ impl Picker {
             (None, Phase::Configure(_, form)) => {
                 form.editor.reveal_focus(&form.input, window, cx);
             }
-            (None, Phase::Search(_)) => {}
+            (None, Phase::Search(_)) => {
+                if let Some(form) = &self.predicate {
+                    form.reveal_focus(window, cx);
+                } else if let Some(form) = &self.grouping {
+                    form.reveal_focus(window);
+                }
+            }
         }
     }
 }
@@ -148,6 +138,12 @@ impl Studio {
                 && look.revision == draft.document().revision()
                 && Some(&look.step) == draft.selected.as_ref()
         })
+    }
+
+    /// Nobody asks for a form in a window that is not in front. The one of the
+    /// chosen step comes by itself, also there.
+    pub(super) fn may_open_form(&self, window: &Window) -> bool {
+        window.is_window_active() || self.opens_quietly()
     }
 
     /// It opens by itself now, beside whatever else is open.
@@ -183,6 +179,69 @@ impl Studio {
         if self.shows_step_form() && self.keep_step_form(window, cx) && !self.form_waits(cx) {
             self.put_step_form_away(window, cx);
         }
+    }
+
+    /// The search for an action stands beside the chosen step, so the panel
+    /// goes on showing the form of it.
+    pub(super) fn leave_step_form_behind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_step_form() && self.keep_step_form(window, cx) && !self.form_waits(cx) {
+            // A field that was just kept leaves no form until the next frame.
+            self.settle_step_form(window, cx);
+            self.step_form.behind = self.take_step_form(cx);
+        }
+    }
+
+    /// What the panel shows while the search is open. Nothing in it can be
+    /// pressed: the search takes every press until it closes.
+    pub(super) fn draw_form_behind(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let searches = { self.picker.as_ref() }.is_some_and(Picker::only_searches);
+        let (of, form) = self.step_form.behind.take()?;
+        if !searches || self.step_to_show(window).as_ref() != Some(&of) {
+            return None;
+        }
+        let search = self.picker.replace(form);
+        self.step_form.of = Some(of);
+        self.step_form.entered = false;
+        let theme = self.theme();
+        let drawn = { self.picker.as_ref() }
+            .map(|form| self.picker(form, theme, window, cx))
+            // Its parts have the names of those of the search.
+            .map(|form| div().id("form-behind").absolute().inset_0().child(form));
+        let form = std::mem::replace(&mut self.picker, search);
+        self.step_form.behind = self.step_form.of.take().zip(form);
+        drawn.map(IntoElement::into_any_element)
+    }
+
+    /// The panel is empty under a form that lies over it.
+    pub(super) fn form_lies_behind(&self) -> bool {
+        self.step_form.behind.is_some()
+    }
+
+    /// The form gets as narrow as its fields until somebody goes into it again.
+    pub(super) fn leave_rows_of_step(&mut self, window: &Window, cx: &App) {
+        self.step_form.left_at = window.focused(cx);
+        self.step_form.entered = false;
+        self.step_form.enter = false;
+        self.step_form.stay = None;
+    }
+
+    pub(super) fn shown_step(&self) -> Option<&Id> {
+        self.step_form.of.as_ref().map(|of| &of.step)
+    }
+
+    /// The step whose form says what the workflow says.
+    pub(super) fn unchanged_step(&self, cx: &App) -> Option<Id> {
+        let of = self.step_form.of.as_ref()?;
+        (!self.step_form_changed(cx)).then(|| of.step.clone())
+    }
+
+    pub(super) fn enter_rows_of_step(&mut self) {
+        self.step_form.entered = true;
+        self.step_form.left_at = None;
     }
 
     /// Rows and code show beside the fields once somebody is in the form.
@@ -236,10 +295,17 @@ impl Studio {
                 if !self.keep_step_form(window, cx) {
                     return;
                 }
+                let had_keys = self.step_form_has_keys(window, cx);
                 place = self.put_step_form_away(window, cx);
+                if had_keys && !self.show_panel(Panel::Properties, window) {
+                    // The window got too narrow for the panel.
+                    window.focus(&self.trigger(Side::Right, window).clone(), cx);
+                }
             }
         }
         let Some(shown) = shown else {
+            // Columns can be defined there that the form was missing.
+            self.step_form.without = None;
             return;
         };
         if self.picker.is_some()
@@ -256,7 +322,7 @@ impl Studio {
         }
         let (keys, canvas) = (window.focused(cx), self.scroll.offset());
         self.step_form.quiet = true;
-        let card = self.focus.clone();
+        let card = self.card_of_step();
         self.open_form_of_step(card, window, cx);
         self.step_form.quiet = false;
         self.scroll.set_offset(canvas);
@@ -338,10 +404,7 @@ impl Studio {
         if !std::mem::take(&mut self.step_form.enter) {
             return;
         }
-        let first = self.picker.as_ref().and_then(|picker| {
-            let mut stops = picker.stops(cx).into_iter();
-            stops.next()
-        });
+        let first = { self.picker.as_ref() }.and_then(|picker| picker.first_stop(cx));
         if let Some(first) = first {
             window.focus(&first, cx);
         }
@@ -366,6 +429,8 @@ impl Studio {
         };
         let mut stops = self.stops_in_head(window);
         stops.extend(picker.stops(cx));
+        // A value has a button for variables only when there are some.
+        stops.retain(|stop| stop.is_rendered(window));
         let at = stops.iter().position(|stop| stop.is_focused(window));
         let next = match (at, backward) {
             (Some(at), false) => at.checked_add(1),
@@ -400,6 +465,14 @@ impl Studio {
         fields
             .map(|(at, way)| (way, at))
             .chain(whole.into_iter().map(|way| (way, 0)))
+    }
+
+    /// Tab stops at them where the panel shows the fields as rows. In the form
+    /// they only lead on. All copies of a handle share this.
+    pub(super) fn tab_stops_at_ways(&self, stops: bool) {
+        for (way, _) in self.ways_in() {
+            let _ = way.clone().tab_stop(stops);
+        }
     }
 
     /// Only the chosen step shows its form, as it always does.
@@ -463,8 +536,8 @@ impl Studio {
         {
             return;
         }
-        if let Some(first) = picker.stops(cx).first() {
-            window.focus(first, cx);
+        if let Some(first) = picker.first_stop(cx) {
+            window.focus(&first, cx);
         }
     }
 
@@ -477,7 +550,13 @@ impl Studio {
             self.go_to_field(field, window, cx);
         }
         let inside = scope.contains_focused(window, cx);
-        if inside && !scope.is_focused(window) && !self.step_form.entered {
+        let waits = { self.step_form.left_at.as_ref() }.is_some_and(|at| at.is_focused(window));
+        // A menu elsewhere gives the keyboard back to the same field, which is
+        // no way into the form.
+        if inside && !waits {
+            self.step_form.left_at = None;
+        }
+        if inside && !waits && !scope.is_focused(window) && !self.step_form.entered {
             self.step_form.entered = true;
             self.refresh_preview(cx);
         }
@@ -486,15 +565,20 @@ impl Studio {
     /// The step that this form was for is not the chosen one any more, or it
     /// changed. Gives the place of the keyboard in it.
     fn put_step_form_away(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<usize> {
-        self.step_form.of = None;
+        let (_, picker) = self.take_step_form(cx)?;
+        let stops = picker.stops(cx);
+        stops.iter().position(|stop| stop.is_focused(window))
+    }
+
+    fn take_step_form(&mut self, cx: &mut Context<Self>) -> Option<(Shown, Picker)> {
+        let of = self.step_form.of.take();
         let picker = self.picker.take()?;
-        let place = picker.stops(cx).iter().position(|f| f.is_focused(window));
         if let Some(form) = &picker.table_form {
             self.retire_table_form(form);
         }
         self.forget_look();
         cx.notify();
-        place
+        of.zip(Some(picker))
     }
 
     /// Give the workflow what is in the plain fields. False when one of them
@@ -574,12 +658,17 @@ impl Studio {
         let bounds = self.step_form.bounds.clone();
         // "Edit step", Check and Where used name a field of the step. The form
         // has it, so the keyboard goes on to it from here.
-        let ways = self.ways_in().map(|(way, _)| {
-            let way = way.clone().tab_stop(false);
-            div().absolute().size_0().track_focus(&way)
-        });
+        self.tab_stops_at_ways(false);
+        let ways = { self.ways_in() }.map(|(way, _)| div().absolute().size_0().track_focus(way));
         let form = form
             .track_focus(scope)
+            // The form fills the panel as the rows of a step did.
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .debug_selector(|| "properties-scroll".into()),
+            )
             .child(
                 gpui::canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
                     .absolute()
@@ -587,5 +676,41 @@ impl Studio {
             )
             .children(ways);
         TabPlace::Beside.wrap(form).into_any_element()
+    }
+}
+
+/// For tests of the rows themselves. The form of one field is what the repair
+/// guide and the edit of several steps open: these tests come to it through the
+/// list of fields in Properties. In a form that adds a step the results start
+/// at the values that are there, as "Use an existing value" does.
+#[cfg(test)]
+pub(crate) mod one_field_at_a_time {
+    thread_local! {
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
+    pub(crate) fn is_on() -> bool {
+        ON.get()
+    }
+
+    /// For the window of this test.
+    pub(crate) fn turn_on() {
+        ON.set(true);
+        READY.set(false);
+    }
+
+    /// A new step makes the values for its results, as it does in the app.
+    pub(crate) fn with_ready_results() {
+        READY.set(true);
+    }
+
+    pub(crate) fn has_ready_results() -> bool {
+        READY.get()
+    }
+
+    pub(in crate::studio) fn turn_off() {
+        ON.set(false);
+        READY.set(true);
     }
 }

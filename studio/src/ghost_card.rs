@@ -20,6 +20,11 @@ impl Studio {
         picker.adds().then_some(&picker.target.slot)
     }
 
+    /// The card of a chosen step. While a step is added, only its own is marked.
+    pub(super) fn marks_step(&self, draft: &Draft, step: &Id) -> bool {
+        draft.step_selected(step) && self.ghost_place().is_none()
+    }
+
     fn ghost_words(&self, picker: &Picker, cx: &App) -> Words {
         let locale = picker.filter.locale;
         let title = match &picker.table_form {
