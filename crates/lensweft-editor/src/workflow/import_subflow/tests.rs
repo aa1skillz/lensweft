@@ -4,8 +4,9 @@ use super::*;
 fn every_catalog_action_and_current_version_has_a_preview_classification() {
     let mut all = SubflowFileCapabilities::default();
     for entry in catalog::ENTRIES {
-        let Kind::Action(action) = &entry.kind else {
-            continue;
+        let action = match &entry.kind {
+            Kind::Action(action) => action,
+            Kind::Control(_) => continue,
         };
         // Later versions may change the capabilities or credential fields.
         for version in 1..=action.version.max(3) {

@@ -259,7 +259,7 @@ fn inspect(source: &WorkflowDraft) -> Result<SubflowFilePreview, ImportSubflowEr
 fn descriptor(action: &Action) -> Result<&'static catalog::Action, ImportSubflowError> {
     match catalog::resolve(action.id(), Some(action.version())).map(|entry| &entry.kind) {
         Ok(Kind::Action(descriptor)) => Ok(descriptor),
-        _ => Err(ImportSubflowError::UnsupportedContent),
+        Ok(Kind::Control(_)) | Err(_) => Err(ImportSubflowError::UnsupportedContent),
     }
 }
 
