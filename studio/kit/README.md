@@ -1,14 +1,13 @@
 # Inspection and authoring candidates
 
-The standalone fixtures use the Studio workspace, official GPUI, the existing
-HeroGPUI preparation and the same theme and locale tokens. Studio never launches
+Studio and the standalone fixtures use the Studio workspace, official GPUI
+and the same theme and locale tokens. Studio never launches
 either fixture. The opt-in [invoice demo](../README.md#try-the-invoice-demo) uses both components on embedded data and draft Log text. The [Linux CSV test harness](../README.md#csv-test-step-proof-on-linux) uses inspection for a separately authorized read.
 
 ## Reproduce
 
-From `studio/` use Python 3.12+, Git and the pinned toolchain. Stage HeroGPUI
-as in [the Hero instructions](../hero/README.md), then prepare Kit before Cargo
-reads the workspace. For a connected setup use `python3 -I kit/prepare.py --fetch`
+From `studio/` use Python 3.12+, Git and the pinned toolchain.
+Prepare Kit before Cargo reads the workspace. For a connected setup use `python3 -I kit/prepare.py --fetch`
 followed by `cargo fetch --locked`. With a populated registry and local Kit mirror
 containing the pinned commit, use the following offline checks.
 
@@ -45,6 +44,25 @@ built-in JSON grammar. The first selects official `gpui =0.3.0` and propagates t
 `gpui-pre-macros` is a proc macro. Kit's optional `bundled` icon data is off.
 Studio supplies its own assets.
 
+## Studio controls
+
+KIT-2 uses Kit's single-line input, popup menu and scrollbar on the normal
+Studio path. Studio owns localized labels, typed commands, history and return
+focus. Its search handlers read `InputState::is_composing()` before using a
+query or dismissing an active editor. Stock menu navigation and typeahead
+operate on the localized choice labels.
+
+For native validation, use a reviewed Windows 11 x64 build and synthetic data.
+Record the tested SHA, theme, input method and DPI. At 100%, 150% and 200%,
+check the same controls in both themes, including keyboard-only focus rings,
+scrollbars, and unclipped text. In UIA Raw View compare the focused Edit to
+`lensweft.action-picker.search` and `lensweft.debugger.draft-search` at their
+respective screens. Repeat in English and Vietnamese. With an IME reporting
+marked text, Enter and Escape must leave the editor and the pending workflow
+operation intact. After composing, verify the intended command and one Undo
+through the Studio UI. Check typeahead, arrows, Home/End, Enter, Escape and
+return focus in the family menus and table choosers.
+
 ## Inspection contract
 
 Use Up/Down or click to select a row. Click a visible header or use Ctrl+1
@@ -71,7 +89,7 @@ change. Do not derive permissions or IDs from headers, text or sorted indices.
 The Linux test harness initializes Kit and supplies only Hidden or Display from the
 independent test-step display decision. Source record end lines distinguish
 duplicates within a snapshot. Each request owns a new view. The standalone
-fixture's Copy policy is unavailable to CSV results. Check focus, Hero
+fixture's Copy policy is unavailable to CSV results. Check focus, Studio
 shortcuts, IME, UIA, DPI and clipboard on an approved interactive Windows
 11 build before production adoption.
 
@@ -104,5 +122,5 @@ switches off above 128 KiB and back on after shrinking the source. Review
 these thresholds on Windows before production use.
 
 Verify the C grammars on MSVC. Interactive Windows 11 checks still include
-Telex/VNI commit, cancellation and Undo grouping, keyboard focus, Hero
+Telex/VNI commit, cancellation and Undo grouping, keyboard focus, Studio
 shortcuts, accessibility, DPI, long lines, typing latency and memory.
