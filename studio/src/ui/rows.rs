@@ -100,6 +100,8 @@ struct Grid {
     /// Places in the table, or every row of it.
     rows: Option<Vec<usize>>,
     widths: Vec<f32>,
+    fitted: Option<i32>,
+    natural: Vec<f32>,
     names: Vec<SharedString>,
     /// Columns with nothing but numbers.
     numbers: Vec<bool>,
@@ -262,6 +264,8 @@ impl Grid {
             *longest += *longest / 3;
         }
         Self {
+            fitted: None,
+            natural: longest.iter().copied().map(width).collect(),
             widths: longest.into_iter().map(width).collect(),
             numbers: number_columns(names.len(), measured)
                 .into_iter()
@@ -410,7 +414,14 @@ impl TableDelegate for Grid {
             .w_full()
             .min_w_0()
             .when(number, Styled::text_right)
-            .child(div().truncate().child(name))
+            .child(
+                div()
+                    .truncate()
+                    .when(column > 0 && self.fitted.is_some(), |d| {
+                        d.child(if number { "#  " } else { "Aa  " })
+                    })
+                    .child(name),
+            )
             .children(origin.map(|origin| {
                 div()
                     .truncate()
@@ -469,14 +480,33 @@ pub struct RowsView {
 
 #[derive(IntoElement)]
 struct ResultGrid {
+    room: f32,
     table: Entity<TableState<Grid>>,
     view: Div,
 }
 
 impl RenderOnce for ResultGrid {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.table
-            .update(cx, |table, _| table.col_selectable = true);
+        self.table.update(cx, |table, cx| {
+            table.col_selectable = true;
+            let grid = table.delegate_mut();
+            let room = self.room.floor() as i32;
+            if grid.fitted != Some(room) {
+                grid.fitted = Some(room);
+                let minimum = grid
+                    .natural
+                    .iter()
+                    .zip(&grid.names)
+                    .map(|(w, n)| w.max(n.chars().count() as f32 * 8. + 66.))
+                    .collect::<Vec<_>>();
+                let extra = ((self.room - NUMBER - 12. - minimum.iter().sum::<f32>())
+                    / minimum.len().max(1) as f32)
+                    .max(0.)
+                    .floor();
+                grid.widths = minimum.iter().map(|w| w + extra).collect();
+                table.refresh(cx);
+            }
+        });
         self.view
     }
 }
@@ -643,8 +673,9 @@ impl RowsView {
     }
 
     /// Result readers can use the Kit's column selection keys to reveal offscreen cells.
-    pub(crate) fn result_view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+    pub(crate) fn result_view(&self, name: &str, room: f32, cx: &App) -> impl IntoElement + use<> {
         ResultGrid {
+            room,
             table: self.table.clone(),
             view: self.view_with_border(name, false, cx),
         }

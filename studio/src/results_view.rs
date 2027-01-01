@@ -70,6 +70,27 @@ pub(in crate::studio) fn took_words(took: Duration, locale: Locale) -> String {
     }
 }
 
+fn display_date(iso: &str, locale: Locale) -> String {
+    let mut parts = iso.split('-');
+    if let (Some(year), Some(month), Some(day), None) = (
+        parts.next(),
+        parts.next().and_then(|m| m.parse::<usize>().ok()),
+        parts.next(),
+        parts.next(),
+    ) && let Some(label) = [
+        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(month)
+    {
+        let day = day.trim_start_matches('0');
+        return match locale {
+            Locale::En => format!("{day} {label} {year}"),
+            Locale::Vi => format!("{day} thg {month} {year}"),
+        };
+    }
+    iso.into()
+}
+
 /// A value as it is copied.
 pub(super) fn plain_text(value: &Value) -> String {
     match value {
@@ -331,7 +352,6 @@ impl Results {
                 ),
             };
         };
-        let (id, value) = &self.report.outputs[at];
         if let Some(found) = self.comparisons.get(&at) {
             let [left, right] = [&found.tables[0], &found.tables[1]];
             if none_matched(
@@ -358,11 +378,23 @@ impl Results {
                 false => words.join(", "),
             };
         }
-        let shown = match value {
-            Value::Table(table) => row_words(table.rows().len(), locale),
-            value => run_results::excerpt(&shown_text(value, locale), false),
-        };
-        format!("{}: {shown}", self.name(id))
+        self.output_title(at, locale)
+    }
+
+    fn output_title(&self, at: usize, locale: Locale) -> String {
+        let (id, value) = &self.report.outputs[at];
+        let name = self.name(id);
+        match value {
+            Value::Table(t) if t.rows().is_empty() => locale
+                .label(Msg::Source("No rows matched", "Không có hàng nào khớp"))
+                .into(),
+            Value::Table(t) => format!("{} {name}", locale.quantity(t.rows().len())),
+            Value::ListText(items) => format!("{} {name}", locale.quantity(items.len())),
+            Value::Integer(n) => locale.grouped(&n.to_string()),
+            Value::Boolean(_) => shown_text(value, locale),
+            Value::Date(d) => display_date(&d.to_string(), locale),
+            _ => name,
+        }
     }
 }
 
@@ -471,10 +503,28 @@ impl Studio {
                 .child(text)
         };
         let primary = open && results.page == Page::Results && self.last_width >= 900;
+        let selected = match results.item {
+            Some(Item::Output(at))
+                if primary
+                    && !results.comparisons.contains_key(&at)
+                    && results.status() == ExecutionStatus::Succeeded =>
+            {
+                Some(at)
+            }
+            _ => None,
+        };
+        let scalar = selected.filter(|at| {
+            matches!(
+                results.report.outputs[*at].1,
+                Value::Integer(_) | Value::Boolean(_) | Value::Date(_)
+            )
+        });
         let words = |text: String| {
             div()
                 .when(primary, |title| {
-                    title.text_size(px(20.)).line_height(px(26.))
+                    title
+                        .text_size(px(if scalar.is_some() { 28. } else { 20. }))
+                        .line_height(px(32.))
                 })
                 .debug_selector(|| "run-answer".into())
                 .flex_initial()
@@ -483,22 +533,17 @@ impl Studio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let title = results
-            .open_table()
-            .filter(|at| primary && !results.comparisons.contains_key(at))
-            .and_then(|at| {
-                let (id, Value::Table(table)) = &results.report.outputs[at] else {
-                    return None;
-                };
-                let count = locale.quantity(table.rows().len());
-                (!run_results::shared_table(&results.report.tables, id))
-                    .then(|| format!("{count} {}", results.name(id)))
-            });
-        let answers = match (parts, other) {
-            (None, _) if title.is_some() => {
-                vec![words(title.unwrap_or_default()).into_any_element()]
+        let answers = match (parts, other, selected) {
+            (None, _, Some(at)) => {
+                let mut answer = vec![words(results.output_title(at, locale)).into_any_element()];
+                if let Some(at) = scalar {
+                    answer.push(
+                        quiet(results.name(&results.report.outputs[at].0)).into_any_element(),
+                    );
+                }
+                answer
             }
-            (Some(parts), _) => vec![
+            (Some(parts), _, _) => vec![
                 div()
                     .debug_selector(|| "run-answer".into())
                     .flex_initial()
@@ -509,11 +554,11 @@ impl Studio {
             .into_iter()
             .chain(rule)
             .collect(),
-            (None, Some((_, name, caption))) => {
+            (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
                 name.into_iter().chain(rule).collect()
             }
-            (None, None) => vec![words(answer).into_any_element()],
+            (None, None, _) => vec![words(answer).into_any_element()],
         };
         let source = results
             .shown_step()
@@ -541,86 +586,11 @@ impl Studio {
                     }
                 })
             });
-        let finished = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .id("run-results-mark")
-                    .flex_none()
-                    .tooltip(rail::status_tip(theme, &spoken))
-                    .child(if went_on {
-                        Icon::Warning.glyph(theme.warning)
-                    } else {
-                        status.icon().glyph(status.tone(theme))
-                    }),
-            )
-            .child(
-                div()
-                    .id("run-results-status")
-                    .debug_selector(|| "run-results-status".into())
-                    .role(Role::Status)
-                    .aria_label(spoken)
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .gap_3()
-                    .min_w_0()
-                    .children(answers)
-                    .children(source)
-                    .children(old.map(|old| {
-                        quiet(old)
-                            .id("run-results-old")
-                            .debug_selector(|| "run-results-old".into())
-                            .when(stale, |warning| {
-                                warning
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme.warning))
-                            })
-                    }))
-                    .children(
-                        self.export_note(results, theme)
-                            .filter(|_| open && self.workbench.drawer.is_some()),
-                    ),
-            );
-        running.unwrap_or(finished)
-    }
-
-    /// What is below the line with the answer.
-    fn result_tabs(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Div {
         use gpui_component::{Sizable, tab::TabBar};
-        let locale = self.locale;
-        let labels = [
-            lower_panel::RESULTS,
-            Msg::Source("Activity", "Hoạt động"),
-            Msg::Source("Earlier", "Trước đây"),
-        ];
-        let pages = [Page::Results, Page::Steps, Page::Earlier];
-        let count = if self.has_run_list() { 3 } else { 2 };
-        let tabs = TabBar::new("result-pages")
-            .segmented()
-            .small()
-            .children(
-                labels
-                    .into_iter()
-                    .take(count)
-                    .map(|label| locale.label(label)),
-            )
-            .selected_index(results.page as usize)
-            .on_click(cx.listener(move |s, at: &usize, w, c| {
-                if let Some(page) = pages.get(*at) {
-                    s.choose_results_page(*page, w, c);
-                }
-            }));
         let check = results
             .check
             .as_ref()
-            .filter(|_| {
-                results.page == Page::Results && !self.last_run_is_old() && self.last_width >= 1000
-            })
+            .filter(|_| primary && !self.last_run_is_old() && self.last_width >= 1000)
             .map(|check| {
                 let counts = check.counts();
                 let identity = results.identity;
@@ -670,6 +640,107 @@ impl Studio {
                     }))
                     .into_any_element()
             });
+        let finished = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("run-results-mark")
+                    .flex_none()
+                    .tooltip(rail::status_tip(theme, &spoken))
+                    .child(if went_on {
+                        Icon::Warning.glyph(theme.warning)
+                    } else {
+                        status.icon().glyph(status.tone(theme))
+                    }),
+            )
+            .child(
+                div()
+                    .id("run-results-status")
+                    .debug_selector(|| "run-results-status".into())
+                    .role(Role::Status)
+                    .aria_label(spoken)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .children(answers)
+                    .children(source)
+                    .children(check)
+                    .children(
+                        (primary
+                            && self.in_memory.is_none()
+                            && !results.too_large_to_copy
+                            && matches!(results.item, Some(Item::Output(_))))
+                        .then(|| {
+                            let identity = results.identity;
+                            let item = results.item;
+                            let button = Parts::new(theme, Density::Compact).button(
+                                "copy-result",
+                                Button::Quiet,
+                                locale.label(Msg::Source("Copy", "Sao chép")),
+                                None,
+                            );
+                            in_memory_run::pressed(button, cx, move |s, _, c| {
+                                if s.results.as_ref().is_some_and(|r| {
+                                    r.identity == identity
+                                        && r.item == item
+                                        && !r.too_large_to_copy
+                                        && r.page == Page::Results
+                                }) {
+                                    s.copy_open_result(c);
+                                }
+                            })
+                        }),
+                    )
+                    .children(old.map(|old| {
+                        quiet(old)
+                            .id("run-results-old")
+                            .debug_selector(|| "run-results-old".into())
+                            .when(stale, |warning| {
+                                warning
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.warning))
+                            })
+                    }))
+                    .children(
+                        self.export_note(results, theme)
+                            .filter(|_| open && self.workbench.drawer.is_some()),
+                    ),
+            );
+        running.unwrap_or(finished)
+    }
+
+    /// What is below the line with the answer.
+    fn result_tabs(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Div {
+        use gpui_component::{Sizable, tab::TabBar};
+        let locale = self.locale;
+        let labels = [
+            lower_panel::RESULTS,
+            Msg::Source("Activity", "Hoạt động"),
+            Msg::Source("Earlier", "Trước đây"),
+        ];
+        let pages = [Page::Results, Page::Steps, Page::Earlier];
+        let count = if self.has_run_list() { 3 } else { 2 };
+        let tabs = TabBar::new("result-pages")
+            .segmented()
+            .small()
+            .children(
+                labels
+                    .into_iter()
+                    .take(count)
+                    .map(|label| locale.label(label)),
+            )
+            .selected_index(results.page as usize)
+            .on_click(cx.listener(move |s, at: &usize, w, c| {
+                if let Some(page) = pages.get(*at) {
+                    s.choose_results_page(*page, w, c);
+                }
+            }));
         let tone = if results.went_on() {
             theme.warning
         } else {
@@ -685,7 +756,6 @@ impl Studio {
             .px_3()
             .h(px(38.))
             .child(tabs)
-            .children(check)
             .child(
                 div()
                     .flex_none()
@@ -1128,10 +1198,9 @@ impl Studio {
                         Some(height) => grid.h(height),
                         None => grid.flex_1(),
                     })
-                    .max_w(px(match pairs {
-                        Some(pairs) => pairs.width(cx) + 2. * GRID_BORDER,
-                        None => rows.result_width(cx) + 2. * GRID_BORDER,
-                    }))
+                    .when_some(pairs, |d, pairs| {
+                        d.max_w(px(pairs.width(cx) + 2. * GRID_BORDER))
+                    })
                     .min_h_0()
                     .min_w_0()
                     .ml(px(INSET))
@@ -1143,34 +1212,74 @@ impl Studio {
                             let grid = grid.child(pairs.view(&name, theme, cx));
                             pairs.with_chosen(grid, room - INSET - GRID_INSET, theme, cx)
                         }
-                        None => grid.child(rows.result_view(&name, cx)).into_any_element(),
+                        None => grid
+                            .child(rows.result_view(
+                                &name,
+                                room - INSET - GRID_INSET - 2. * GRID_BORDER,
+                                cx,
+                            ))
+                            .into_any_element(),
                     }),
                 None => {
                     let text = results.text.clone();
-                    let scalar = results.held().is_some_and(|(report, at)| {
-                        matches!(
-                            report.outputs[at].1,
-                            Value::Integer(_) | Value::Date(_) | Value::Boolean(_)
-                        )
-                    });
+                    let held = results.held();
+                    let value = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
+                    let in_title = self.last_width >= 900
+                        && results.status() == ExecutionStatus::Succeeded
+                        && matches!(item, Item::Output(_));
+                    let content = div()
+                        .id("result-value")
+                        .debug_selector(|| "result-value".into())
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .whitespace_normal();
+                    let content = match value {
+                        Some(Value::Integer(_) | Value::Date(_) | Value::Boolean(_))
+                            if in_title =>
+                        {
+                            content
+                        }
+                        Some(Value::Record(fields)) => {
+                            content.children(fields.iter().map(|(key, value)| {
+                                div()
+                                    .flex()
+                                    .min_h(px(30.))
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(150.))
+                                            .flex_none()
+                                            .text_color(rgb(theme.muted))
+                                            .child((*key).to_string()),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(shown_text(value, locale)),
+                                    )
+                            }))
+                        }
+                        Some(Value::ListText(items)) => {
+                            content.children(items.iter().enumerate().map(|(at, item)| {
+                                div()
+                                    .flex()
+                                    .min_h(px(30.))
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(36.))
+                                            .text_right()
+                                            .text_color(rgb(theme.muted))
+                                            .child(locale.quantity(at + 1)),
+                                    )
+                                    .child(run_results::readable(item))
+                            }))
+                        }
+                        _ => content.child(text),
+                    };
                     self.reading(results, theme)
                         .when(room < COMPACT_RESULTS_WIDTH, |reading| {
                             reading.px_2().py_1()
                         })
-                        .child(
-                            div()
-                                .id("result-value")
-                                .when(scalar, |v| {
-                                    v.text_size(px(28.))
-                                        .line_height(px(34.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .debug_selector(|| "result-value".into())
-                                .role(Role::Label)
-                                .aria_label(text.clone())
-                                .whitespace_normal()
-                                .child(text),
-                        )
+                        .child(content)
                         .into_any_element()
                 }
             },
@@ -1383,22 +1492,20 @@ impl Studio {
 
     /// Room for words that can be longer than the window. It takes the keyboard
     /// for the keys that scroll.
-    fn reading(&self, results: &Results, theme: Theme) -> Stateful<Div> {
+    fn reading(&self, results: &Results, _theme: Theme) -> Stateful<Div> {
         let reading = results.focus.reading.clone();
         let scroll = results.scroll[1].clone();
         div()
             .id("result-reading")
             .debug_selector(|| "result-reading".into())
             .track_focus(&reading)
-            .focus_visible(move |area| theme.focus_ring(area))
+            .focus_visible(|area| area.underline())
             .aria_keyshortcuts("PageUp PageDown Home End")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // The ring stands clear of the edges of the sheet, and the words
-            // below the first word of the line on top.
             .m_1()
             .ml(px(INSET - metrics::SPACE_12))
             .rounded(px(metrics::CONTROL_RADIUS))
