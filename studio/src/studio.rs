@@ -2854,12 +2854,8 @@ impl Studio {
                             .min_w_0()
                             .min_h_0()
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(match &self.document {
+                                div().flex().flex_1().min_w_0().min_h_0().child(
+                                    match &self.document {
                                         Document::Editable(_) => div()
                                             .relative()
                                             .flex()
@@ -2878,15 +2874,8 @@ impl Studio {
                                                 cx,
                                             )
                                             .into_any_element(),
-                                    })
-                                    .when(right, |body| {
-                                        body.child(TabPlace::Beside.wrap(self.panel_view(
-                                            Panel::Properties,
-                                            shell,
-                                            theme,
-                                            cx,
-                                        )))
-                                    }),
+                                    },
+                                ),
                             )
                             .children(self.results_dock(shell, theme, cx).map(|dock| {
                                 // It ends where the panel above it ends.
@@ -2894,6 +2883,14 @@ impl Studio {
                                 TabPlace::Below.wrap(div().flex_none().mx(edge).child(dock))
                             })),
                     )
+                    .when(right, |body| {
+                        body.child(TabPlace::Beside.wrap(self.panel_view(
+                            Panel::Properties,
+                            shell,
+                            theme,
+                            cx,
+                        )))
+                    })
                     .children(self.closed_panel_toggles(layout, theme, cx))
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps

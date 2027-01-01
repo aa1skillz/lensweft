@@ -73,6 +73,9 @@ impl Studio {
         let notices = self.conflict_height.get() + self.recheck_height.get();
         let height = height - notices.ceil() as i32;
         let layout = self.presentation().solve_r4(width, height);
+        if layout.panel(Side::Right).mode == Mode::Docked {
+            return 0.;
+        }
         match layout.results.h {
             0 => 0.,
             results => (results + layout.gutter) as f32,
