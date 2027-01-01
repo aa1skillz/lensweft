@@ -95,6 +95,14 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     click(cx, "data-add-input");
     cx.simulate_input("Delivery date");
     settle(cx);
+    click(cx, "data-port-type-select");
+    settle_type_picker(cx);
+    capture("kinds", cx);
+    click(cx, "data-port-kind-6");
+    settle_type_picker(cx);
+    click(cx, "data-port-default-set");
+    cx.simulate_input("2027-01-15");
+    settle(cx);
     capture("add", cx);
     keys(cx, "escape");
     studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
