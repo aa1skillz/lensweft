@@ -509,6 +509,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("DiskOpenNotice")),
         // GPUI resolves bindings before raw key listeners can see is_held.
         KeyBinding::new("escape", gpui::NoAction, Some("TableEscape")),
+        KeyBinding::new("enter", gpui::NoAction, Some("PdfPageEntry > PickerInput")),
         KeyBinding::new("enter", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("space", ActivateChoice, Some("ActivateChoice")),
         KeyBinding::new("enter", Submit, Some("PickerCommit")),
@@ -6070,6 +6071,16 @@ impl Studio {
             })
             // Escape and a press outside close the search.
             .when(!searching, |form| {
+                let quiet_cancel = match &picker.phase {
+                    Phase::Bindings(binding) => {
+                        use crate::ui::form_controls::{Stage, stage_for};
+                        matches!(
+                            stage_for(binding.entry.id, binding.entry.version),
+                            Stage::File | Stage::PdfPages
+                        )
+                    }
+                    _ => false,
+                };
                 let browser_strategy_open = self.browser_strategy_menu().is_some();
                 let asked = picker.leaving.pending.is_some();
                 let row = ui::dialog::footer()
@@ -6079,6 +6090,10 @@ impl Studio {
                     .children(self.discard_button(picker, theme, cx))
                     .child(
                         crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .when(quiet_cancel && !asked, |el| {
+                                el.bg(rgb(theme.panel))
+                                    .border_color(gpui::transparent_black())
+                            })
                             .when(hosted, |el| el.border_0())
                             .debug_selector(move || {
                                 let id = if asked { "form-keep" } else { "cancel-insert" };

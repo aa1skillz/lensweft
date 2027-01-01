@@ -45,13 +45,14 @@ impl RenderOnce for PageEntry {
         let rejected = draft.read(cx).refused.as_deref() == Some(input.read(cx).value().trim());
         div()
             .id("pdf-range-entry")
+            .key_context("PdfPageEntry")
             .debug_selector(|| "pdf-range-entry".into())
             .flex()
             .flex_col()
             .gap_1()
             .on_key_down(move |event, window, cx| {
                 let key = &event.keystroke;
-                if key.key != "enter"
+                if !matches!(key.key.as_str(), "enter" | "backspace")
                     || key.modifiers != gpui::Modifiers::default()
                     || key.is_ime_in_progress()
                     || !focus.is_focused(window)
@@ -62,9 +63,24 @@ impl RenderOnce for PageEntry {
                 if entry.read(cx).is_composing() {
                     return;
                 }
+                let value = entry.read(cx).value().trim().to_owned();
+                if key.key == "backspace" && !value.is_empty() {
+                    return;
+                }
                 window.prevent_default();
                 cx.stop_propagation();
-                let value = entry.read(cx).value().trim().to_owned();
+                if key.key == "backspace" {
+                    let Ok(current) = typed_editors::pdf_page_lines(bound.read(cx).value()) else {
+                        return;
+                    };
+                    let keep = current
+                        .pages()
+                        .iter()
+                        .take(current.pages().len().saturating_sub(1));
+                    let raw = keep.map(u32::to_string).collect::<Vec<_>>().join("\n");
+                    bound.update(cx, |input, cx| input.replace_stage_value(&raw, window, cx));
+                    return;
+                }
                 if value.is_empty() {
                     return;
                 }
@@ -235,11 +251,11 @@ pub(super) fn render(ui: &instrument::Instrument<'_, '_>, window: &Window) -> Op
 }
 
 #[cfg(test)]
-#[gpui::test]
-fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
-    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
-    #[cfg(target_os = "linux")]
-    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+pub(super) fn mount_file<'a>(
+    app: &'a mut gpui::TestAppContext,
+    action: &str,
+) -> (Entity<Studio>, &'a mut gpui::VisualTestContext) {
+    use crate::ui::form_controls::field::gallery::draw;
     app.update(|cx| {
         crate::ui::init_studio_kit(cx);
         bind_keys(cx);
@@ -249,7 +265,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     assert!(one_field::lists());
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
-    let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[],"body":[]}"#;
+    let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[{"id":"orders_table","name":"Orders","type":"DataTable","scope":"input"}],"body":[]}"#;
     let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
         lensweft_editor::workflow::decode(bytes).unwrap()
     else {
@@ -278,13 +294,23 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         w.focus(&focus, c);
     });
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("pdf.extract_pages");
+    cx.simulate_input(action);
     draw(cx);
     let extract = cx
-        .debug_bounds("library-pdf.extract_pages")
-        .expect("Actions shows Extract PDF pages");
+        .debug_bounds(format!("library-{action}").leak())
+        .expect("Actions shows the requested step");
     library::double_click(cx, extract.center());
     draw(cx);
+    (studio, cx)
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
+    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount_file(app, "pdf.extract_pages");
     studio.update_in(cx, |s, w, c| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("expected the PDF binding form");

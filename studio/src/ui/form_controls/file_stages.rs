@@ -6,6 +6,7 @@ use crate::ui::{
     parts::{Button, Density, Parts},
 };
 use instrument::Instrument;
+use path_browse::path_sample::Sample;
 
 pub(super) fn path(
     ui: &Instrument<'_, '_>,
@@ -20,13 +21,26 @@ pub(super) fn path(
     let parts = Parts::new(theme, Density::Compact);
     let input = row.shown_input();
     let value = input.map_or("", |input| input.read(cx).value());
+    let facts = match form.path_sample(cx) {
+        Some(Sample::Text { lines, .. }) if hide_label => {
+            local_count(ui.locale, *lines, "line", "lines", "dòng")
+        }
+        Some(Sample::Sheet { name, table }) if hide_label => format!(
+            "{name} · {}",
+            local_count(ui.locale, table.rows().len(), "row", "rows", "hàng")
+        ),
+        _ => String::new(),
+    };
     let editor = if row.choices.is_empty() {
         input.map(|input| {
             let focus = input.focus_handle(cx);
             let focus_edit = focus.clone();
             div().flex_1().min_w_0().when_else(
                 value.is_empty() || focus.is_focused(window),
-                |row| row.child(input.clone()),
+                |row| {
+                    row.children(form.exact_control_reveal(&focus))
+                        .child(input.clone())
+                },
                 |row| {
                     row.child(
                         div()
@@ -39,7 +53,7 @@ pub(super) fn path(
                                 window.focus(&focus_edit, cx);
                                 window.refresh();
                             })
-                            .child(file_stage::tile(value, "", theme)),
+                            .child(file_stage::tile(value, &facts, theme)),
                     )
                 },
             )
@@ -127,6 +141,62 @@ pub(super) fn collision(ui: &Instrument<'_, '_>) -> Option<Div> {
     )
 }
 
+fn local_count(locale: Locale, count: usize, one: &str, many: &str, vi: &str) -> String {
+    let noun = match locale {
+        Locale::En if count == 1 => one,
+        Locale::En => many,
+        Locale::Vi => vi,
+    };
+    format!("{} {noun}", locale.quantity(count))
+}
+
+fn sample(ui: &Instrument<'_, '_>) -> Option<Div> {
+    let observed = ui.form.path_sample(ui.cx)?;
+    let theme = ui.t;
+    let body = match observed {
+        Sample::Exists => {
+            let path = ui.text("path")?;
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            let status = ui.locale.label(Msg::Source("exists", "tồn tại"));
+            div()
+                .text_color(rgb(theme.tone(crate::style::Family::Table).ink))
+                .child(format!("{} · {status}", file_stage::shorten(name, 32)))
+        }
+        Sample::Text { first, .. } => div().text_size(px(metrics::CAPTION)).children(
+            first
+                .iter()
+                .map(|line| div().truncate().child(line.clone())),
+        ),
+        Sample::Sheet { table, .. } => {
+            let row = |cells: Vec<&str>| {
+                instrument::line().children(
+                    cells
+                        .into_iter()
+                        .map(|cell| div().flex_1().min_w_0().truncate().child(cell.to_owned())),
+                )
+            };
+            div()
+                .text_size(px(metrics::CAPTION))
+                .child(
+                    row(table.columns().take(4).map(|c| c.name).collect())
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .children(
+                    table
+                        .rows()
+                        .iter()
+                        .take(3)
+                        .map(|r| row(r.cells().iter().take(4).map(String::as_str).collect())),
+                )
+        }
+    };
+    Some(
+        body.debug_selector(|| "file-stage-sample".into())
+            .role(Role::Status)
+            .min_w_0(),
+    )
+}
+
 pub(super) fn render(ui: &Instrument<'_, '_>, window: &Window) -> Option<AnyElement> {
     let view = match ui.form.entry.id {
         "pdf.merge" => {
@@ -178,7 +248,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>, window: &Window) -> Option<AnyElem
                         .child(field);
                 }
             }
-            view
+            view.children(sample(ui))
         }
         _ => return None,
     };

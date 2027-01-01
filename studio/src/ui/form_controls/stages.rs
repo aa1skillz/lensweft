@@ -1223,3 +1223,7 @@ fn mount(
         assert_eq!(actual, expected, "{id} restored");
     });
 }
+
+#[cfg(test)]
+#[path = "w2_file_gallery.rs"]
+mod w2_file_gallery;

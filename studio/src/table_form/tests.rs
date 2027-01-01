@@ -39,6 +39,8 @@ mod script_tests;
 mod shape_tests;
 #[path = "sort_tests.rs"]
 mod sort_tests;
+#[path = "w2_gallery.rs"]
+mod w2_gallery;
 
 const APPLY: &str = "table-form-apply";
 const SIZES: [(f32, f32); 3] = [(1440., 900.), (1024., 768.), (640., 430.)];

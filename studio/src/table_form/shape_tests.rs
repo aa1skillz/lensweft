@@ -50,7 +50,7 @@ fn names(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
-fn write_in(
+pub(super) fn write_in(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
     field: impl FnOnce(&shape::Shape) -> &ValueField,

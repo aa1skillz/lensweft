@@ -1,0 +1,131 @@
+//! Mounted witnesses for the staged table forms.
+use super::*;
+use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+
+const ORDERS: &str =
+    "Order,Customer,Amount\nA-1,North,1500\nA-2,South,20\nA-3,North,7\nA-4,West,3\n";
+const PAYMENTS: &str =
+    "Order,Amount,Paid on\nA-1,1500,2026-12-01\nA-4,3,2026-12-02\nB-9,5,2026-12-03\n";
+
+fn open<'a>(
+    app: &'a mut TestAppContext,
+    folder: &std::path::Path,
+    selector: &'static str,
+    one_source: bool,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    let (studio, cx) = join_tests::two_files(app, folder, [ORDERS, PAYMENTS]);
+    cx.simulate_resize(size(px(1366.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    studio.update_in(cx, |s, w, c| {
+        if one_source {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("read_orders").unwrap());
+        }
+        s.workbench.prefs[Side::Right as usize].open = true;
+        s.workbench.prefs[Side::Right as usize].size = 340;
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    picker(cx);
+    click(cx, selector);
+    assert!(cx.debug_bounds("table-form").is_some());
+    (studio, cx)
+}
+
+pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
+    cx.executor().advance_clock(Duration::from_secs(7));
+    settle(cx);
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    w2_frame(cx, name, |dark, cx| {
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        draw(cx);
+        let bounds = cx.debug_bounds("table-form").unwrap();
+        assert_eq!(bounds.size.width, px(340.));
+        bounds
+    });
+}
+
+#[gpui::test]
+fn mounted_w2_sort(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = open(app, dir.path(), "picker-sort-authorized", true);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    choose(&studio, cx, part(0, Part::Column), 2);
+    choose(&studio, cx, part(0, Part::Reading), 2);
+    click(cx, "sort-0-down");
+    assert_eq!(sort_tests::rows(&studio, cx).1, "4 rows in the new order");
+    capture(&studio, cx, "sort-rows");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn mounted_w2_group(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = open(app, dir.path(), "picker-group-authorized", true);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    choose(&studio, cx, part(0, Part::Column), 1);
+    assert_eq!(
+        sort_tests::rows(&studio, cx).0,
+        ["North,2", "South,1", "West,1"]
+    );
+    capture(&studio, cx, "group-rows");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn mounted_w2_join(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = open(app, dir.path(), "picker-join-authorized", false);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    wait(cx);
+    assert_eq!(
+        first_row(&studio, cx),
+        ["A-1", "North", "1500", "2026-12-01"]
+    );
+    capture(&studio, cx, "join-tables");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn mounted_w2_compare(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = open(app, dir.path(), "picker-compare-authorized", false);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    wait(cx);
+    form(&studio, cx, |form, _| assert!(form.preview.shown.is_some()));
+    capture(&studio, cx, "compare-tables");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn mounted_w2_map_columns(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = open(app, dir.path(), "picker-map-columns-authorized", true);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    presses::press(cx, "shape-2-remove");
+    presses::press(cx, "shape-leave-out");
+    presses::press(cx, "shape-add-column");
+    choose(&studio, cx, part(3, Part::Column), 2);
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500");
+    capture(&studio, cx, "choose-columns");
+
+    shape_tests::write_in(&studio, cx, |shape| &shape.items[0].name, "Order total");
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500");
+    capture(&studio, cx, "rename-columns");
+
+    presses::press(cx, "shape-add-others");
+    presses::press(cx, "shape-add-calculation");
+    wait(cx);
+    capture(&studio, cx, "add-column");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}

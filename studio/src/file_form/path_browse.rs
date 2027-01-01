@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[path = "file_rows.rs"]
 mod file_rows;
 use file_rows::FileRows;
+#[path = "path_sample.rs"]
+pub(in crate::studio::file_form) mod path_sample;
 
 /// What a path field means to its Action, which decides the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +110,7 @@ struct Browse {
 pub(super) struct PathBrowse {
     rows: Vec<Option<Browse>>,
     note: Option<(usize, SharedString)>,
+    observation: Option<path_sample::Observation>,
     request: Option<Rc<()>>,
     /// The file that the last dialog gave, and its row.
     chosen: Option<(usize, String)>,
@@ -139,6 +142,7 @@ impl PathBrowse {
                 })
                 .collect(),
             note: None,
+            observation: None,
             request: None,
             chosen: None,
         }
@@ -444,6 +448,7 @@ impl Studio {
             Ok((text, chosen)) => {
                 form.path_browse.note =
                     unexpected_extension(pick, &chosen, locale).map(|note| (index, note));
+                form.path_browse.observation = None;
                 form.path_browse.chosen =
                     matches!(pick, Pick::Open(_)).then(|| (index, text.clone()));
                 let focus = match browse.files.as_mut().filter(|_| one_field::lists()) {
@@ -464,6 +469,7 @@ impl Studio {
                     picker.error = None;
                 }
                 self.start_csv_check(index, None, window, cx);
+                self.sample_chosen_file(window, cx);
             }
         }
     }

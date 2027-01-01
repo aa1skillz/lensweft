@@ -46,6 +46,24 @@ impl FileEncoding {
         Self::ALL.into_iter().find(|value| value.id() == id)
     }
 
+    /// Read an explicitly selected text file with the same bounds and decoder as Read text file.
+    pub fn preview(
+        self,
+        file: &crate::SelectedFile,
+        control: &lensweft_wait::WaitControl,
+        deadline: lensweft_wait::Deadline,
+    ) -> Result<String, ReadError> {
+        let limit = crate::limits::MAX_TEXT_FILE_BYTES;
+        Quantity::FileBytes.within(file.size() as u64, limit)?;
+        let check = || crate::check_budget(control, deadline);
+        let snapshot = file.share()?.capture_with(&check)?;
+        let text = self
+            .decode(&snapshot.bytes, limit, DecodeInput::Text, &check)?
+            .into_owned();
+        snapshot.compare(&check)?;
+        Ok(text)
+    }
+
     pub(crate) fn decode<'a>(
         self,
         bytes: &'a [u8],

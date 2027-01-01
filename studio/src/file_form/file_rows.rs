@@ -193,6 +193,7 @@ impl Studio {
                 let label = locale.label(words);
                 let enabled = edit.available(index, files.controls.len());
                 let painted = key.clone();
+                let pressed = key.clone();
                 let parts = if enabled {
                     parts
                 } else {
@@ -213,6 +214,10 @@ impl Studio {
                         button
                             .tooltip(super::super::super::commands::tip(theme, label))
                             .track_focus(key)
+                            .key_context("ActivateChoice")
+                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                this.edit_file_rows(field, edit, &pressed, None, w, cx);
+                            }))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.edit_file_rows(field, edit, &painted, None, w, cx);
                             }))
