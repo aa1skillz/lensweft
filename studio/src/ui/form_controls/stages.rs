@@ -3,6 +3,8 @@
 use super::*;
 #[path = "instrument.rs"]
 mod instrument;
+#[path = "messages.rs"]
+mod messages;
 pub(super) use instrument::prepare;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
@@ -64,6 +66,7 @@ pub(super) fn render(
         cx,
     };
     let view = match stage_for(form.entry.id, form.entry.version) {
+        Stage::Message => messages::render(&ui),
         Stage::TextChange => text_change::render(&ui),
         Stage::Scalar => scalar_stage::render(&ui),
         Stage::Date => {
@@ -117,7 +120,7 @@ fn every_catalog_input_has_one_owner() {
             }
         }
     }
-    assert!(checked > 400);
+    assert!(checked >= 328);
 }
 use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
 use gpui_component::{

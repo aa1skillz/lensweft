@@ -41,6 +41,7 @@ pub(crate) enum Stage {
     Compare,
     TextChange,
     Scalar,
+    Message,
     Compact,
 }
 
@@ -62,6 +63,7 @@ pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
             1,
         ) => Stage::Scalar,
         ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
+        ("system.confirm", 2) | ("system.notify" | "system.log", 1) => Stage::Message,
         ("system.wait", 1 | 2) => Stage::Amount,
         ("number.compare" | "date.compare", 1) => Stage::Compare,
         _ => Stage::Compact,
