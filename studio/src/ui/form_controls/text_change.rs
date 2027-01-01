@@ -177,7 +177,14 @@ fn preview(ui: &Instrument<'_, '_>) -> Option<Div> {
                 .child(ui.locale.label(Msg::Source("Empty text", "Văn bản trống"))),
         );
     }
-    Some(answer().child(marked.view(ui.t, false)))
+    let long = marked.text.contains('\n') || marked.text.chars().count() > 26;
+    Some(
+        answer()
+            .when(long, |d| {
+                d.text_size(px(16.)).line_height(px(21.)).max_h(px(126.))
+            })
+            .child(marked.view(ui.t, false)),
+    )
 }
 
 pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {

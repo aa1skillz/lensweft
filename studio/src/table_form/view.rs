@@ -502,7 +502,11 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let label = locale.label(form.kind.gives()[at].label);
+        let label = if matches!(form.kind, Kind::Compose(_)) {
+            say("Save as", "Lưu với tên")
+        } else {
+            locale.label(form.kind.gives()[at].label)
+        };
         let saved = self
             .picker
             .as_ref()
@@ -1032,6 +1036,9 @@ impl Studio {
                 .children(self.discard_button(picker, theme, cx))
                 .child(
                     ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                        .when(matches!(form.kind, Kind::Compose(_) | Kind::If(_)), |d| {
+                            d.border_0()
+                        })
                         .debug_selector(move || {
                             if pending {
                                 "form-keep"

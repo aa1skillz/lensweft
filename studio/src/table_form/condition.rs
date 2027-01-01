@@ -514,7 +514,14 @@ impl Studio {
         );
         std::iter::once(head)
             .chain(cards)
-            .chain([more.into_any_element()])
+            .chain([div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap_3()
+                .child(more)
+                .child(self.condition_side(form, condition, parts.theme, cx))
+                .into_any_element()])
             .collect()
     }
 
@@ -678,13 +685,26 @@ impl Studio {
             }
         };
         div()
-            .flex_1()
-            .min_h_0()
+            .flex_none()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(words)
-            .child(way("condition-yes", say("Yes", "Có"), branch(true)))
-            .child(way("condition-no", say("No", "Không"), branch(false)))
+            .gap_2()
+            .when(finished, |d| d.child(words))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        way("condition-yes", say("Yes", "Có"), branch(true))
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        way("condition-no", say("No", "Không"), branch(false))
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
     }
 }

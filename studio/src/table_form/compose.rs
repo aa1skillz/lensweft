@@ -515,7 +515,20 @@ impl Studio {
                     ))
                     .flex_none(),
             );
-        blocks.push(more.into_any_element());
+        let preview = compose
+            .has_text(cx)
+            .then(|| self.composed_side(form, compose, theme, cx));
+        blocks.push(
+            div()
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .flex_col()
+                .gap_2()
+                .child(more)
+                .children(preview)
+                .into_any_element(),
+        );
         blocks
     }
 
@@ -744,52 +757,63 @@ impl Studio {
         let variables = self.document.editable().map(|d| d.document().variables());
         let pieces = compose.pieces(cx).filter_map(|(_, piece)| piece);
         let (text, places) = sketch(pieces, variables.unwrap_or_default(), locale);
-        let caption = |words: Msg| {
-            Parts::new(theme, Density::Compact)
-                .caption(locale.label(words))
-                .flex_none()
-                .whitespace_normal()
-        };
         let empty = text.is_empty();
-        let later = (!places.is_empty()).then(|| {
-            caption(Msg::Source(
-                "The run puts the values in the marked places.",
-                "Khi chạy, giá trị được điền vào những chỗ được đánh dấu.",
-            ))
-        });
         let spoken = SharedString::from(text.clone());
-        let body = if empty {
-            div()
-                .text_color(rgb(theme.muted))
-                .child(locale.label(NOTHING))
-        } else {
-            div()
-                .text_size(px(22.))
-                .line_height(px(30.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(sketch_view((text, places), theme))
-        };
-        div()
-            .flex_1()
-            .min_h_0()
+        // Keep an earlier value recognisable, even when its display name
+        // takes a line of its own. The full name stays in the accessible text.
+        let mut line = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                body.id("compose-sketch")
-                    .debug_selector(|| "compose-sketch".into())
-                    .role(Role::Note)
-                    .aria_label(if empty {
-                        locale.label(NOTHING).into()
-                    } else {
-                        spoken
-                    })
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .whitespace_normal(),
-            )
-            .children(later)
+            .flex_wrap()
+            .gap_y_1()
+            .min_w_0()
+            .w_full()
+            .items_center()
+            .text_size(px(18.))
+            .line_height(px(24.))
+            .font_weight(FontWeight::SEMIBOLD);
+        let mut end = 0;
+        let tone = theme.tone(crate::style::Family::Text);
+        for range in places {
+            if range.start > end {
+                line = line.child(
+                    div()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .child(text[end..range.start].to_owned()),
+                );
+            }
+            end = range.end;
+            line = line.child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .text_size(px(15.))
+                    .rounded(px(6.))
+                    .px_1()
+                    .bg(rgb(tone.fill))
+                    .text_color(rgb(tone.ink))
+                    .whitespace_normal()
+                    .child(text[range].to_owned()),
+            );
+        }
+        if end < text.len() {
+            line = line.child(
+                div()
+                    .max_w_full()
+                    .whitespace_normal()
+                    .child(text[end..].to_owned()),
+            );
+        }
+        div().min_w_0().flex_none().overflow_hidden().child(
+            line.id("compose-sketch")
+                .debug_selector(|| "compose-sketch".into())
+                .role(Role::Note)
+                .aria_label(if empty {
+                    locale.label(NOTHING).into()
+                } else {
+                    spoken
+                }),
+        )
     }
 
     /// The text of the saved step, where it goes, and the way to the form.

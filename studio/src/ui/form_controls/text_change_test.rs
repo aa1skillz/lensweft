@@ -306,7 +306,8 @@ fn mounted_wave(app: &mut TestAppContext) {
             image.save(dir.join(format!("wave-{name}.png"))).unwrap();
         }
         let selector = match id {
-            "text.format" | "control.if" => continue,
+            "text.format" => "compose-sketch",
+            "control.if" => "condition-yes",
             "system.log" => "log-add-fields",
             "system.request_input" => "ask-stage",
             "system.notify" | "system.confirm" => "message-stage",

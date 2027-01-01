@@ -267,11 +267,10 @@ impl TableForm {
         self.grew.get()
     }
 
-    pub(super) fn settle_room(&self, cx: &App) {
+    pub(super) fn settle_room(&self, _cx: &App) {
         let now = match &self.kind {
             Kind::Script(_) => true,
-            Kind::If(_) => false,
-            Kind::Compose(compose) => compose.has_text(cx),
+            Kind::If(_) | Kind::Compose(_) => false,
             Kind::Formula(formula) => formula.has_answer(),
             _ => self.preview.shown.is_some(),
         };
