@@ -54,7 +54,7 @@ fn evaluate(op: Op, values: &[Option<Input>]) -> Answer {
 }
 
 pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
-    let (form, locale, t, cx) = (ui.form, ui.locale, ui.t, ui.cx);
+    let (form, locale, t) = (ui.form, ui.locale, ui.t);
     let op = Op::from_identity(form.entry.id, form.entry.version)?;
     let say = |en, vi| locale.label(Msg::Source(en, vi));
     let sign = match op {
@@ -95,13 +95,10 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
     let label = match answer {
         Answer::Number(n, rest) => {
             remainder = rest;
-            n.to_string()
+            grouped(n, locale)
         }
         Answer::Boolean(b) => boolean(b).to_owned(),
-        Answer::Unknown => form
-            .made_words(cx)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| locale.label(Msg::Source("Result", "Kết quả")).to_owned()),
+        Answer::Unknown => String::new(),
         Answer::Error(reason) => locale
             .label(match reason {
                 Refusal::ZeroDivisor => {
@@ -115,10 +112,76 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
             .to_owned(),
     };
 
-    let mut layout = column()
-        .gap(px(10.))
-        .debug_selector(|| "scalar-stage".into());
+    let keys = op.input_keys();
+    let unary = keys.len() == 1;
+    let numeric = op.output_integer();
+    let width = |key| 58. + 10. * ui.text(key).map_or(1, |s| s.chars().count().max(1)) as f32;
+    let compact = numeric
+        && !ledger
+        && keys.iter().map(|k| width(*k)).sum::<f32>()
+            + if unary { 30. } else { 62. }
+            + 15. * (label.chars().count() as f32)
+            < 300.;
+    let mut layout = column().debug_selector(|| "scalar-stage".into());
+    let mut equation = line();
+    let mut inline = false;
     if op == Op::Clamp {
+        layout = layout.child(
+            line()
+                .child(say("Value", "Giá trị"))
+                .child(ui.field("value")?.flex_1()),
+        );
+        if let [
+            Some(Input::Integer(v)),
+            Some(Input::Integer(lo)),
+            Some(Input::Integer(hi)),
+        ] = values.as_slice()
+            && lo <= hi
+        {
+            let start = *lo.min(v) as i128;
+            let span = (*hi.max(v) as i128 - start).max(1) as f32;
+            let pos = |n: i64| 0.03 + 0.94 * (n as i128 - start) as f32 / span;
+            let handle = |n| {
+                div()
+                    .absolute()
+                    .left(gpui::relative(pos(n)))
+                    .ml(px(-6.))
+                    .top(px(-5.))
+                    .size(px(13.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(t.accent))
+                    .bg(rgb(t.panel))
+            };
+            layout = layout.child(
+                div()
+                    .mt(px(10.))
+                    .relative()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(rgb(t.border))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(pos(*lo)))
+                            .w(gpui::relative(pos(*hi) - pos(*lo)))
+                            .h_full()
+                            .bg(rgb(t.accent)),
+                    )
+                    .child(handle(*lo))
+                    .child(handle(*hi))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(pos(*v)))
+                            .top(px(-13.))
+                            .ml(px(-1.))
+                            .w(px(2.))
+                            .h(px(24.))
+                            .bg(rgb(t.ink)),
+                    ),
+            );
+        }
         let mut bounds = line().items_start();
         for (key, name) in [
             ("min", say("Minimum", "Nhỏ nhất")),
@@ -132,70 +195,60 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                     .child(ui.field(key)?),
             );
         }
-        layout = layout.child(ui.field("value")?).child(bounds);
-        if let [
-            Some(Input::Integer(v)),
-            Some(Input::Integer(lo)),
-            Some(Input::Integer(hi)),
-        ] = values.as_slice()
-            && lo < hi
-        {
-            let fraction = (*v.clamp(lo, hi) as i128 - *lo as i128) as f32
-                / (*hi as i128 - *lo as i128) as f32;
-            layout = layout.child(
-                div()
-                    .mx(px(6.))
-                    .relative()
-                    .h(px(3.))
-                    .bg(rgb(t.border))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(fraction))
-                            .ml(px(-5.))
-                            .top(px(-4.))
-                            .size(px(11.))
-                            .rounded_full()
-                            .bg(rgb(t.ink)),
-                    ),
-            );
+        layout = layout.child(bounds);
+    } else if compact {
+        inline = true;
+        for (i, &key) in keys.iter().enumerate() {
+            if i > 0 {
+                equation = equation.child(sign);
+            }
+            equation = equation.child(ui.field(key)?.w(px(width(key))));
         }
-    } else if ledger || op.input_keys().len() == 1 {
-        for (i, &key) in op.input_keys().iter().enumerate() {
+    } else if ledger || unary {
+        for (i, &key) in keys.iter().enumerate() {
             layout = layout.child(
                 line()
-                    .child(div().w(px(32.)).child(if i == 0 { "" } else { sign }))
+                    .when(i > 0, |d| d.child(sign))
                     .child(ui.field(key)?.flex_1()),
             );
         }
     } else {
         layout = layout.child(
             line()
-                .items_start()
                 .child(ui.field("left")?.flex_1())
-                .child(div().pt(px(9.)).child(sign))
+                .child(sign)
                 .child(ui.field("right")?.flex_1()),
         );
     }
-    let mut result = line()
-        .border_t_1()
-        .border_color(rgb(t.border))
-        .pt(px(10.))
-        .child(div().w(px(32.)).child(if error { "" } else { "=" }))
-        .child(
-            instrument::answer()
-                .pl_0()
-                .when(error || label.len() > 14, |d| d.text_size(px(15.)))
-                .when(error, |d| d.text_color(rgb(t.danger)))
-                .child(label),
-        );
-    if let Some(n) = remainder {
-        result = result.child(div().text_color(rgb(t.muted)).child(match locale {
-            Locale::En => format!("{n} left over"),
-            Locale::Vi => format!("Dư {n}"),
-        }));
+    if inline && (error || label.is_empty()) {
+        layout = layout.child(equation);
+        equation = line();
     }
-    Some(layout.child(result).into_any_element())
+    if error {
+        layout = layout
+            .gap(px(7.))
+            .child(div().text_color(rgb(t.danger)).child(label));
+    } else if !label.is_empty() {
+        let result = instrument::answer()
+            .when(label.chars().count() > 14, |d| d.text_size(px(15.)))
+            .child(label);
+        equation = equation
+            .when(!inline, |d| {
+                d.border_t_1().border_color(rgb(t.border)).pt(px(9.))
+            })
+            .child(if unary { "→" } else { "=" })
+            .child(result);
+        layout = layout.child(equation);
+        if let Some(n) = remainder {
+            layout = layout
+                .gap(px(7.))
+                .child(div().text_color(rgb(t.muted)).child(match locale {
+                    Locale::En => format!("{n} left over"),
+                    Locale::Vi => format!("Dư {n}"),
+                }));
+        }
+    }
+    Some(layout.into_any_element())
 }
 
 #[test]

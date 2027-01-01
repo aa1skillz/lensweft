@@ -367,13 +367,15 @@ impl Insert {
         cx: &mut Context<Studio>,
     ) -> Self {
         let input = cx.new(|cx| {
-            TextInput::new(
+            let mut editor = TextInput::new(
                 theme,
                 locale.label(Msg::EnterMessage),
                 locale.label(Msg::MessageRequired),
                 cx,
             )
-            .with_log_query()
+            .with_log_query();
+            editor.stage_ink(crate::input::StageInk::Main);
+            editor
         });
         let sources = draft
             .editor()
@@ -413,14 +415,16 @@ impl Insert {
             _ => String::new(),
         };
         let input = cx.new(|cx| {
-            TextInput::new(
+            let mut editor = TextInput::new(
                 theme,
                 locale.label(Msg::EnterMessage),
                 locale.label(Msg::MessageRequired),
                 cx,
             )
             .with_value(&tail)
-            .with_log_query()
+            .with_log_query();
+            editor.stage_ink(crate::input::StageInk::Main);
+            editor
         });
         let sources = { draft.selected.as_ref() }
             .and_then(|id| draft.editor().log_sources(id).ok())
@@ -1039,25 +1043,22 @@ impl Studio {
         }
         if log.port.is_none() {
             return panel.when(!log.choices.is_empty(), |panel| {
-                panel.child(
-                    div().flex().child(
-                        control("insert", 0, Change::Toggle)
-                            .child(say("+ Insert data", "+ Chèn dữ liệu"))
-                            .tooltip(super::commands::tip(
-                                theme,
-                                say("Type { to find data", "Gõ { để tìm dữ liệu"),
-                            )),
-                    ),
-                )
+                panel.child(div().flex().child(Studio::data_button(
+                    control("insert", 0, Change::Toggle),
+                    theme,
+                    self.locale,
+                )))
             });
         }
         // Preserve the literal editor’s Tab → Cancel → Apply order without data.
         if log.choices.is_empty() && log.chips.is_empty() && filter.is_none() {
             return panel;
         }
-        let mut tools = div().flex().flex_wrap().gap_1().child(
-            control("insert", 0, Change::Toggle).child(say("+ Insert data", "+ Chèn dữ liệu")),
-        );
+        let mut tools = div().flex().flex_wrap().gap_1().child(Studio::data_button(
+            control("insert", 0, Change::Toggle),
+            theme,
+            self.locale,
+        ));
         if let Some(picker) = &log.picker
             && (log.open || filter.is_some())
         {

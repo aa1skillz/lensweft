@@ -682,18 +682,33 @@ pub(super) fn segments(
         op.field.key,
     )?;
     let signs = control == Control::Comparison;
+    let logic = form.entry.id.starts_with("boolean.")
+        && op.field.ty == FieldType::Boolean
+        && op.selected().is_none();
     if !matches!(
         control,
         Control::Switch | Control::Segments | Control::Comparison
     ) || !op.field.required
-        || !op.choices.is_empty()
+        || (!logic && !op.choices.is_empty())
         || !(2..=6).contains(&op.fixed_choices())
         || (signs && op.options != lensweft_catalog::NUMBER_COMPARE_OPERATORS)
     {
         return None;
     }
     let titles: Vec<_> = (1..=op.fixed_choices())
-        .map(|i| op.fixed_title(form.entry.id, i, locale))
+        .map(|i| {
+            if logic {
+                locale
+                    .label(if i == 1 {
+                        Msg::Source("Yes", "Có")
+                    } else {
+                        Msg::Source("No", "Không")
+                    })
+                    .into()
+            } else {
+                op.fixed_title(form.entry.id, i, locale)
+            }
+        })
         .collect();
     if !signs
         && titles
@@ -783,24 +798,7 @@ pub(super) fn segments(
     )
 }
 
-fn grouped(n: i64, locale: Locale) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = if n < 0 {
-        String::from("−")
-    } else {
-        String::new()
-    };
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(match locale {
-                Locale::En => ',',
-                Locale::Vi => '.',
-            });
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::input::grouped;
 
 fn compare(
     studio: &Studio,
@@ -818,7 +816,7 @@ fn compare(
         || left.field.key != "left"
         || right.field.key != "right"
         || op.options != lensweft_catalog::NUMBER_COMPARE_OPERATORS
-        || !op.choices.is_empty()
+        || (!logic && !op.choices.is_empty())
     {
         return None;
     }

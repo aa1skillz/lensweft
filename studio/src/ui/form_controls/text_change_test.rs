@@ -194,9 +194,14 @@ fn mounted_wave(app: &mut TestAppContext) {
         cx.simulate_resize(size(px(1366.), px(720.)));
         let mut data: serde_json::Value =
             serde_json::from_slice(include_bytes!("../../fixtures/order-check.lwflow")).unwrap();
-        data["variables"][0]["name"] = "Customer name from the previous delivery".into();
+        data["variables"][0]["name"] = if name == "chip" {
+            "Customer name from the previous delivery"
+        } else {
+            "Customer"
+        }
+        .into();
         data["variables"].as_array_mut().unwrap().push(
-            serde_json::json!({"id":"answers","name":"Answers","scope":"local","type":"Record"}),
+            serde_json::json!({"id":"answers","name":"Prior replies","scope":"local","type":"Record"}),
         );
         let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&data).unwrap()).unwrap()
         else {
@@ -226,6 +231,7 @@ fn mounted_wave(app: &mut TestAppContext) {
         });
         settle(cx);
         studio.update_in(cx, |s, w, c| {
+            let theme = s.theme();
             match &mut s.picker.as_mut().unwrap().phase {
                 Phase::Bindings(form) => {
                     assert_eq!(form.entry.id, id);
@@ -249,7 +255,15 @@ fn mounted_wave(app: &mut TestAppContext) {
                             "to" => "closed",
                             "message" if id == "system.notify" => b,
                             "message" => a,
-                            "timeout" => "60000",
+                            "timeout" => {
+                                row.input = row.input.as_ref().unwrap().with_other_unit(
+                                    wait_duration_units::Unit::Minutes,
+                                    theme,
+                                    Locale::En,
+                                    c,
+                                );
+                                "1"
+                            }
                             _ => continue,
                         };
                         if value == "@" {
@@ -311,8 +325,41 @@ fn mounted_wave(app: &mut TestAppContext) {
             );
         });
         if let Some(dir) = &out {
-            let image = cx.update(|w, _| w.render_to_image()).unwrap();
-            image.save(dir.join(format!("wave-{name}.png"))).unwrap();
+            for saved in [false, true] {
+                if saved {
+                    if !matches!(name, "trim" | "add" | "replace") {
+                        break;
+                    }
+                    studio.update_in(cx, |s, w, c| s.submit_form(w, c));
+                    settle(cx);
+                    studio.update_in(cx, |s, w, c| s.settle_step_form(w, c));
+                    settle(cx);
+                }
+                for (dark, suffix) in [(false, ""), (true, "-dark")] {
+                    studio.update(cx, |s, c| {
+                        s.apply_theme(dark, c);
+                        c.notify();
+                    });
+                    settle(cx);
+                    let prefix = if saved { "saved" } else { "wave" };
+                    let image = cx.update(|w, _| w.render_to_image()).unwrap();
+                    image
+                        .save(dir.join(format!("{prefix}-{name}{suffix}.png")))
+                        .unwrap();
+                }
+                if saved {
+                    assert_eq!(
+                        studio.read_with(cx, |s, _| s
+                            .document
+                            .editable()
+                            .unwrap()
+                            .editor()
+                            .undo_depth()),
+                        1,
+                        "{name}"
+                    );
+                }
+            }
         }
         let selector = match id {
             "text.format" => "compose-sketch",

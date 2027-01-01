@@ -994,6 +994,12 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
 
 /// What someone has to know before this action is added. Most need no word.
 fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
+    if matches!(
+        (entry.id, entry.version),
+        ("system.confirm" | "system.request_input", 2) | ("system.notify" | "system.log", 1)
+    ) {
+        return None;
+    }
     let support = library::RunSupport::of(entry);
     if !support.runs() {
         return Some(locale.label(support.sentence()));
@@ -7780,7 +7786,7 @@ impl Studio {
             }
         }
         form.watch_for_data(window, cx);
-        stages::prepare(&form, cx);
+        stages::prepare(&form, locale, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
@@ -8116,7 +8122,7 @@ impl Studio {
             picker.error = None;
             window.focus(&focus, cx);
             if matches!(form.entry.id, "text.replace" | "text.split") {
-                stages::prepare(form, cx);
+                stages::prepare(form, self.locale, cx);
             }
             form.reveal_focus(window, cx);
             cx.notify();
@@ -9312,7 +9318,7 @@ impl Studio {
         if lists && !batch {
             let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
             body = body
-                .when(view.is_some() && !grouped, |el| el.pt_0().gap(px(8.)))
+                .when(view.is_some() && !grouped, |el| el.pt(px(8.)).gap(px(18.)))
                 .children(view);
             mounted = fields;
         }

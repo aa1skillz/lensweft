@@ -23,7 +23,11 @@ pub(super) fn profile(id: &str, version: u32) -> Mounted {
     }
 }
 
-pub(in crate::studio::file_form) fn prepare(form: &BindingForm, cx: &mut Context<Studio>) {
+pub(in crate::studio::file_form) fn prepare(
+    form: &BindingForm,
+    locale: Locale,
+    cx: &mut Context<Studio>,
+) {
     if !one_field::lists() || form.batch.is_some() {
         return;
     }
@@ -44,6 +48,7 @@ pub(in crate::studio::file_form) fn prepare(form: &BindingForm, cx: &mut Context
             ("text.split", "text") => pattern("delimiter").unwrap_or(StageInk::Main),
             ("text.sanitize_filename", "text") => StageInk::Filename,
             (_, "text" | "title" | "message") => StageInk::Main,
+            _ if id.starts_with("number.") && id != "number.compare" => StageInk::Integer(locale),
             _ => StageInk::Plain,
         };
         input.entity().update(cx, |input, _| input.stage_ink(ink));
@@ -93,7 +98,31 @@ impl Instrument<'_, '_> {
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
         if let Some(view) = segments(form, i, locale, t, cx) {
-            return Some(div().w_full().child(view).children(self.errors.at(key)));
+            let mut controls = line()
+                .gap(px(3.))
+                .child(div().flex_1().min_w_0().child(view));
+            if !row.choices.is_empty() {
+                let offered = self
+                    .studio
+                    .offered(form, i, locale)
+                    .into_iter()
+                    .filter(|(p, _)| matches!(p, one_field::Picked::Data(_)))
+                    .collect();
+                controls = controls.child(self.studio.field_list(
+                    form,
+                    i,
+                    Studio::data_button(button_base(t, ("boolean-data", i)), t, locale),
+                    offered,
+                    cx,
+                ));
+            }
+            return Some(
+                div()
+                    .min_w_0()
+                    .on_key_down(cx.listener(move |s, e, w, c| s.data_by_key(i, e, w, c)))
+                    .child(controls)
+                    .children(self.errors.at(key)),
+            );
         }
         let input = row.shown_input();
         let mut offered = self.studio.offered(form, i, locale);
@@ -188,7 +217,7 @@ pub(super) fn column() -> Div {
         .flex_col()
         .min_w_0()
         .flex_none()
-        .gap(px(16.))
+        .gap(px(18.))
         .w_full()
 }
 pub(super) fn line() -> Div {
@@ -197,7 +226,7 @@ pub(super) fn line() -> Div {
 pub(super) fn answer() -> Div {
     div()
         .min_w_0()
-        .pl(px(12.))
+        .pl_0()
         .text_size(px(23.))
         .line_height(px(30.))
         .max_h(px(90.))

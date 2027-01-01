@@ -63,6 +63,26 @@ pub(crate) enum StageInk {
     Trim,
     Pattern(gpui::WeakEntity<TextInput>),
     Filename,
+    Integer(crate::i18n::Locale),
+}
+
+pub(crate) fn grouped(n: i64, locale: crate::i18n::Locale) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = if n < 0 {
+        String::from("−")
+    } else {
+        String::new()
+    };
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(match locale {
+                crate::i18n::Locale::En => ',',
+                crate::i18n::Locale::Vi => '.',
+            });
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl StageInk {
@@ -1300,7 +1320,11 @@ impl Element for TextElement {
                 .shape_line(display_text, font_size, &runs, None);
 
             let cursor_pos = line.x_for_index(local(cursor));
-            let x = if input.stage_number.is_some() && line.width + px(4.) < bounds.size.width {
+            let x = if matches!(input.stage, Some(StageInk::Integer(_)))
+                && line.width < bounds.size.width
+            {
+                bounds.right() - line.width
+            } else if input.stage_number.is_some() && line.width + px(4.) < bounds.size.width {
                 bounds.left() + (bounds.size.width - line.width) * 0.5
             } else if active && keep_caret_visible {
                 bounds.left() - (cursor_pos + px(3.) - bounds.size.width).max(px(0.))
@@ -1414,6 +1438,19 @@ impl Render for TextInput {
             && !self.focus_handle.is_focused(window)
             && !self.content.is_empty())
         .then(|| path_summary(&self.content));
+        let integer = matches!(self.stage, Some(StageInk::Integer(_)));
+        let summary = summary.or_else(|| {
+            if let Some(StageInk::Integer(locale)) = &self.stage
+                && !self.focus_handle.is_focused(window)
+                && !self.is_composing()
+            {
+                let n = self.content.parse::<i64>().ok()?;
+                if n.to_string() == self.content.as_ref() {
+                    return Some(grouped(n, *locale));
+                }
+            }
+            None
+        });
         div()
             .id("picker-input")
             .role(Role::TextInput)
@@ -1552,6 +1589,7 @@ impl Render for TextInput {
                             .w_full()
                             .min_w_0()
                             .truncate()
+                            .when(integer, |d| d.text_right())
                             .child(summary.unwrap_or_default()),
                     )
                 },

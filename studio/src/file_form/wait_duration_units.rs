@@ -179,6 +179,21 @@ impl Visit {
         rows: &[Row],
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
+        if one_field::lists()
+            && matches!(mode, FormMode::Insert)
+            && matches!(
+                (entry.id, entry.version),
+                ("system.confirm" | "system.request_input", 2)
+            )
+        {
+            let row = rows.iter().find(|r| r.field.key == "timeout")?;
+            row.input.as_ref()?.display_unit(Profile::RequestSaved)?;
+            return Some(Self {
+                profile: Profile::RequestSaved,
+                field: row.field,
+                focuses: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            });
+        }
         let [row] = rows else {
             return None;
         };
@@ -490,10 +505,11 @@ impl Visit {
     }
 
     pub(super) fn field_label(&self, row: &Row, locale: Locale) -> Option<&'static str> {
-        if one_field::lists() {
-            return None;
-        }
         self.controls(row)?;
+        if one_field::lists() {
+            return matches!(self.profile, Profile::RequestSaved)
+                .then(|| locale.label(Msg::Source("Wait up to", "Chờ tối đa")));
+        }
         let unit = row.input.as_ref()?.display_unit(self.profile)?;
         match self.profile {
             Profile::WaitInsert => Some(unit.field_label(locale)),
@@ -510,6 +526,15 @@ impl Visit {
                         .inert_insert_pin
                         .as_ref()
                         .is_some_and(|pin| pin.matches(studio))
+            }
+            Profile::RequestSaved if form.insertion_rows() => {
+                matches!(
+                    (form.entry.id, form.entry.version),
+                    ("system.confirm" | "system.request_input", 2)
+                ) && form
+                    .inert_insert_pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.matches(studio))
             }
             Profile::RequestSaved => {
                 form.editing()
@@ -615,7 +640,15 @@ impl PaintedUnit {
         else {
             return;
         };
-        let (Some(visit), [row]) = (&form.wait_display_units, form.rows.as_slice()) else {
+        let Some(visit) = &form.wait_display_units else {
+            return;
+        };
+        let Some((at, row)) = form
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| std::ptr::eq(visit.field, r.field))
+        else {
             return;
         };
         if !visit.current(studio, form, row)
@@ -658,7 +691,7 @@ impl PaintedUnit {
             next.entity()
                 .update(cx, |input, _| input.set_stage_number(44.));
         }
-        form.rows[0].input = Some(next);
+        form.rows[at].input = Some(next);
         form.say_what_to_type(locale, cx);
         *error = None;
         window.focus(&focus, cx);
