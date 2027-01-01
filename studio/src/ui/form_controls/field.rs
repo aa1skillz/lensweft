@@ -10,7 +10,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, rgb, transparent_black,
 };
 use gpui_component::{
-    Disableable, IndexPath, Sizable,
+    Disableable, FocusableExt as _, IndexPath, Sizable,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
     calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher},
     input::{InputState, NumberInput, NumberInputEvent, StepAction},
@@ -21,6 +21,28 @@ use gpui_component::{
     tag::Tag,
 };
 use kit_jiff::civil::{self, Weekday};
+
+pub(crate) fn segment_track<T: Styled>(t: Theme, track: T) -> T {
+    track.rounded_md().bg(rgb(t.panel)).p(px(3.))
+}
+
+pub(crate) fn segment<T: Styled + gpui::prelude::FluentBuilder>(
+    control: T,
+    t: Theme,
+    active: bool,
+) -> T {
+    control
+        .rounded_md()
+        .h(px(30.))
+        .text_size(px(12.))
+        .text_color(rgb(t.muted))
+        .when(active, |el| {
+            el.bg(rgb(t.workspace))
+                .text_color(rgb(t.ink))
+                .font_weight(gpui::FontWeight::BOLD)
+                .shadow_sm()
+        })
+}
 
 #[derive(Clone)]
 pub(crate) struct Item {
@@ -348,7 +370,7 @@ impl FieldEditor {
         } else {
             self.field.label.clone()
         };
-        ToggleGroup::new(id.clone())
+        segment_track(t, ToggleGroup::new(id.clone()))
             .single()
             .segmented()
             .small()
@@ -363,9 +385,7 @@ impl FieldEditor {
                     .when(!units, |toggle| toggle.min_w(px(44.)).px_2())
                     .when(units, |toggle| toggle.px_1())
                     .checked(active)
-                    .when(active, |this| {
-                        this.bg(rgb(t.selection)).text_color(rgb(t.accent))
-                    });
+                    .map(|el| segment(el, t, active));
                 if let Some(symbol) = item.symbol {
                     toggle.child(symbol).tooltip(item.label.clone())
                 } else {
@@ -482,6 +502,7 @@ impl FieldEditor {
             }
             Editor::Number { input, .. } | Editor::Duration { input, .. } => {
                 let mut number = NumberInput::new(input)
+                    .focus_ring(false)
                     .appearance(false)
                     .small()
                     .accessibility_label(f.label.clone())

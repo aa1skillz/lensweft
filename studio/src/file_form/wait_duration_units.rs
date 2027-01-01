@@ -97,6 +97,13 @@ impl Unit {
         })
     }
 
+    fn compact_name(self, locale: Locale) -> String {
+        if self == Self::Milliseconds {
+            return "ms".to_owned();
+        }
+        self.description(locale).to_lowercase()
+    }
+
     fn description(self, locale: Locale) -> &'static str {
         locale.label(match self {
             Self::Milliseconds => Msg::Source("Milliseconds", "Mili giây"),
@@ -238,6 +245,154 @@ impl Visit {
 
     /// The unit beside the number. Another unit keeps the number: five seconds
     /// become five minutes.
+    pub(super) fn amount_stage(
+        &self,
+        studio: &Studio,
+        form: &BindingForm,
+        locale: Locale,
+        theme: Theme,
+        cx: &Context<Studio>,
+    ) -> Option<AnyElement> {
+        use gpui_component::{
+            Sizable,
+            button::{Button, ButtonVariants},
+        };
+        let [row] = form.rows.as_slice() else {
+            return None;
+        };
+        let literal = row.literal()?;
+        let active = row.input.as_ref()?.display_unit(self.profile)?;
+        let pin = Rc::new(DraftPin::current(studio)?);
+        let painted = |unit| PaintedUnit {
+            unit,
+            pin: pin.clone(),
+            literal: literal.clone(),
+            focus: self.list_focus().clone(),
+        };
+        let step = |delta: i64| {
+            let target = literal.clone();
+            let label = if delta < 0 {
+                Msg::Source("Decrease", "Giảm")
+            } else {
+                Msg::Source("Increase", "Tăng")
+            };
+            Button::new(("wait-step", usize::from(delta > 0)))
+                .ghost()
+                .rounded_full()
+                .size(px(32.))
+                .bg(rgb(theme.panel))
+                .text_color(rgb(theme.muted))
+                .small()
+                .accessibility_label(locale.label(label))
+                .child(if delta < 0 { "−" } else { "+" })
+                .on_click(move |_, w, c| {
+                    target.update(c, |input, c| {
+                        let raw = input.value();
+                        let Some(value) = raw
+                            .parse::<u32>()
+                            .ok()
+                            .or_else(|| raw.is_empty().then_some(0))
+                        else {
+                            return;
+                        };
+                        let next = (i64::from(value) + delta).to_string();
+                        if active.parse(&next).is_some() {
+                            input.restore_value(&next, w, c);
+                        }
+                    })
+                })
+        };
+        let mut menu = Some(self.unit_list(studio, form, row, locale, theme, cx)?);
+        let units = Unit::ALL.into_iter().enumerate().map(|(i, unit)| {
+            if unit == active {
+                return div().flex_1().child(menu.take().unwrap());
+            }
+            let choice = painted(unit);
+            div().flex_1().child(
+                Button::new(("unit", i))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .accessibility_label(unit.description(locale))
+                    .px_1()
+                    .child(div().text_size(px(12.)).child(unit.compact_name(locale)))
+                    .on_click(cx.listener(move |s, _, w, c| choice.stage(s, theme, w, c))),
+            )
+        });
+        let presets = [
+            (1, Unit::Seconds),
+            (10, Unit::Seconds),
+            (30, Unit::Seconds),
+            (1, Unit::Minutes),
+            (5, Unit::Minutes),
+        ];
+        Some(
+            div()
+                .id("wait-stage")
+                .debug_selector(|| "wait-stage".into())
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .py_4()
+                        .child(step(-1))
+                        .child(
+                            div()
+                                .debug_selector(|| "wait-v2-duration".into())
+                                .w(px(104.))
+                                .child(literal.clone()),
+                        )
+                        .child(step(1)),
+                )
+                .child(
+                    crate::ui::form_controls::field::segment_track(
+                        theme,
+                        div().flex().items_center(),
+                    )
+                    .children(units),
+                )
+                .child(div().flex().justify_between().children(
+                    presets.into_iter().enumerate().map(|(i, (n, unit))| {
+                        let choice = painted(unit);
+                        Button::new(("wait-preset", i))
+                            .ghost()
+                            .small()
+                            .accessibility_label(format!("{n} {}", unit.description(locale)))
+                            .child(format!("{n} {}", unit.suffix()))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                choice.stage(s, theme, w, c);
+                                if let Some(Picker {
+                                    phase: Phase::Bindings(current),
+                                    ..
+                                }) = &s.picker
+                                    && current
+                                        .wait_display_units
+                                        .as_ref()
+                                        .is_some_and(|v| v.list_focus() == &choice.focus)
+                                    && !s.file_busy
+                                    && choice.pin.matches(s)
+                                    && !current.composing(c)
+                                    && let Some(editor) = &current.rows[0].input
+                                    && editor.display_unit(Profile::WaitInsert) == Some(unit)
+                                {
+                                    editor.entity().update(c, |input, c| {
+                                        input.restore_value(&n.to_string(), w, c)
+                                    });
+                                    c.notify();
+                                }
+                            }))
+                    }),
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn unit_list(
         &self,
         studio: &Studio,
@@ -272,13 +427,34 @@ impl Visit {
             .debug_selector(move || active.selector(profile).into())
             .track_focus(self.list_focus())
             .aria_label(locale.label(Msg::Source("Unit", "Đơn vị")))
-            .w(px(124.))
+            .w(px(if self.profile == Profile::WaitInsert {
+                74.
+            } else {
+                124.
+            }))
             .h(px(metrics::FIELD))
             .px_2()
             .bg(rgb(theme.workspace))
-            .border_color(rgb(theme.field_edge))
-            .child(div().flex_1().child(active.description(locale)))
-            .child(field_anatomy::value_mark(true, theme))
+            .border_color(gpui::transparent_black())
+            .when_else(
+                self.profile == Profile::WaitInsert,
+                |el| {
+                    crate::ui::form_controls::field::segment(el, theme, true)
+                        .w_full()
+                        .px_1()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(active.compact_name(locale)),
+                        )
+                },
+                |el| {
+                    el.child(div().flex_1().child(active.description(locale)))
+                        .child(field_anatomy::value_mark(true, theme))
+                },
+            )
             .on_click(|_, _, _| {});
         let studio = cx.entity().downgrade();
         let toggled = studio.clone();
@@ -478,6 +654,10 @@ impl PaintedUnit {
         else {
             return;
         };
+        if form.entry.wait_v2_insert() && one_field::lists() {
+            next.entity()
+                .update(cx, |input, _| input.set_stage_number(44.));
+        }
         form.rows[0].input = Some(next);
         form.say_what_to_type(locale, cx);
         *error = None;

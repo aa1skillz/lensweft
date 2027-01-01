@@ -3535,6 +3535,20 @@ impl BindingForm {
         controls
     }
 
+    pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {
+        for row in &self.rows {
+            if let Some(input) = row
+                .active_local()
+                .map(|own| &own.name)
+                .or_else(|| row.shown_input())
+                && input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.navigated(cx));
+                break;
+            }
+        }
+    }
+
     /// Where the keyboard starts.
     pub(super) fn first_focus(&self, cx: &App) -> FocusHandle {
         let first = self.controls(cx).into_iter().next();
@@ -7749,6 +7763,22 @@ impl Studio {
                 .iter_mut()
                 .for_each(|row| row.start_with_usual(cx));
         }
+        if one_field::lists() && form.batch.is_none() {
+            let size = match (form.entry.id, form.entry.version) {
+                ("system.wait", 2) if form.wait_display_units.is_some() => Some(44.),
+                ("number.compare", 1) if form.rows.len() >= 3 => Some(22.),
+                _ => None,
+            };
+            if let Some(size) = size {
+                for row in form.rows.iter().take(2) {
+                    if let Some(editor) = &row.input {
+                        editor
+                            .entity()
+                            .update(cx, |input, _| input.set_stage_number(size));
+                    }
+                }
+            }
+        }
         form.watch_for_data(window, cx);
         stages::prepare(&form, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
@@ -9288,6 +9318,9 @@ impl Studio {
         }
         for (i, row) in form.rows.iter().enumerate() {
             if mounted.mounts(row.field) {
+                if i > 0 {
+                    body = body.child(div().hidden());
+                }
                 continue;
             }
             let offered = match lists {
@@ -9447,7 +9480,23 @@ impl Studio {
             } else {
                 name
             };
+            let segments = if lists && !batch && row.input.is_none() {
+                stages::segments(form, i, locale, theme, cx)
+            } else {
+                None
+            };
+            let setting = segments.is_none()
+                && lists
+                && !batch
+                && !grouped
+                && row.fixed_choices() > 1
+                && row.input.is_none()
+                && row.choices.is_empty()
+                && row.field.role == FieldRole::Input;
             let mut line = field_anatomy::row()
+                .when(setting, |line| {
+                    line.flex_row().items_center().justify_between().gap_2()
+                })
                 .debug_selector(move || format!("r4-config-field-row-{i}"))
                 .on_key_down(cx.listener(move |studio, event, window, cx| {
                     studio.data_by_key(i, event, window, cx);
@@ -9528,8 +9577,12 @@ impl Studio {
                 body = body.child(div().hidden());
                 continue;
             }
-            if let Some(words) = row.only_answer(form.entry.id, locale) {
-                body = body.child(line.child(field_anatomy::held(words, None, theme).flex_none()));
+            if row.only_answer(form.entry.id, locale).is_some() {
+                body = body.child(div().hidden());
+                continue;
+            }
+            if let Some(segments) = segments {
+                body = body.child(line.child(segments));
                 continue;
             }
             if let Some(files) = self.file_rows(form, i, theme, cx) {
@@ -10160,8 +10213,9 @@ impl Studio {
                                 let button = Self::data_button(button, theme, locale);
                                 self.field_list(form, i, button, offered, cx).into_any_element()
                             } else if lists {
-                                self.field_list(form, i, button.w_full(), offered, cx)
-                                    .into_any_element()
+                                let button=button.w_full().when(setting,|el|el.border_0().bg(rgb(theme.panel)));
+                                let list=self.field_list(form,i,button,offered,cx);
+                                if setting {div().w(px(146.)).min_w_0().child(list).into_any_element()} else {list.into_any_element()}
                             } else if reveal_choice_ring {
                                 // Measure the whole button, including the border inside the ring.
                                 div()

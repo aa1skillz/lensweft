@@ -333,9 +333,10 @@ impl Studio {
             .gap_2()
             .px_4()
             .py_3()
-            .when(more, |foot| {
-                foot.border_t_1().border_color(rgb(theme.border))
-            })
+            .when(
+                more && !matches!(picker.phase, Phase::Bindings(_)),
+                |foot| foot.border_t_1().border_color(rgb(theme.border)),
+            )
             .children(self.leave_form_question(picker))
             .children(self.blocked_note(picker))
             .child(buttons);

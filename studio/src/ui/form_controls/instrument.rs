@@ -6,6 +6,8 @@ use crate::style::Family;
 pub(super) fn profile(id: &str, version: u32) -> Mounted {
     match (id, version) {
         ("date.add", 1) => DATE,
+        ("system.wait", 2) => AMOUNT,
+        ("number.compare", 1) => COMPARE,
         ("text.trim" | "text.sanitize_filename", 1) => Mounted(&["text"]),
         ("text.replace", 1) => Mounted(&["text", "from", "to"]),
         ("text.case", 1) => Mounted(&["text", "mode"]),
@@ -90,6 +92,9 @@ impl Instrument<'_, '_> {
         let (i, row) = self.row(key)?;
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
+        if let Some(view) = segments(form, i, locale, t, cx) {
+            return Some(div().w_full().child(view).children(self.errors.at(key)));
+        }
         let input = row.shown_input();
         let mut offered = self.studio.offered(form, i, locale);
         let literal = input.is_some();
@@ -120,6 +125,8 @@ impl Instrument<'_, '_> {
                 .debug_selector(move || format!("r4-config-choice-{i}"));
             let trigger = if literal {
                 Studio::data_button(trigger, t, locale)
+                    .rounded_md()
+                    .bg(rgb(t.tone(Family::Text).fill))
             } else {
                 let selected = row.selected();
                 let label: SharedString = if let Some((_, label)) = selected {

@@ -2667,6 +2667,9 @@ impl Studio {
                 }
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
+            if let Phase::Bindings(form) = &picker.phase {
+                form.navigated(window, cx);
+            }
             if picker.searching() {
                 let results = picker.search_results(cx);
                 if let Some(index) = results
