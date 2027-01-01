@@ -204,7 +204,7 @@ impl Compose {
     /// Each part, then the ways to add one.
     pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         let parts = self.parts.iter().enumerate();
-        let mut blocks: Vec<_> = parts
+        let pieces: Vec<_> = parts
             .map(|(at, part)| {
                 let [up, remove, value, style] = &part.focus;
                 let mut stops = Vec::new();
@@ -224,8 +224,7 @@ impl Compose {
                 stops
             })
             .collect();
-        blocks.push(self.focus.to_vec());
-        blocks
+        vec![pieces.into_iter().flatten().collect(), self.focus.to_vec()]
     }
 
     pub(super) fn part_focus(&self, key: usize, part: Part) -> Option<FocusHandle> {
@@ -476,12 +475,17 @@ impl Studio {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let values = self.values_for_text(form);
         let rows = compose.parts.iter().enumerate();
-        let mut blocks: Vec<_> = rows
-            .map(|(at, row)| {
-                self.compose_part(form, at, row, &values, parts, cx)
-                    .into_any_element()
-            })
-            .collect();
+        let field = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .flex_none()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .bg(rgb(theme.panel))
+            .children(rows.map(|(at, row)| self.compose_part(form, at, row, &values, parts, cx)));
+        let mut blocks = vec![field.into_any_element()];
         let full = (compose.parts.len() >= MAX_PIECES).then(|| {
             say(
                 "One text has at most 64 parts.",
@@ -499,7 +503,7 @@ impl Studio {
                 if let Some(first) = compose.wrong_part(at, cx) {
                     window.focus(&first, cx);
                 }
-                form.scroll.scroll_to_item(at);
+                form.scroll.scroll_to_item(0);
             }
         };
         let [text, value] = &compose.focus;
@@ -610,8 +614,20 @@ impl Studio {
         };
         let name = format!("{} {}, {kind}", say("Part", "Phần"), at + 1);
         let [up, remove, value, style] = &row.focus;
+        let width;
         let field = match &row.what {
             What::Typed(field) => {
+                let text = field.input.read(cx).value();
+                let longest = text
+                    .lines()
+                    .map(|line| line.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                width = if text.is_empty() {
+                    115.
+                } else {
+                    (longest as f32 * 9. + 26.).clamp(49., 254.)
+                };
                 let selector = format!("compose-{key}-text");
                 div()
                     .id(SharedString::from(selector.clone()))
@@ -640,6 +656,11 @@ impl Studio {
                     (None, _) => locale.label(CHOOSE_VALUE).to_owned(),
                     (_, Some(at)) => values[at].2.clone(),
                     (_, None) => named().unwrap_or_else(|| locale.label(GONE).to_owned()),
+                };
+                width = if matches!(variable, Some((_, Scalar::Date))) {
+                    254.
+                } else {
+                    (words.chars().count() as f32 * 8. + 42.).clamp(82., 250.)
                 };
                 let choices = Choices {
                     place: Open::Rule(key, Part::Column),
@@ -689,9 +710,9 @@ impl Studio {
             self.item_button(
                 format!("compose-{key}-earlier"),
                 format!("{} {name}", say("Move up", "Chuyển lên")),
-                Icon::Down
-                    .glyph(theme.ink)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))),
+                Icon::More
+                    .glyph(theme.muted)
+                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.25))),
                 up,
                 move |form, window, cx| {
                     let Some(compose) = form.compose_mut() else {
@@ -705,7 +726,7 @@ impl Studio {
                     // The first part has no such button any more.
                     let row = &compose.parts[at - 1];
                     window.focus(&row.focus[usize::from(at == 1)], cx);
-                    form.scroll.scroll_to_item(at - 1);
+                    form.scroll.scroll_to_item(0);
                 },
                 cx,
             )
@@ -744,22 +765,38 @@ impl Studio {
             (!there).then(|| locale.label(NOT_MADE))
         });
         let selector = format!("compose-{key}");
-        let grip = div()
-            .id(("compose-grip", key))
+        let group = SharedString::from(format!("piece-{key}"));
+        let grip = earlier
+            .unwrap_or_else(|| {
+                div()
+                    .id(("compose-grip", key))
+                    .text_color(rgb(theme.muted))
+                    .child("⋮")
+            })
             .cursor_pointer()
-            .px_1()
-            .py_2()
-            .text_color(rgb(theme.muted))
-            .child("⠿")
+            .w(px(14.))
+            .min_w(px(14.))
+            .px_0()
+            .opacity(0.)
+            .group_hover(group.clone(), |d| d.opacity(1.))
+            .focus_visible(|d| d.opacity(1.))
             .on_drag(DragPiece(remove_focus.clone()), move |_, _, _, c| {
                 c.new(|_| PieceLabel(name.clone(), theme))
             });
+        let remove = remove
+            .w(px(17.))
+            .min_w(px(17.))
+            .opacity(0.)
+            .group_hover(group.clone(), |d| d.opacity(1.))
+            .focus_visible(|d| d.opacity(1.));
         let destination = remove_focus;
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::Group)
             .aria_label(accessible)
+            .group(group)
+            .w(px(width + 31.))
             .flex()
             .flex_col()
             .flex_none()
@@ -787,17 +824,15 @@ impl Studio {
                     let part = compose.parts.remove(from);
                     w.focus(&part.focus[1], c);
                     compose.parts.insert(to, part);
-                    form.scroll.scroll_to_item(to);
+                    form.scroll.scroll_to_item(0);
                 });
             }))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
                     .child(grip)
                     .child(div().flex_1().min_w_0().child(field))
-                    .children(earlier)
                     .child(remove),
             )
             .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))

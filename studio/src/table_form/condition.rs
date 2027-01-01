@@ -555,6 +555,7 @@ impl Studio {
                 condition.choose(rule, at, locale, cx);
             }
         });
+        let chip_width = (choices.words.chars().count() as f32 * 8. + 46.).clamp(74., 155.);
         let list = self.choice(form, choices, &row.rule.focus[0], parts, pick, cx);
         let compares = condition.compares(row);
         // A yes or no answers by itself.
@@ -566,8 +567,16 @@ impl Studio {
                 .items_center()
                 .gap_2()
                 .child(locale.label(Msg::Source("If", "Nếu")))
-                .child(div().flex_1().min_w_0().child(list))
-                .child(locale.label(Msg::Source("is Yes", "là Có")));
+                .child(div().w(px(chip_width)).min_w_0().child(list))
+                .child(locale.label(Msg::Source("is", "là")))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(parts.theme.tone(crate::style::Family::Logic).fill))
+                        .child(locale.label(Msg::Source("Yes", "Có"))),
+                );
         }
         let card = RuleCard {
             subject: div()
@@ -688,11 +697,21 @@ impl Studio {
             ],
         };
         let spoken = SharedString::from(lines.join("\n"));
-        let way = |id: &'static str, name: &'static str, words: Option<String>, yes: bool| {
+        let way = |id: &'static str,
+                   name: &'static str,
+                   words: Option<(Option<Icon>, String)>,
+                   yes: bool| {
             let handle = condition.focus[2].clone();
-            let action = say("Apply + add step", "Áp dụng + thêm bước");
-            let content = if let Some(title) = words {
-                div().min_w_0().truncate().child(title).into_any_element()
+            let action = say("Add a step", "Thêm bước");
+            let content = if let Some((icon, title)) = words {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .children(icon.map(|i| i.glyph(theme.ink)))
+                    .child(div().min_w_0().truncate().child(title))
+                    .into_any_element()
             } else if finished {
                 button(theme, id)
                     .aria_label(format!("{name}, {action}"))
@@ -715,9 +734,7 @@ impl Studio {
                 .gap_1()
                 .p_3()
                 .rounded(px(metrics::CARD_RADIUS))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.workspace))
+                .bg(rgb(theme.panel))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                 .child(content)
         };
@@ -752,14 +769,18 @@ impl Studio {
                 return None;
             };
             let branch = if yes { then_body } else { else_body };
-            Some(draft.localized_title(branch.first()?, locale))
+            let first = branch.first()?;
+            Some((
+                Some(node_icon(first)),
+                draft.localized_title(first, locale).to_owned(),
+            ))
         };
         let branch = |yes| {
             let title = first(yes);
             if fixed.is_some_and(|value| value != yes) {
-                Some(say("Never runs", "Không chạy").to_owned())
+                Some((None, say("Never runs", "Không chạy").to_owned()))
             } else {
-                title.map(str::to_owned)
+                title
             }
         };
         div()
