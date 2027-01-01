@@ -2,6 +2,12 @@
 //! render synthetic examples with the native headless renderer on Linux.
 use super::*;
 use crate::inspection::{Access, Inspection, Sample, Value};
+#[cfg(target_os = "linux")]
+use gpui::HeadlessAppContext;
+use gpui::{
+    AppContext, Div, EntityInputHandler, FontWeight, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext, size,
+};
 use gpui_component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use std::time::Duration;
 
@@ -362,9 +368,25 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
         crate::ui::apply_theme(false, cx);
     });
     let (view, cx) = cx.add_window_view(Gallery::new);
+    cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1366.), px(720.)));
     draw(cx);
     let cards = cx.update(|_, cx| view.read(cx).cards.clone());
+    cx.update(|window, _| {
+        let tree = crate::ui::spoken(window.debug_a11y_tree_json());
+        for label in [
+            "Use earlier result · Date",
+            "Remove result · Invoice date",
+            "Time unit",
+            "Add · days",
+            "Trim spaces",
+            "Boundary",
+            "Encoding",
+            "Choose a date.",
+        ] {
+            assert!(tree.contains(label), "missing accessibility text {label}");
+        }
+    });
     let number = &cards[2][1];
     let input = cx.update(|window, cx| {
         let Editor::Number { input, .. } = &number.read(cx).editor else {
@@ -413,6 +435,28 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
         keys(cx, "enter");
         cx.update(|_, cx| assert!(!matches!(field.read(cx).draft(cx), Some(Draft::Earlier(_)))));
     }
+    let switch = &cards[1][3];
+    // Entering through the source selector exercises real tab order and
+    // the restore path, including the untouched literal beneath the chip.
+    cx.update(|window, cx| switch.read(cx).source.focus_handle(cx).focus(window, cx));
+    keys(cx, "shift-tab space");
+    cx.update(|_, cx| assert_eq!(switch.read(cx).draft(cx), Some(Draft::Switch(Some(false)))));
+    keys(cx, "tab enter down enter");
+    cx.update(|_, cx| {
+        assert_eq!(
+            switch.read(cx).draft(cx),
+            Some(Draft::Earlier("source-1".into()))
+        )
+    });
+    keys(cx, "enter");
+    cx.update(|_, cx| assert_eq!(switch.read(cx).draft(cx), Some(Draft::Switch(Some(false)))));
+    keys(cx, "tab space");
+    cx.update(|_, cx| {
+        assert_eq!(
+            cards[1][4].read(cx).draft(cx),
+            Some(Draft::Choice(Some("start_of_month".into())))
+        )
+    });
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.update(|window, cx| {
         crate::ui::apply_theme(false, cx);

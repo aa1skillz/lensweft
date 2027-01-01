@@ -5,7 +5,10 @@ use crate::{
     style::{Theme, metrics},
     ui::{KIT_SURFACE, shown_theme},
 };
-use gpui::{prelude::*, *};
+use gpui::{
+    Anchor, AnyElement, App, Entity, FocusHandle, Focusable, Role, SharedString, StyleRefinement,
+    Subscription, Window, div, prelude::*, px, rgb, transparent_black,
+};
 use gpui_component::{
     Disableable, IndexPath, Sizable,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
@@ -163,7 +166,7 @@ fn number(
         &input,
         window,
         |this, input, NumberInputEvent::Step(direction), window, cx| {
-            if this.field.disabled || this.source.read(cx).selected_value().is_some() {
+            if this.field.disabled || this.earlier(cx).is_some() {
                 return;
             }
             input.update(cx, |state, cx| {
@@ -171,20 +174,22 @@ fn number(
                     return;
                 }
                 let text = state.value();
-                let value = if text.is_empty() {
-                    0
-                } else if let Ok(n) = text.parse::<i64>() {
-                    n
-                } else {
+                let Ok(value) = (if text.is_empty() { "0" } else { &text }).parse::<i128>() else {
                     return;
                 };
                 let delta = match direction {
                     StepAction::Increment => 1,
                     StepAction::Decrement => -1,
                 };
-                if let Some(next) = value.checked_add(delta)
-                    && (!matches!(this.editor, Editor::Duration { .. }) || next >= 0)
-                {
+                let Some(next) = value.checked_add(delta) else {
+                    return;
+                };
+                let in_range = if matches!(this.editor, Editor::Duration { .. }) {
+                    u64::try_from(value).is_ok() && u64::try_from(next).is_ok()
+                } else {
+                    i64::try_from(value).is_ok() && i64::try_from(next).is_ok()
+                };
+                if in_range {
                     state.replace_all(next.to_string(), window, cx);
                 }
             });
@@ -273,8 +278,17 @@ impl FieldEditor {
         }
     }
 
+    // Preserve a stale reference until the user explicitly removes it. The
+    // owning form reports the validation error, never a fabricated literal.
+    fn earlier<'a>(&'a self, cx: &'a App) -> Option<&'a SharedString> {
+        self.source
+            .read(cx)
+            .selected_value()
+            .or(self.field.selected.as_ref())
+    }
+
     pub fn draft(&self, cx: &App) -> Option<Draft> {
-        if let Some(id) = self.source.read(cx).selected_value() {
+        if let Some(id) = self.earlier(cx) {
             return Some(Draft::Earlier(id.clone()));
         }
         Some(match &self.editor {
@@ -298,9 +312,7 @@ impl FieldEditor {
             Locale::Vi => vi,
         }
     }
-}
 
-impl FieldEditor {
     fn id(&self, part: &str) -> SharedString {
         format!("{}-{part}", self.field.id).into()
     }
@@ -549,7 +561,7 @@ impl Render for FieldEditor {
             .h(px(metrics::FIELD))
             .gap_1()
             .text_color(rgb(t.ink));
-        if let Some(key) = self.source.read(cx).selected_value() {
+        if let Some(key) = self.earlier(cx) {
             let name = f
                 .earlier
                 .iter()
@@ -578,6 +590,7 @@ impl Render for FieldEditor {
                         .accessibility_id(remove)
                         .disabled(f.disabled)
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.field.selected = None;
                             this.source.update(cx, |state, cx| {
                                 state.set_selected_index(None, window, cx);
                                 state.focus(window, cx);
@@ -615,6 +628,12 @@ impl Render for FieldEditor {
         .child(
             div()
                 .w(px(32.))
+                .rounded(px(metrics::CONTROL_RADIUS))
+                .when(
+                    self.source.focus_handle(cx).is_focused(window)
+                        && window.last_input_was_keyboard(),
+                    |this| this.border_1().border_color(rgb(t.focus)),
+                )
                 .flex_none()
                 .child(self.select(&self.source, true)),
         )
