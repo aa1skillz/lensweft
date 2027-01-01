@@ -149,6 +149,52 @@ impl Filter {
     }
 }
 
+#[test]
+fn all_previous_action_titles_still_find_the_same_action() {
+    // The Studio registry and both locale tables at main 27f9c425.
+    let baseline = include_str!("fixtures/studio-action-titles-27f9c425.tsv");
+    let mut checked = 0;
+    for line in baseline.lines() {
+        let [id, version, en, vi] = line.splitn(4, '\t').collect::<Vec<_>>()[..] else {
+            panic!("invalid action title fixture: {line:?}");
+        };
+        let version = version.parse().unwrap();
+        for (locale, query) in [(Locale::En, en), (Locale::Vi, vi)] {
+            let filter = Filter {
+                locale,
+                group: None,
+            };
+            assert!(
+                filter
+                    .results(query)
+                    .iter()
+                    .any(|entry| (entry.id, entry.version) == (id, version)),
+                "{query:?} lost {id}@{version}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 214);
+    for (id, words) in [
+        ("var.set", ["Set data item", "Đặt mục dữ liệu"]),
+        ("data.extract_json", ["JSON Pointer", "Con trỏ JSON"]),
+    ] {
+        for query in words {
+            let filter = Filter {
+                locale: Locale::En,
+                group: None,
+            };
+            assert!(
+                filter
+                    .results(query)
+                    .iter()
+                    .any(|entry| (entry.id, entry.version) == (id, 2)),
+                "{query}"
+            );
+        }
+    }
+}
+
 pub(super) fn versioned_action_query(query: &str) -> Option<(&str, &str)> {
     let (id, version) = query.split_once('@')?;
     (id.contains('.')
@@ -2098,15 +2144,24 @@ impl Entry {
             } else {
                 &path
             };
-        // The name of the catalog still finds an action that is called
-        // something plainer here.
-        let known = lensweft_catalog::lookup(self.id);
-        let known = known.map_or([""; 2], |entry| [entry.title.en, entry.title.vi]);
+        let catalog = [
+            lensweft_catalog::lookup(self.id),
+            resolve(self.id, Some(self.version)).ok(),
+        ];
+        let known: Vec<_> = catalog
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| [entry.title.en, entry.title.vi])
+            .collect();
+        let previous = words::previous_title(self.id, self.version)
+            .map(Msg::search_text)
+            .unwrap_or_default();
         let index = fold_search(&format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.id,
             self.title.search_text(),
             known.join(" "),
+            previous,
             leaf_path,
             self.terms.join(" ")
         ));

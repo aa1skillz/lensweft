@@ -6882,8 +6882,10 @@ impl Studio {
                 if let Some(earlier) = earlier {
                     row.choices.extend(earlier.into_iter().filter_map(|id| {
                         let declared=vars.iter().find(|variable| &variable.id==id)?;
-                        let caption=variable_label(declared,&names);
-                        Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
+                        let caption = prior_text_picker::choice_caption(
+                            declared, &names, prior_text_picker::RESULT, locale,
+                        );
+                        Some((id.clone(), caption))
                     }));
                 }
                 if current.is_some()
@@ -6891,9 +6893,10 @@ impl Studio {
                     && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
                 {
                     for item in prior_text_picker::saved_loop_items(draft, entry, f) {
-                        let caption = variable_label(item, &names);
-                        let origin = locale.label(prior_text_picker::LOOP_ITEM);
-                        row.choices.push((item.id.clone(), format!("{caption} · {origin}")));
+                        let caption = prior_text_picker::choice_caption(
+                            item, &names, prior_text_picker::LOOP_ITEM, locale,
+                        );
+                        row.choices.push((item.id.clone(), caption));
                         if current.and_then(|bindings| bindings.inputs.get(f.key))
                             == Some(&Input::Variable(item.id.clone()))
                         {
@@ -6909,13 +6912,13 @@ impl Studio {
                         _ => None,
                     }).collect();
                     for variable in prior_text_picker::saved_incumbents(draft, entry, f, &references, batch) {
-                        let caption = variable_label(variable, &names);
                         let origin = if prior_text_picker::loop_item(draft, &variable.id) {
                             prior_text_picker::LOOP_ITEM
                         } else {
                             prior_text_picker::RESULT
                         };
-                        row.choices.push((variable.id.clone(), format!("{caption} · {}", locale.label(origin))));
+                        let caption = prior_text_picker::choice_caption(variable, &names, origin, locale);
+                        row.choices.push((variable.id.clone(), caption));
                     }
                 }
                 if f.role == FieldRole::Output {
@@ -9505,7 +9508,11 @@ impl Studio {
                     .selected()
                     .map(|(_, name)| {
                         let label = selected_alias.map_or(name, |(_, label)| label);
-                        format!("{{{label}}}")
+                        if lists && selected_alias.is_none() {
+                            label.clone()
+                        } else {
+                            format!("{{{label}}}")
+                        }
                     })
                     .unwrap_or_else(|| {
                         if row.input.is_some() {
@@ -9692,14 +9699,13 @@ impl Studio {
                         id,
                         "map-destination-choice-stable-id".into(),
                     )
-                } else if let Some((id, name)) = row.selected().filter(|_| choice.starts_with('{'))
+                } else if let Some((id, name)) =
+                    row.selected().filter(|_| lists || choice.starts_with('{'))
                 {
                     let draft = self.document.editable();
                     let known = draft.into_iter().flat_map(|d| d.document().variables());
                     let ty = known.into_iter().find(|v| &v.id == id).map(|v| v.ty);
-                    let name = field_anatomy::bare(name);
-                    let name = name.split(" · ").next().unwrap_or(name).to_owned();
-                    field_anatomy::held(name, ty, theme)
+                    field_anatomy::held(name.clone(), ty, theme)
                 } else {
                     div().flex_1().truncate().child(choice)
                 };
@@ -10885,7 +10891,7 @@ impl Studio {
                 .then(|| bound_type(bindings, field, draft.document().variables()))
                 .flatten();
             let visible = if bound_caption {
-                field_anatomy::bare(&visible).to_owned()
+                field_anatomy::unwrap_binding_caption(&visible).to_owned()
             } else {
                 visible
             };

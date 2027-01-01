@@ -124,9 +124,9 @@ impl Row {
 
     /// The one possible answer, which is not a choice.
     pub(super) fn only_answer(&self, id: &str, locale: Locale) -> Option<SharedString> {
-        let encoding = saved_file_write_text_path::is_encoding_field(self.field);
         let one = self.fixed_choices() == 1 && self.choices.is_empty();
-        (lists() && one && (encoding || self.index == 1)).then(|| self.fixed_title(id, 1, locale))
+        (lists() && self.field.required && one && self.index == 1)
+            .then(|| self.fixed_title(id, 1, locale))
     }
 
     pub(super) fn fixed_title(&self, id: &str, at: usize, locale: Locale) -> SharedString {
@@ -135,7 +135,12 @@ impl Row {
             return option.choice_label(at, locale).into();
         }
         if at == 0 {
-            return locale.label(self.nothing_chosen()).into();
+            let words = if saved_file_write_text_path::is_encoding_field(self.field) {
+                saved_file_write_text_path::encoding_label(false)
+            } else {
+                self.nothing_chosen()
+            };
+            return locale.label(words).into();
         }
         if let Some(value) = self.options.get(at - 1) {
             return match (id, *value) {
@@ -258,21 +263,7 @@ impl Studio {
         let known = |index: &usize| eligible.as_ref().is_none_or(|some| some.contains(index));
         let data = { row.choices.iter().enumerate() }
             .filter(|(index, (id, _))| known(index) && Some(id) != own && Some(id) != other);
-        let data: Vec<_> = data.collect();
-        let short = |label: &str| {
-            let name = field_anatomy::bare(label);
-            name.split(" · ").next().unwrap_or(name).to_owned()
-        };
-        offered.extend(data.iter().map(|(index, (_, label))| {
-            let name = short(label);
-            let same = data.iter().filter(|(_, (_, other))| short(other) == name);
-            let words = if same.count() > 1 {
-                field_anatomy::bare(label).to_owned()
-            } else {
-                name
-            };
-            (Picked::Data(*index), words.into())
-        }));
+        offered.extend(data.map(|(index, (_, label))| (Picked::Data(index), label.clone().into())));
         if row.input.is_some() && fixed == 0 && !row.is_typed() {
             offered.push((Picked::Typed, locale.label(TYPE_AGAIN).into()));
         }

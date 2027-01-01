@@ -478,7 +478,7 @@ impl Studio {
                 })
                 .child(field_anatomy::held(
                     if bound {
-                        field_anatomy::bare(&value).to_owned()
+                        field_anatomy::unwrap_binding_caption(&value).to_owned()
                     } else {
                         value
                     },

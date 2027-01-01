@@ -146,6 +146,8 @@ impl Row {
             prior(draft, target, entry, f)
         };
         let earlier: std::collections::HashSet<_> = earlier.into_iter().collect();
+        let lists = one_field::lists();
+        let names = name_counts(vars);
         self.choices = vars
             .iter()
             .filter(|var| {
@@ -167,6 +169,9 @@ impl Row {
                     || (f.role != FieldRole::VariableInput && var.validate_reference(f).is_ok())
             })
             .map(|var| {
+                if lists {
+                    return (var.id.clone(), variable_label(var, &names));
+                }
                 let mut caption = format!("{} · {}", var.name, var.id.as_str());
                 if dynamic {
                     caption.push_str(&format!(" · {:?}", var.ty));
@@ -178,6 +183,9 @@ impl Row {
                 (var.id.clone(), caption)
             })
             .collect();
+        if lists {
+            ordinary_choice_labels::distinguish(&mut self.choices, Id::as_str);
+        }
         self.index = if let Some(id) = prior_id {
             self.choices
                 .iter()
