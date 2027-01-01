@@ -135,7 +135,10 @@ fn changing_a_workflow_rebuilds_card_relationships_and_undo_restores_them() {
     let second = Id::new("second").unwrap();
     let table = Id::new("table").unwrap();
     let data = CardData::for_draft(&cache, &draft);
-    assert_eq!(data.writers[&table], [first.clone()]);
+    assert_eq!(
+        data.writers[&table].as_slice(),
+        std::slice::from_ref(&first)
+    );
     assert_eq!(data.passed_on(&first)[0].1, "Orders");
     assert!(Rc::ptr_eq(&data, &CardData::for_draft(&cache, &draft)));
 
@@ -162,7 +165,10 @@ fn changing_a_workflow_rebuilds_card_relationships_and_undo_restores_them() {
             .unwrap()
     );
     let edited = CardData::for_draft(&cache, &draft);
-    assert_eq!(edited.writers[&table], [first.clone()]);
+    assert_eq!(
+        edited.writers[&table].as_slice(),
+        std::slice::from_ref(&first)
+    );
     assert_eq!(edited.passed_on(&first)[0].1, "Invoices");
     assert!(
         edited
