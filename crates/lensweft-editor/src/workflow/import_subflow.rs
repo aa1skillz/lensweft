@@ -571,7 +571,7 @@ impl CopyDocuments<'_> {
                 ..
             } => {
                 *subflow = mapped(self.subflows, subflow)?;
-                // rename_copy has already rebound the caller-side values.
+                // The caller-side values were already rebound by rename_occurrence.
                 *inputs = std::mem::take(inputs)
                     .into_iter()
                     .map(|(port, input)| Ok((mapped(self.variables, &port)?, input)))

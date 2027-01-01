@@ -1167,7 +1167,7 @@ fn a_workflow_imported_from_file_runs_like_the_original() {
             ("number", "Integer", "input"),
             ("incremented", "Integer", "output"),
         ],
-        json!([set("increment", "number + 1", "incremented")]),
+        json!([set("increment", "[number] + 1", "incremented")]),
     );
     let branch = json!({
         "id":"choice","kind":"if","version":2,"condition":from("enabled"),

@@ -670,6 +670,3 @@ fn table_results(document: &WorkflowDocument) -> Live {
         .map(|var| var.id.clone())
         .collect()
 }
-
-// Runtime plans expand Call occurrences. Bound this walk the same way before
-// admitting a call that pushes an otherwise valid plan over a structural cap.

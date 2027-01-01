@@ -503,7 +503,11 @@ fn remaps_table_row_columns_and_browser_session_references() {
     let preview = preview_subflow_file(&bytes(&source)).unwrap();
     assert_eq!(preview.step_count, 4);
     assert!(preview.capabilities.opens_browser);
-    let mut draft = open(&source);
+    let OpenedWorkflow::Editable(mut draft) =
+        lensweft_editor::workflow::column_identity::saved::decode_for_run(&bytes(&source)).unwrap()
+    else {
+        panic!("the table fixture must open on the supported table route");
+    };
     let imported = import(&mut draft, &source);
     let copied = draft.open_subflow(&imported.subflow).unwrap();
     let doc = copied.editor().document();

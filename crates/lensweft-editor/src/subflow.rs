@@ -403,6 +403,7 @@ pub(crate) fn publish_call<'a>(
     }
 }
 
+/// Bound the expanded Call occurrences as the runtime does when it builds a plan.
 pub(crate) fn within_plan_limit(document: &WorkflowDocument, body: &[Node]) -> bool {
     // runtime_v1::MAX_NODES counts expanded steps, including the calls themselves.
     let mut left = 256;
