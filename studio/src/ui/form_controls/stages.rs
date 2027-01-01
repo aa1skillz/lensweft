@@ -178,7 +178,19 @@ impl DateStage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().w(px(150.)).child(self.number.clone()))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .capture_action(cx.listener(
+                                |studio, action: &gpui_component::input::Enter, window, cx| {
+                                    if !action.secondary && !action.shift {
+                                        cx.stop_propagation();
+                                        studio.submit(window, cx);
+                                    }
+                                },
+                            ))
+                            .child(self.number.clone()),
+                    )
                     .children([7, 30, 90].map(|days| {
                         let number = self.number.clone();
                         button(theme, ("date-offset", days as usize))
