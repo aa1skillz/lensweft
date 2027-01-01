@@ -102,3 +102,155 @@ fn mounted_text_change(app: &mut TestAppContext) {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn mounted_wave(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let out = std::env::var_os("LENSWEFT_FORM_GALLERY").map(std::path::PathBuf::from);
+    let cases = [
+        ("number.divide", "divide", "85", "2"),
+        ("boolean.and", "both", "true", "false"),
+        ("text.replace", "chip", "@", ""),
+        (
+            "system.notify",
+            "notify",
+            "Orders are ready",
+            "42 orders were read",
+        ),
+        ("text.trim", "trim", "  Minh Tran  ", ""),
+        ("text.replace", "replace", "Order 42 is open", ""),
+        ("text.case", "case", "Hanoi", "upper"),
+        ("text.compare", "compare", "Hanoi", "Han"),
+        ("text.split", "split", "Hanoi,Hue,Da Nang", ","),
+        (
+            "text.sanitize_filename",
+            "filename",
+            "Report: July?.csv",
+            "",
+        ),
+        ("number.add", "add", "36", "6"),
+        ("number.subtract", "subtract", "54", "12"),
+        ("number.multiply", "multiply", "7", "6"),
+        ("number.remainder", "remainder", "85", "2"),
+        ("number.abs", "abs", "-42", ""),
+        ("number.negate", "negate", "42", ""),
+        ("number.min", "min", "42", "60"),
+        ("number.max", "max", "42", "60"),
+        ("number.clamp", "clamp", "120", ""),
+        ("boolean.or", "either", "false", "true"),
+        ("boolean.not", "not", "true", ""),
+        ("system.confirm", "confirm", "Send the report now?", ""),
+        ("system.request_input", "ask", "", ""),
+        ("system.log", "log", "Orders are ready", ""),
+        ("text.format", "compose", "Hello, ", ""),
+        ("control.if", "if", "", ""),
+        ("boolean.and", "unknown", "", ""),
+        (
+            "text.replace",
+            "long",
+            "Đơn hàng đang open\nChờ xác nhận từ cửa hàng\nĐịa chỉ nhận tại Hà Nội",
+            "",
+        ),
+        (
+            "text.split",
+            "many",
+            "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q",
+            ",",
+        ),
+        ("number.add", "ledger", "123456789012", "987654321012"),
+        ("number.divide", "error", "85", "0"),
+    ];
+    for (id, name, a, b) in cases
+        .into_iter()
+        .take(if out.is_some() { cases.len() } else { 4 })
+    {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_scale_factor_change(1.);
+        cx.simulate_resize(size(px(1366.), px(720.)));
+        let mut data: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../fixtures/order-check.lwflow")).unwrap();
+        data["variables"][0]["name"] = "Customer name from the previous delivery".into();
+        data["variables"].as_array_mut().unwrap().push(
+            serde_json::json!({"id":"answers","name":"Answers","scope":"local","type":"Record"}),
+        );
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&data).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.home = None;
+            s.locale = Locale::En;
+            s.apply_theme(false, c);
+            s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+            s.workbench.prefs[Side::Right as usize].open = true;
+            s.workbench.prefs[Side::Right as usize].size = 340;
+            w.activate_window();
+            w.focus(&s.focus, c);
+            let draft = s.document.editable_mut().unwrap();
+            draft.selected = Some(Id::new("b").unwrap());
+            let target = draft.target_after_selection();
+            let Some(entry) = [2, 1]
+                .into_iter()
+                .find_map(|v| crate::catalog::registered_entry(id, v))
+            else {
+                panic!("{id}")
+            };
+            s.stage_entry(entry, target, w, c);
+            c.notify();
+        });
+        settle(cx);
+        studio.update_in(cx,|s,w,c|{
+            match &mut s.picker.as_mut().unwrap().phase{
+                Phase::Bindings(form)=>{
+                    assert_eq!(form.entry.id,id);
+                    for row in &mut form.rows{
+                        if row.field.role!=FieldRole::Input {continue}
+                        let value=match row.field.key {
+                            "text"|"title"|"value"|"left"=>a,
+                            "right"|"delimiter"|"mode"=>b,
+                            "operator"=>"starts_with","min"=>"0","max"=>"100",
+                            "from"=>"open","to"=>"closed",
+                            "message" if id=="system.notify"=>b,
+                            "message"=>a,"timeout"=>"60000",
+                            "schema"=>r#"{"schema_version":1,"fields":[{"key":"note","label":"Delivery note","type":"Text","required":true},{"key":"gift","label":"Gift wrap?","type":"Boolean","required":false}]}"#,
+                            _=>continue
+                        };
+                        if value=="@" {
+                            let index=row.choices.iter().position(|(id,_)|id.as_str()=="n").unwrap();
+                            row.pick(one_field::Picked::Data(index));
+                        } else if let Some(input)=row.shown_input(){
+                            input.update(c,|i,c|i.restore_value(value,w,c));
+                        } else if let Some(i)=row.options.iter().position(|&s|s==value){
+                            row.pick(one_field::Picked::Fixed(i+1));
+                        }
+                    }
+                }
+                Phase::Configure(_,form)=>form.input.update(c,|i,c|i.restore_value(a,w,c)),
+                _=>{}
+            }
+            c.notify();
+        });
+        if name == "compose" {
+            cx.simulate_input(a);
+        }
+        settle(cx);
+        if let Some(dir) = &out {
+            let image = cx.update(|w, _| w.render_to_image()).unwrap();
+            image.save(dir.join(format!("wave-{name}.png"))).unwrap();
+        }
+        let selector = match id {
+            "text.format" | "control.if" | "system.request_input" | "system.log" => continue,
+            "system.notify" | "system.confirm" => "message-stage",
+            _ if id.starts_with("text.") => "text-change-preview",
+            _ => "scalar-stage",
+        };
+        assert!(cx.debug_bounds(selector).is_some(), "{id}");
+    }
+}
