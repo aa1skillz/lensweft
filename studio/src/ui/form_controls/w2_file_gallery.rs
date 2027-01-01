@@ -187,26 +187,35 @@ fn mounted_w2_csv_write(app: &mut TestAppContext) {
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
     let (studio, cx) = pdf_pages_stage::mount_file(app, "csv.write");
     fill(&studio, cx, &[("path", "/orders/orders export.csv")]);
-    studio.update_in(cx, |s, w, c| {
-        let (focus, data) = {
-            let form = s.open_binding_form().unwrap();
-            let row = &form.rows[0];
-            (
-                row.focus.clone(),
-                row.choices
+    for (key, variable) in [("table", "orders_table"), ("file", "export_path")] {
+        studio.update_in(cx, |s, w, c| {
+            let (at, focus, data) = {
+                let form = s.open_binding_form().unwrap();
+                let (at, row) = form
+                    .rows
                     .iter()
-                    .position(|(id, _)| id.as_str() == "orders_table")
-                    .unwrap(),
-            )
-        };
-        s.stage_binding_choice(
-            0,
-            &focus,
-            BindingChoiceIntent::Pick(one_field::Picked::Data(data)),
-            w,
-            c,
-        );
-    });
+                    .enumerate()
+                    .find(|(_, r)| r.field.key == key)
+                    .unwrap();
+                (
+                    at,
+                    row.focus.clone(),
+                    row.choices
+                        .iter()
+                        .position(|(id, _)| id.as_str() == variable)
+                        .unwrap(),
+                )
+            };
+            s.stage_binding_choice(
+                at,
+                &focus,
+                BindingChoiceIntent::Pick(one_field::Picked::Data(data)),
+                w,
+                c,
+            );
+        });
+        draw(cx);
+    }
     draw(cx);
     if cx.debug_bounds("file-stage-collision-policy").is_some() {
         click(cx, "file-stage-collision-policy");

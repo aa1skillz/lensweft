@@ -1,6 +1,6 @@
 //! File stages place the incumbent bindings and path picker in reading order.
 use super::*;
-use crate::studio::commands;
+use crate::studio::{commands, run_results::readable};
 use crate::ui::{
     form_controls::file_stage,
     parts::{Button, Density, Parts},
@@ -26,42 +26,42 @@ pub(super) fn path(
             local_count(ui.locale, *lines, "line", "lines", "dòng")
         }
         Some(Sample::Sheet { name, table }) if hide_label => format!(
-            "{name} · {}",
+            "{} · {}",
+            readable(name),
             local_count(ui.locale, table.rows().len(), "row", "rows", "hàng")
         ),
         _ => String::new(),
     };
-    let editor = if row.choices.is_empty() {
-        input.map(|input| {
-            let focus = input.focus_handle(cx);
-            let focus_edit = focus.clone();
-            div().flex_1().min_w_0().when_else(
-                value.is_empty() || focus.is_focused(window),
-                |row| {
-                    row.children(form.exact_control_reveal(&focus))
-                        .child(input.clone())
-                },
-                |row| {
-                    row.child(
-                        div()
-                            .id(("stage-file-tile", at))
-                            .role(Role::Button)
-                            .track_focus(&focus)
-                            .aria_label(format!("{label} · {value}"))
-                            .tooltip(commands::tip(theme, value))
-                            .on_click(move |_, window, cx| {
-                                window.focus(&focus_edit, cx);
-                                window.refresh();
-                            })
-                            .child(file_stage::tile(value, &facts, theme)),
-                    )
-                },
-            )
+    let display = input.and_then(|input| {
+        let focus = input.focus_handle(cx);
+        if focus.is_focused(window) {
+            return None;
+        }
+        let action = ui
+            .locale
+            .label(Msg::Source("Type a path", "Nhập đường dẫn"));
+        let tile = div()
+            .id(("stage-file-tile", at))
+            .role(Role::Button)
+            .track_focus(&focus)
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                window.focus(&focus, cx);
+                window.refresh();
+            });
+        Some(if value.is_empty() {
+            tile.aria_label(format!("{label} · {action}"))
+                .py_1()
+                .child(parts.caption(action))
+                .into_any_element()
+        } else {
+            tile.aria_label(format!("{label} · {value}"))
+                .tooltip(commands::tip(theme, value))
+                .child(file_stage::tile(value, &facts, theme))
+                .into_any_element()
         })
-    } else {
-        None
-    };
-    let inline_error = editor.is_some().then(|| ui.errors.at(key)).flatten();
+    });
     Some(
         div()
             .flex()
@@ -75,10 +75,7 @@ pub(super) fn path(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(match editor {
-                        Some(editor) => editor,
-                        None => ui.field(key)?.flex_1().min_w_0(),
-                    })
+                    .child(ui.field_with(key, display)?.flex_1().min_w_0())
                     .children(if value.is_empty() {
                         studio.path_browse_button(form, at, theme, cx)
                     } else {
@@ -91,8 +88,7 @@ pub(super) fn path(
                         )
                     }),
             )
-            .children(form.path_browse.note(at, theme))
-            .children(inline_error),
+            .children(form.path_browse.note(at, theme)),
     )
 }
 
@@ -165,14 +161,14 @@ fn sample(ui: &Instrument<'_, '_>) -> Option<Stateful<Div>> {
         Sample::Text { first, .. } => div().text_size(px(metrics::CAPTION)).children(
             first
                 .iter()
-                .map(|line| div().truncate().child(line.clone())),
+                .map(|line| div().truncate().child(readable(line))),
         ),
         Sample::Sheet { table, .. } => {
             let row = |cells: Vec<&str>| {
                 instrument::line().children(
                     cells
                         .into_iter()
-                        .map(|cell| div().flex_1().min_w_0().truncate().child(cell.to_owned())),
+                        .map(|cell| div().flex_1().min_w_0().truncate().child(readable(cell))),
                 )
             };
             div()

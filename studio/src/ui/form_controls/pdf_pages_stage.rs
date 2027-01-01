@@ -265,9 +265,21 @@ pub(super) fn mount_file<'a>(
     assert!(one_field::lists());
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
-    let bytes = br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[{"id":"orders_table","name":"Orders","type":"DataTable","scope":"input"}],"body":[]}"#;
+    let mut seed = serde_json::json!({
+        "schema_version": 1, "workflow_id": "orders", "name": "Daily orders", "revision": 1,
+        "resources": [], "subflows": [], "layout": {"positions": {}}, "body": [],
+        "variables": [{"id":"orders_table","name":"Orders","type":"DataTable","scope":"input"}],
+    });
+    if action == "csv.write" {
+        seed["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id":"export_path","name":"Exported orders","type":"FilePath","scope":"output",
+            }));
+    }
     let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
-        lensweft_editor::workflow::decode(bytes).unwrap()
+        lensweft_editor::workflow::decode(&serde_json::to_vec(&seed).unwrap()).unwrap()
     else {
         panic!("editable");
     };

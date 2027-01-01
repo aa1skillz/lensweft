@@ -96,6 +96,10 @@ impl Instrument<'_, '_> {
             })
     }
     pub fn field(&self, key: &str) -> Option<Div> {
+        self.field_with(key, None)
+    }
+
+    pub fn field_with(&self, key: &str, display: Option<AnyElement>) -> Option<Div> {
         let (i, row) = self.row(key)?;
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
@@ -123,7 +127,15 @@ impl Instrument<'_, '_> {
         if let Some(input) = input {
             cell = cell
                 .children(form.exact_control_reveal(&input.focus_handle(cx)))
-                .child(input.clone());
+                .child(match display {
+                    Some(display) if !offered.is_empty() => div()
+                        .pr(px(36.))
+                        .min_w_0()
+                        .child(display)
+                        .into_any_element(),
+                    Some(display) => display,
+                    None => input.clone().into_any_element(),
+                });
         }
         if !offered.is_empty() {
             let trigger = button_base(t, ("stage-choice", i))
@@ -143,10 +155,11 @@ impl Instrument<'_, '_> {
                 } else {
                     row.fixed_title(form.entry.id, row.index, locale)
                 };
-                let tone = t.tone(if row.field.ty == FieldType::Boolean {
-                    Family::Logic
-                } else {
-                    Family::Text
+                let tone = t.tone(match row.field.ty {
+                    FieldType::Boolean => Family::Logic,
+                    FieldType::DataTable => Family::Table,
+                    FieldType::FilePath | FieldType::FolderPath => Family::File,
+                    _ => Family::Text,
                 });
                 trigger
                     .w_full()

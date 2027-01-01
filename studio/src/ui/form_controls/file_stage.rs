@@ -17,6 +17,7 @@ pub(crate) fn shorten(value: &str, limit: usize) -> String {
 pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
     let (folder, name) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
     let sub = if facts.is_empty() { folder } else { facts };
+    let single_line = |name: &str, limit| shorten(&name.replace(['\r', '\n', '\t'], " "), limit);
     let tone = theme.tone(Family::File);
     div()
         .flex()
@@ -44,14 +45,14 @@ pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
                         .text_size(px(19.))
                         .line_height(px(metrics::TITLE_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(shorten(name, 15)),
+                        .child(single_line(name, 20)),
                 )
                 .child(
                     div()
                         .truncate()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(shorten(sub, 39)),
+                        .child(single_line(sub, 39)),
                 ),
         )
 }

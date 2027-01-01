@@ -27,6 +27,10 @@ fn open<'a>(
     });
     settle(cx);
     picker(cx);
+    if selector == "picker-compare-authorized" && cx.debug_bounds(selector).is_none() {
+        cx.simulate_input("Compare tables");
+        settle(cx);
+    }
     click(cx, selector);
     assert!(cx.debug_bounds("table-form").is_some());
     (studio, cx)
@@ -125,7 +129,15 @@ fn mounted_w2_map_columns(app: &mut TestAppContext) {
 
     presses::press(cx, "shape-add-others");
     presses::press(cx, "shape-add-calculation");
-    wait(cx);
+    let left = form(&studio, cx, |form, _| {
+        let Kind::Shape(shape) = &form.kind else {
+            panic!("Map columns is open");
+        };
+        shape.first_piece(shape.items.len() - 1)
+    });
+    choose(&studio, cx, part(left, Part::Column), 3);
+    choose(&studio, cx, part(left + 1, Part::Column), 3);
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500,A-1,North,2250000");
     capture(&studio, cx, "add-column");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }

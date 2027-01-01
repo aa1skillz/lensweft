@@ -950,7 +950,27 @@ impl Studio {
                 }
             }
         };
-        let source = self.source_block(form, &shape.table.source, parts, cx);
+        let renamed = shape
+            .items
+            .iter()
+            .filter(|row| {
+                let What::Cell(piece) = &row.what else {
+                    return false;
+                };
+                let name = row.typed_name(cx);
+                !name.is_empty() && piece.caption(&shape.table).is_some_and(|old| old != name)
+            })
+            .count();
+        let renamed = (renamed > 0 && !shape.is_composing(cx)).then(|| {
+            parts.caption(match (locale, renamed) {
+                (Locale::En, 1) => "1 column renamed".to_owned(),
+                (Locale::En, _) => format!("{} columns renamed", locale.quantity(renamed)),
+                (Locale::Vi, _) => format!("Đã đổi tên {} cột", locale.quantity(renamed)),
+            })
+        });
+        let source = self
+            .source_block(form, &shape.table.source, parts, cx)
+            .children(renamed);
         let keeps = shape.others == OtherColumns::Keep;
         let others = self.two_choices(
             say("Other columns", "Các cột khác"),

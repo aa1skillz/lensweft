@@ -1144,14 +1144,16 @@ impl Studio {
                 .gap_2()
                 .child(parts.section("compare-values-heading", say("Compare", "So sánh")))
                 .children(form.preview.compare_left_out().map(|left_out| {
+                    let label = say("Not compared", "Không so sánh");
                     div()
                         .id("compare-left-out")
                         .debug_selector(|| "compare-left-out".into())
                         .role(Role::Label)
-                        .aria_label(left_out.join("\n"))
+                        .aria_label(format!("{label}\n{}", left_out.join("\n")))
                         .text_size(px(metrics::CAPTION))
                         .line_height(px(metrics::CAPTION_LINE))
                         .text_color(rgb(theme.muted))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(label))
                         .children(left_out.iter().cloned().map(|words| div().child(words)))
                 }))
                 .children(unaccepted.map(|_| {
