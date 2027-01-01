@@ -162,7 +162,9 @@ fn review3_set_variable_destination_never_offers_a_loop_item(app: &mut TestAppCo
         "{offered:?}"
     );
     assert!(
-        !offered.iter().any(|row| row.starts_with("Part ")),
+        !offered
+            .iter()
+            .any(|row| row.split(" · ").next() == Some("Part")),
         "Set variable offers the loop's own item: {offered:?}"
     );
 }
