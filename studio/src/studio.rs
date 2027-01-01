@@ -4250,6 +4250,21 @@ impl Studio {
                 })
                 .or_else(|| self.check_mark(node, folded))
         });
+        let evidence = row
+            .is_none()
+            .then(|| self.canvas_evidence(node))
+            .flatten()
+            .unwrap_or_default();
+        let mark = if evidence.stop {
+            Some(flowchart_card::RunMark {
+                kind: "terminal",
+                label: self.locale.label(Msg::Source("Stopped", "Đã dừng")),
+                glyph: (Icon::Stop, theme.muted),
+                ended: false,
+            })
+        } else {
+            mark
+        };
         let counts = row.is_none().then(|| self.filter_counts(node)).flatten();
         let said = aloud.as_deref().unwrap_or(detail);
         let mut accessible_label = if let Some((row, _)) = row {
@@ -4261,6 +4276,12 @@ impl Studio {
         } else {
             format!("{title}. {said}. {scope}")
         };
+        if let Some((name, value)) = &evidence.row {
+            accessible_label.push_str(&format!(". {name} {value}"));
+        }
+        if let Some(time) = &evidence.time {
+            accessible_label.push_str(&format!(". {time}"));
+        }
         if let Some(mark) = mark {
             accessible_label.push_str(". ");
             accessible_label.push_str(mark.label);
@@ -4387,7 +4408,7 @@ impl Studio {
         let tooltip_label =
             { stopped.into_iter() }.fold(tooltip_label, |label, words| format!("{label}\n{words}"));
         // The pale card and its dashed line say it, as in Steps the heading does.
-        let passed = row.is_none() && quiet;
+        let passed = row.is_none() && (quiet || evidence.skipped);
         let mark = mark.filter(|_| !passed);
         // A chosen step is read, so it keeps its colours.
         let pale = passed && !selected;
@@ -4433,7 +4454,11 @@ impl Studio {
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
                 .mr(px(flow_ordinal
-                    .filter(|_| self.choices.numbers && !(narrow_card && mark.is_some()))
+                    .filter(|_| {
+                        evidence.time.is_none()
+                            && self.choices.numbers
+                            && !(narrow_card && mark.is_some())
+                    })
                     .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
@@ -4552,7 +4577,17 @@ impl Studio {
                         .items_center()
                         .gap(px(7. * zoom))
                         .child(tile)
-                        .child(visual_title);
+                        .child(visual_title)
+                        .when_some(evidence.time.as_ref(), |header, time| {
+                            header.child(
+                                div()
+                                    .ml_auto()
+                                    .flex_none()
+                                    .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                                    .text_color(rgb(theme.muted))
+                                    .child(time.clone()),
+                            )
+                        });
                     let card = element
                         .flex_col()
                         .items_start()
@@ -4572,7 +4607,8 @@ impl Studio {
                         self.locale,
                     );
                     return card.child(
-                        face.view(id.as_str(), zoom, theme, counts, self.locale)
+                        face.observed(evidence.row.as_ref(), counts.is_some())
+                            .view(id.as_str(), zoom, theme, counts, self.locale)
                             .when(pale, |v| v.opacity(0.7)),
                     );
                 }
@@ -4636,7 +4672,12 @@ impl Studio {
             .children(results)
             .children(rows)
             .when_some(
-                flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)),
+                flow_ordinal.filter(|_| {
+                    mark.is_none()
+                        && evidence.time.is_none()
+                        && self.choices.numbers
+                        && flowchart_paint::show_detail(zoom)
+                }),
                 |card, ordinal| {
                     let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                     // The number names the step in Steps, Properties and run reports.

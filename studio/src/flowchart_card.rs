@@ -132,8 +132,7 @@ pub(super) fn state(
             })
             .child(
                 mark.view(step, zoom.clamp(0.75, 1.), theme)
-                    // Below the number of the step.
-                    .when(detailed, |mark| mark.bottom(px(8. * zoom))),
+                    .when(detailed, |mark| mark.top(px(10. * zoom))),
             )
         })
 }

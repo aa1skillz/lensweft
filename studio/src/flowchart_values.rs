@@ -239,6 +239,19 @@ impl Face {
         }
     }
 
+    pub(super) fn observed(mut self, row: Option<&(String, String)>, counts: bool) -> Self {
+        if !counts && let Some((label, value)) = row {
+            self.lines.pop();
+            self.lines.push(Line {
+                label: label.clone(),
+                value: value.clone(),
+                chip: None,
+                unequal: false,
+            });
+        }
+        self
+    }
+
     pub(super) fn view(
         mut self,
         step: &str,
