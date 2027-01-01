@@ -931,15 +931,16 @@ impl Studio {
                         .debug_selector(|| "log-text-slot".into())
                         .relative()
                         .when(!log.choices.is_empty(), |d| {
-                            d.pr(px(34.)).rounded_md().bg(rgb(theme.panel)).child(
-                                div().absolute().right(px(4.)).top(px(5.)).child(
+                            d.pr(px(34.))
+                                .rounded(px(metrics::CONTROL_RADIUS))
+                                .bg(rgb(theme.panel))
+                                .child(div().absolute().right(px(4.)).top(px(5.)).child(
                                     Studio::data_button(
                                         control("insert", 0, Change::Toggle),
                                         theme,
                                         self.locale,
                                     ),
-                                ),
-                            )
+                                ))
                         })
                         .child(input.clone()),
                 )

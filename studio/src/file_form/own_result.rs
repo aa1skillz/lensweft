@@ -283,7 +283,7 @@ impl Studio {
                 .px_2()
                 .gap_1()
                 .border_0()
-                .rounded_md()
+                .rounded(px(metrics::CHIP_RADIUS))
                 .bg(rgb(tone.fill))
                 .text_color(rgb(tone.ink))
                 .child(icon.glyph(tone.ink))
@@ -299,7 +299,12 @@ impl Studio {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_color(rgb(theme.muted)).child(title))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-heading-{index}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -347,7 +352,7 @@ impl Studio {
                                 .flex_none()
                                 .flex()
                                 .items_center()
-                                .rounded_md()
+                                .rounded(px(metrics::CHIP_RADIUS))
                                 .bg(rgb(tone.fill))
                                 .pl_2()
                                 .child(icon.glyph(tone.ink))
@@ -409,6 +414,15 @@ impl Studio {
             let trigger = button(theme, &painted)
                 .debug_selector(|| "r4-switch-result-destination".into())
                 .track_focus(&painted)
+                // Kit resolves both Enter and Space to Confirm on a popover.
+                // Run the same command as the pointer menu, before the parent
+                // can open a second menu and leave the new destination active.
+                .on_action(
+                    cx.listener(move |s, _: &gpui_component::dialog::Confirm, w, c| {
+                        c.stop_propagation();
+                        stage(s, &key, w, c);
+                    }),
+                )
                 .aria_label(label)
                 .size(px(24.))
                 .p_0()

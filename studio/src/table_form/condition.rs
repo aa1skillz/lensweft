@@ -573,7 +573,7 @@ impl Studio {
                     div()
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded(px(metrics::CONTROL_RADIUS))
                         .bg(rgb(parts.theme.tone(crate::style::Family::Logic).fill))
                         .child(locale.label(Msg::Source("Yes", "Có"))),
                 );
@@ -748,7 +748,7 @@ impl Studio {
             .gap_1()
             .when(!finished, |words| words.text_color(rgb(theme.muted)))
             .when(finished, |d| {
-                d.text_size(px(21.))
+                d.text_size(px(metrics::HEADING))
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
             })

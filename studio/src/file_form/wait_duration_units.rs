@@ -330,7 +330,11 @@ impl Visit {
                     .w_full()
                     .accessibility_label(unit.description(locale))
                     .px_1()
-                    .child(div().text_size(px(12.)).child(unit.compact_name(locale)))
+                    .child(
+                        div()
+                            .text_size(px(metrics::CAPTION))
+                            .child(unit.compact_name(locale)),
+                    )
                     .on_click(cx.listener(move |s, _, w, c| choice.stage(s, theme, w, c))),
             )
         });
@@ -460,7 +464,7 @@ impl Visit {
                         .justify_center()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::CAPTION))
                                 .font_weight(FontWeight::BOLD)
                                 .child(active.compact_name(locale)),
                         )

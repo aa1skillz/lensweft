@@ -314,6 +314,59 @@ fn a_new_step_can_keep_its_result_in_a_value_that_is_there(app: &mut TestAppCont
     });
 }
 
+#[gpui::test]
+fn save_as_activation_commits_the_displayed_existing_id(app: &mut TestAppContext) {
+    let (studio, cx) = bound(app);
+    for key in ["space", "enter"] {
+        adding(&studio, cx, ("text.trim", 1));
+        into_text(&studio, cx, 0);
+        cx.simulate_input("  Order  ");
+        let name = form(&studio, cx, |form, c| {
+            form.rows
+                .last()
+                .unwrap()
+                .active_local()
+                .unwrap()
+                .name
+                .focus_handle(c)
+        });
+        cx.update(|w, c| w.focus(&name, c));
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Temporary");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes(key);
+        frame(cx);
+        let shown = form(&studio, cx, |form, _| {
+            let row = form.rows.last().unwrap();
+            assert!(row.active_local().is_none() && !form.list_open(), "{key}");
+            row.selected().unwrap().0.clone()
+        });
+        cx.simulate_keystrokes("tab");
+        let add = cx.debug_bounds("commit-insert").unwrap();
+        cx.simulate_click(add.center(), gpui::Modifiers::default());
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Some(Node::Action {
+                action: Action::Catalog(step),
+                ..
+            }) = draft.selected_node()
+            else {
+                panic!("the new step is chosen");
+            };
+            assert_eq!(step.bindings().outputs.get("text"), Some(&shown));
+            assert!(
+                !draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .any(|v| v.name == "Temporary")
+            );
+            assert_eq!(draft.editor().undo_depth(), 1);
+        });
+    }
+}
+
 /// It declared the value for its result twice, so nothing could be added.
 #[gpui::test]
 fn an_http_request_is_added_with_its_own_result(app: &mut TestAppContext) {

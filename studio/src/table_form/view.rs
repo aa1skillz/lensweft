@@ -891,7 +891,7 @@ impl Studio {
                     .aria_label(label)
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(metrics::CONTROL_RADIUS))
                     .bg(rgb(tone.fill))
                     .pl_2()
                     .child(Icon::FormatText.glyph(tone.ink))

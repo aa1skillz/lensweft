@@ -6048,7 +6048,7 @@ impl Studio {
                         )
                         .child(
                             div()
-                                .text_size(px(17.))
+                                .text_size(px(metrics::TITLE))
                                 .child(self.log_insert_controls(form, theme, cx)),
                         ),
                 )

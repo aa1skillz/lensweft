@@ -75,7 +75,7 @@ impl gpui::Render for PieceLabel {
         div()
             .bg(rgb(self.1.panel))
             .text_color(rgb(self.1.ink))
-            .rounded_md()
+            .rounded(px(metrics::CONTROL_RADIUS))
             .p_2()
             .child(self.0.clone())
     }
@@ -482,7 +482,7 @@ impl Studio {
             .flex_none()
             .gap_1()
             .p_1()
-            .rounded_md()
+            .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(theme.panel))
             .children(rows.map(|(at, row)| self.compose_part(form, at, row, &values, parts, cx)));
         let mut blocks = vec![field.into_any_element()];
@@ -660,7 +660,7 @@ impl Studio {
                 width = if matches!(variable, Some((_, Scalar::Date))) {
                     254.
                 } else {
-                    (words.chars().count() as f32 * 8. + 42.).clamp(82., 250.)
+                    (words.chars().count() as f32 * 8. + 73.).clamp(82., 250.)
                 };
                 let choices = Choices {
                     place: Open::Rule(key, Part::Column),
@@ -801,7 +801,7 @@ impl Studio {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .rounded_md()
+            .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(theme.panel))
             .drag_over::<DragPiece>(move |d, _drag, _, _| {
                 d.bg(rgb(theme.tone(crate::style::Family::Text).fill))
@@ -861,7 +861,7 @@ impl Studio {
             .min_w_0()
             .w_full()
             .items_center()
-            .text_size(px(18.))
+            .text_size(px(metrics::HEADING))
             .line_height(px(24.))
             .font_weight(FontWeight::SEMIBOLD);
         let mut end = 0;
@@ -880,8 +880,8 @@ impl Studio {
                 div()
                     .min_w_0()
                     .max_w_full()
-                    .text_size(px(15.))
-                    .rounded(px(6.))
+                    .text_size(px(metrics::TITLE))
+                    .rounded(px(metrics::CHIP_RADIUS))
                     .px_1()
                     .bg(rgb(tone.fill))
                     .text_color(rgb(tone.ink))
