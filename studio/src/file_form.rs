@@ -1039,7 +1039,7 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
 
 /// The form of an action that this version cannot run says so in one line, and
 /// the form of any other says nothing.
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTestContext) {
     let entry = studio.read_with(cx, |s, _| match &s.picker.as_ref().expect("a form").phase {
         Phase::Bindings(form) => form.entry,
