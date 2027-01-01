@@ -772,8 +772,7 @@ impl TextInput {
             return;
         }
         self.stage.get_or_insert(StageInk::Plain);
-        self.remember_stage_edit();
-        self.restore_value(value, window, cx);
+        self.put_text(0..self.content.len(), value, window, cx);
     }
 
     pub(crate) fn stage_ink(&mut self, ink: StageInk) {

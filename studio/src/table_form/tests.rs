@@ -115,8 +115,8 @@ fn fill(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
     for locale in [Locale::En, Locale::Vi] {
         let (studio, cx) = fixture(cx, locale);
-        let before = studio.read_with(cx, |s, _| snapshot(s));
         open(cx);
+        let before = studio.read_with(cx, |s, _| snapshot(s));
         fill(&studio, cx);
         click(cx, "filter-add-rule");
         assert_eq!(
@@ -188,8 +188,8 @@ fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
 #[gpui::test]
 fn apply_says_what_is_missing_and_goes_there(cx: &mut TestAppContext) {
     let (studio, cx) = fixture(cx, Locale::En);
-    let before = studio.read_with(cx, |s, _| snapshot(s));
     open(cx);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
     click(cx, APPLY);
     assert_eq!(problem(&studio, cx), Some((Some(0), "Choose a column")));
     let column = form(&studio, cx, |form, _| {
@@ -594,8 +594,8 @@ fn removing_a_rule_moves_the_keyboard_to_the_next_one(cx: &mut TestAppContext) {
 fn apply_does_nothing_once_the_columns_or_the_draft_are_others(cx: &mut TestAppContext) {
     for other_draft in [false, true] {
         let (studio, cx) = fixture(cx, Locale::En);
-        let before = studio.read_with(cx, |s, _| snapshot(s));
         open(cx);
+        let before = studio.read_with(cx, |s, _| snapshot(s));
         fill(&studio, cx);
         let at = cx.debug_bounds(APPLY).unwrap().center();
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
