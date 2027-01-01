@@ -628,3 +628,73 @@ fn a_loop_without_a_list_goes_to_the_step_that_makes_one(app: &mut TestAppContex
         assert!(picker.adds());
     });
 }
+
+/// What a drop says without any form, when its place is out of date.
+fn stale_place(studio: &Studio) -> &'static str {
+    let draft = studio.document.editable().unwrap();
+    let old = draft.document().revision() - 1;
+    let refused = draft.drop_target(draft.root().target(0), old);
+    refused.err().expect("an old place is refused")
+}
+
+/// Every drop over an open form, whatever the form holds: a place that is not
+/// there any more says so, and the step never goes to another one.
+#[gpui::test]
+fn a_named_place_is_the_one_or_says_why_not(app: &mut TestAppContext) {
+    for (chosen_card, types) in [
+        (None, false),
+        (Some("node-a"), false),
+        (Some("node-a"), true),
+    ] {
+        let what = format!("{chosen_card:?}, typed {types}");
+        let (studio, cx) = open(app);
+        if let Some(name) = chosen_card {
+            card(&studio, cx, name);
+        }
+        // The start of the workflow, and not the place after the chosen step.
+        let drop = |studio: &Entity<Studio>, cx: &mut VisualTestContext, late: bool| {
+            studio.update_in(cx, |s, w, c| {
+                let draft = s.document.editable_mut().unwrap();
+                let (revision, place) = (draft.document().revision(), draft.root().target(0));
+                if late {
+                    // Somebody changes the workflow while the mouse is down.
+                    let end = draft.root().target(draft.root().nodes.len());
+                    let before = draft.selected.clone();
+                    draft.insert(&end, &LOG, "late").unwrap();
+                    draft.selected = before;
+                }
+                s.configure_library_entry(&LOG, revision, place, w, c);
+            });
+            frame(cx);
+        };
+        if types {
+            type_into(&studio, cx, "x");
+        }
+        drop(&studio, cx, false);
+        studio.read_with(cx, |s, _| {
+            let picker = s.picker.as_ref().filter(|picker| picker.adds());
+            let picker = picker.unwrap_or_else(|| panic!("{what}: a form that adds"));
+            let draft = s.document.editable().unwrap();
+            assert_eq!(picker.target.slot, draft.root().target(0).slot, "{what}");
+        });
+        if chosen_card.is_some() {
+            let text = if types { " North x" } else { " North " };
+            assert_eq!(typed(&studio, cx, "a"), text, "{what}");
+        }
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+
+        if types {
+            card(&studio, cx, "node-a");
+            type_into(&studio, cx, "y");
+        }
+        drop(&studio, cx, true);
+        studio.read_with(cx, |s, _| {
+            let adds = s.picker.as_ref().is_some_and(Picker::adds);
+            assert!(!adds, "{what}: it would go to another place");
+            let stale = stale_place(s);
+            assert!(s.error, "{what}");
+            assert_eq!(s.status_text().as_ref(), stale, "{what}");
+        });
+    }
+}

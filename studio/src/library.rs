@@ -880,7 +880,11 @@ impl Studio {
             let picker = self.picker.as_ref().filter(|picker| picker.adds());
             let place = match picker {
                 Some(picker) if !named => Some(picker.target.clone()),
-                _ => named.then_some(target),
+                _ if !named => None,
+                _ => match draft.drop_target(target, revision) {
+                    Ok(target) => Some(target),
+                    Err(message) => return self.refuse_drop(message, cx),
+                },
             };
             let place = place.map(Box::new);
             self.leave_form(form_leaving::Destination::Action(entry, place), window, cx);
@@ -888,13 +892,15 @@ impl Studio {
         }
         let target = match draft.drop_target(target, revision) {
             Ok(target) => target,
-            Err(message) => {
-                self.set_status(message, true);
-                cx.notify();
-                return;
-            }
+            Err(message) => return self.refuse_drop(message, cx),
         };
         self.stage_entry(entry, target, window, cx);
+    }
+
+    /// The place is not there any more. The step goes to no other one.
+    pub(super) fn refuse_drop(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.set_status(message, true);
+        cx.notify();
     }
 
     /// Validate the actual destination for both the pointer and keyboard paths.

@@ -1063,6 +1063,11 @@ impl Studio {
         if view_pin.is_some_and(|pin| !pin.matches(self)) {
             return;
         }
+        // What stands in the form of a step is part of what runs, whatever
+        // started it. What cannot be kept holds the run, and the form says why.
+        if !self.leave_inline(w, c) {
+            return;
+        }
         // Another run takes the place of one that was allowed before.
         self.unasked = None;
         // A name that is still being written is part of what runs. Kept after

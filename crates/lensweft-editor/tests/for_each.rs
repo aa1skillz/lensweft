@@ -372,8 +372,8 @@ fn one_undo(d: &mut WorkflowDraft, command: Command) {
     assert_eq!(content(d), before);
 }
 
-#[test]
-fn saved_loop_changes_list_and_renames_item_with_one_undo_each() {
+/// Before the loop, another step gives a list of its own.
+fn looped_with_two_lists() -> WorkflowDraft {
     let mut d = looped();
     let mut second = split();
     let Node::Action { id: node, action } = &mut second else {
@@ -394,6 +394,12 @@ fn saved_loop_changes_list_and_renames_item_with_one_undo_each() {
         action: Action::catalog("text.split", 1, bindings).unwrap(),
     })
     .unwrap();
+    d
+}
+
+#[test]
+fn saved_loop_changes_list_and_renames_item_with_one_undo_each() {
+    let mut d = looped_with_two_lists();
     let revision = d.editor().document().revision();
     assert_eq!(
         d.editor()
@@ -466,6 +472,44 @@ fn saved_loop_changes_list_and_renames_item_with_one_undo_each() {
     .unwrap();
     assert_eq!(d.to_bytes().unwrap(), pinned);
     assert_eq!(d.editor().undo_depth(), depth);
+}
+
+#[test]
+fn a_loop_takes_another_list_and_another_name_as_one_edit_or_not_at_all() {
+    let mut d = looped_with_two_lists();
+    let change = |d: &WorkflowDraft, items: &str, name: &str| Command::ChangeForEach {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        node_id: id("each"),
+        items: id(items),
+        name: name.into(),
+    };
+    let depth = d.editor().undo_depth();
+    let before = d.to_bytes().unwrap();
+    // The one that cannot be takes the other with it.
+    for (items, name) in [
+        ("missing", "Tên khách"),
+        ("word", "Tên khách"),
+        ("other", ""),
+        ("other", "RESULT"),
+    ] {
+        let refused = change(&d, items, name);
+        assert!(d.dispatch(refused).is_err(), "{items} {name:?}");
+        assert_eq!(d.to_bytes().unwrap(), before, "{items} {name:?}");
+        assert_eq!(d.editor().undo_depth(), depth);
+    }
+    let same = change(&d, "parts", "word");
+    d.dispatch(same).unwrap();
+    assert_eq!(d.to_bytes().unwrap(), before);
+    for (items, name) in [("other", "Tên khách"), ("parts", "x"), ("other", "word")] {
+        let both = change(&d, items, name);
+        one_undo(&mut d, both);
+    }
+    let mut late = change(&d, "other", "late");
+    if let Command::ChangeForEach { revision, .. } = &mut late {
+        *revision += 1;
+    }
+    assert!(d.dispatch(late).is_err());
 }
 
 #[test]
