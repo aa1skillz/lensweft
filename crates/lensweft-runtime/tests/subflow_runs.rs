@@ -1197,7 +1197,12 @@ fn a_workflow_imported_from_file_runs_like_the_original() {
     for enabled in [false, true] {
         source["variables"][0]["default"] = json!({"type":"Boolean","value":enabled});
         let source = serde_json::to_vec(&source).unwrap();
-        let expected = run(&source, &Files::default());
+        // The host supplies saved workflow defaults to a standalone run.
+        let expected = run_with_inputs(
+            &source,
+            &Files::default(),
+            HashMap::from([(id("enabled"), Value::Boolean(enabled))]),
+        );
         assert_eq!(expected.terminal, Terminal::Succeeded);
         assert_eq!(
             number(&expected, "count"),
