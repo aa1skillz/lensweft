@@ -262,6 +262,10 @@ fn a_drag_from_the_cached_canvas_can_drop_on_a_gap(app: &mut TestAppContext) {
     );
     cx.simulate_mouse_move(gap, MouseButton::Left, Default::default());
     assert!(studio.read_with(cx, |_, c| c.has_active_drag()));
+    rest(cx);
+    let before = pictures(&studio, cx);
+    cx.update(|w, c| w.draw(c).clear(c));
+    assert_eq!(pictures(&studio, cx), before);
     cx.simulate_mouse_up(gap, MouseButton::Left, Default::default());
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
