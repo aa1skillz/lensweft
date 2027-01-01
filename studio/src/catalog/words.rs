@@ -157,10 +157,10 @@ const INPUTS: &[Words] = words! {
     "date.boundary" "which": "Take the" / "Lấy";
     "date.parse" "text": "Text with the date" / "Văn bản có ngày", "31/01/2027" / "31/01/2027";
     "date.parse" "format": "How the date is written" / "Ngày được viết theo dạng", "dd/MM/yyyy" / "dd/MM/yyyy";
-    "date.parse" "timezone": "Time zone" / "Múi giờ", "Asia/Ho_Chi_Minh" / "Asia/Ho_Chi_Minh";
+    "date.parse" "timezone": "Time zone" / "Múi giờ";
     "date.format" "value": "Date" / "Ngày", "2027-01-31" / "2027-01-31";
     "date.format" "format": "Write it like" / "Viết theo dạng", "dd/MM/yyyy" / "dd/MM/yyyy";
-    "date.format" "locale": "Language" / "Ngôn ngữ", "en-US" / "vi-VN";
+    "date.format" "locale": "Language" / "Ngôn ngữ";
     "date.difference" "left": "Later date" / "Ngày sau", "2027-01-31" / "2027-01-31";
     "date.difference" "right": "Earlier date" / "Ngày trước", "2027-01-01" / "2027-01-01";
     "date.compare" "left": "First date" / "Ngày thứ nhất", "2027-01-01" / "2027-01-01";
@@ -320,4 +320,19 @@ pub(crate) fn title(id: &str) -> Option<Msg> {
     { TITLES.iter() }
         .find(|(known, _)| *known == id)
         .map(|(_, title)| *title)
+}
+
+/// Former Studio-specific titles, still used in searches.
+pub(super) fn previous_title(id: &str, version: u32) -> Option<Msg> {
+    Some(match (id, version) {
+        ("var.set", 2) => Msg::Source(
+            "Set data item · Text, Boolean or Integer",
+            "Đặt mục dữ liệu · Text, Boolean hoặc Integer",
+        ),
+        ("data.extract_json", 2) => Msg::Source(
+            "Extract JSON · JSON Pointer",
+            "Trích xuất JSON · Con trỏ JSON",
+        ),
+        _ => return None,
+    })
 }

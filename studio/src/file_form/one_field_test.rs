@@ -25,6 +25,18 @@ fn list_has_closed(cx: &mut VisualTestContext) {
 
 /// Two typed texts, a question with two arms, and a step after it.
 fn open(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+    open_workflow(
+        app,
+        locale,
+        include_bytes!("../fixtures/order-check.lwflow"),
+    )
+}
+
+fn open_workflow<'a>(
+    app: &'a mut TestAppContext,
+    locale: Locale,
+    flow: &[u8],
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
     app.update(|c| {
         crate::ui::init_studio_kit(c);
         bind_keys(c);
@@ -32,7 +44,6 @@ fn open(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Visua
     });
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
-    let flow = include_bytes!("../fixtures/order-check.lwflow");
     let Ok(OpenedWorkflow::Editable(flow)) = decode(flow) else {
         panic!("the sample stays editable");
     };
@@ -46,6 +57,174 @@ fn open(app: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Visua
     });
     frame(cx);
     (studio, cx)
+}
+
+#[gpui::test]
+fn variable_lists_keep_braces_that_belong_to_the_name(app: &mut TestAppContext) {
+    let mut flow: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../fixtures/order-check.lwflow")).unwrap();
+    flow["variables"][1]["name"] = "{Shop}".into();
+    let bytes = serde_json::to_vec(&flow).unwrap();
+    let (studio, cx) = open_workflow(app, Locale::En, &bytes);
+    let mut tested = 0;
+    for entry in ENTRIES.iter().filter(|entry| entry.can_insert()) {
+        if add(&studio, cx, (entry.id, entry.version)) {
+            tested += studio.read_with(cx, |studio, _| {
+                let Phase::Bindings(form) = &studio.picker.as_ref().unwrap().phase else {
+                    unreachable!();
+                };
+                let mut menus = 0;
+                for (at, row) in form.rows.iter().enumerate() {
+                    let index = |id| row.choices.iter().position(|(key, _)| key.as_str() == id);
+                    let (Some(plain), Some(braced)) = (index("n"), index("k")) else {
+                        continue;
+                    };
+                    let choices = studio.offered(form, at, Locale::En);
+                    let words = |index| {
+                        choices
+                            .iter()
+                            .find(|(pick, _)| *pick == one_field::Picked::Data(index))
+                            .map(|(_, label)| label.as_ref())
+                    };
+                    if let (Some(plain), Some(braced)) = (words(plain), words(braced)) {
+                        assert_eq!(
+                            (plain, braced),
+                            ("Shop", "{Shop}"),
+                            "{} {}",
+                            entry.id,
+                            row.field.key
+                        );
+                        menus += 1;
+                    }
+                }
+                menus
+            });
+        }
+        studio.update_in(cx, |s, w, c| s.cancel_picker(w, c));
+        frame(cx);
+    }
+    assert!(tested > 1);
+
+    assert!(add(&studio, cx, ("text.replace", 1)));
+    cx.simulate_keystrokes("tab enter");
+    frame(cx);
+    let position = studio.read_with(cx, |studio, _| {
+        let Phase::Bindings(form) = &studio.picker.as_ref().unwrap().phase else {
+            unreachable!();
+        };
+        assert!(form.list_is_open(0));
+        studio
+            .offered(form, 0, Locale::En)
+            .iter()
+            .position(|(_, words)| words.as_ref() == "{Shop}")
+            .unwrap()
+    });
+    cx.simulate_keystrokes("home");
+    for _ in 0..position {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    list_has_closed(cx);
+    form(&studio, cx, |form, _| {
+        let (id, _) = form.rows[0].selected().unwrap();
+        assert_eq!(id.as_str(), "k");
+    });
+    assert!(cx.debug_bounds("field-words {Shop}").is_some());
+}
+
+#[gpui::test]
+fn optional_defaults_keep_a_keyboard_control(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, Locale::En);
+    let mut tested = 0;
+    for entry in ENTRIES.iter().filter(|entry| entry.can_insert()) {
+        if add(&studio, cx, (entry.id, entry.version)) {
+            tested += form(&studio, cx, |form, c| {
+                let controls = form.controls(c);
+                let mut found = 0;
+                for row in &form.rows {
+                    if !row.field.required && row.fixed_choices() == 1 && row.choices.is_empty() {
+                        assert!(
+                            controls.contains(&row.focus),
+                            "{} {}",
+                            entry.id,
+                            row.field.key
+                        );
+                        found += 1;
+                    }
+                }
+                found
+            });
+        }
+        studio.update_in(cx, |s, w, c| s.cancel_picker(w, c));
+        frame(cx);
+    }
+    assert!(tested > 0);
+}
+
+#[gpui::test]
+fn saved_encoding_can_choose_the_default_or_explicit_utf8_with_the_keyboard(
+    app: &mut TestAppContext,
+) {
+    use serde_json::json;
+
+    let workflow = json!({
+        "schema_version":1,"workflow_id":"encoding","name":"Encoding","revision":7,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[{"id":"out","name":"Saved file","type":"FilePath","scope":"output"}],
+        "body":[{"id":"write","kind":"action","action":"file.write_text","version":1,
+            "inputs":{
+                "path":{"kind":"literal","value":{"type":"FilePath","value":"note.txt"}},
+                "text":{"kind":"literal","value":{"type":"Text","value":"Hi"}},
+                "collision":{"kind":"literal","value":{"type":"Text","value":"fail_if_exists"}}
+            },
+            "outputs":{"file":"out"}}]
+    });
+    let (studio, cx) = open_workflow(app, Locale::En, &serde_json::to_vec(&workflow).unwrap());
+    studio.update_in(cx, |s, _, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("write").unwrap());
+        c.notify();
+    });
+    frame(cx);
+    let (at, focus) = form(&studio, cx, |form, c| {
+        assert!(form.of_step());
+        let at = form
+            .rows
+            .iter()
+            .position(|row| row.field.key == "encoding")
+            .unwrap();
+        let row = &form.rows[at];
+        assert!(form.controls(c).contains(&row.focus));
+        assert_eq!(
+            row.fixed_title(form.entry.id, 0, Locale::En),
+            "Default (UTF-8)"
+        );
+        assert_eq!(row.fixed_title(form.entry.id, 1, Locale::En), "UTF-8");
+        (at, row.focus.clone())
+    });
+    cx.update(|w, c| {
+        assert!(focus.is_rendered(w));
+        w.focus(&focus, c);
+    });
+    frame(cx);
+    let staged = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, c| {
+            let Change::Input { key, value } = form.rows[at].change(Locale::En, c).unwrap() else {
+                panic!("expected an encoding change");
+            };
+            assert_eq!(key, "encoding");
+            value
+        })
+    };
+    assert_eq!(staged(cx), None);
+    for (key, value) in [("end", Some(Input::Text("utf-8".into()))), ("home", None)] {
+        assert!(cx.update(|w, _| focus.is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        assert!(form(&studio, cx, |form, _| form.list_is_open(at)));
+        cx.simulate_keystrokes(&format!("{key} enter"));
+        list_has_closed(cx);
+        assert_eq!(staged(cx), value);
+    }
 }
 
 /// Open the form that adds this action after the last step.
@@ -154,9 +333,12 @@ fn a_choice_has_an_answer_or_asks_for_one(app: &mut TestAppContext) {
                 }
                 seen += 1;
                 let words = row.fixed_title(form.entry.id, row.index, Locale::En);
-                let free = !row.field.required && words == "Not set";
+                let optional = !row.field.required
+                    && (words == "Not set"
+                        || saved_file_write_text_path::is_encoding_field(row.field)
+                            && words == "Default (UTF-8)");
                 assert!(
-                    row.index > 0 || words == "Choose" || free,
+                    row.index > 0 || words == "Choose" || optional,
                     "{name}: {words}"
                 );
             }

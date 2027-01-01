@@ -223,7 +223,7 @@ impl Studio {
         };
         let shown = field_anatomy::held(
             if scope.is_some() {
-                field_anatomy::bare(&value).to_owned()
+                field_anatomy::unwrap_binding_caption(&value).to_owned()
             } else {
                 value.clone()
             },

@@ -54,7 +54,7 @@ impl BindingForm {
             .filter(|row| row.field.role == FieldRole::Output);
         let row = made.next()?;
         match (&row.new_local, row.selected()) {
-            (_, Some((_, name))) => Some(field_anatomy::bare(name).to_owned()),
+            (_, Some((_, name))) => Some(name.clone()),
             (Some(new), None) => Some(new.name.read(cx).value().to_owned()),
             (None, None) => None,
         }
@@ -64,7 +64,7 @@ impl BindingForm {
 impl Row {
     fn words(&self, cx: &App) -> Option<String> {
         if let Some((_, name)) = self.selected() {
-            return Some(field_anatomy::bare(name).to_owned());
+            return Some(name.clone());
         }
         let input = self.input.as_ref()?.entity().read(cx);
         let text = input.value().trim();

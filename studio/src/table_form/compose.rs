@@ -607,11 +607,14 @@ impl Studio {
                 let named = || {
                     let variables = self.document.editable()?.document().variables();
                     let one = variables.iter().find(|one| Some(&one.id) == id)?;
-                    Some(one.name.trim().to_owned())
+                    Some(file_form::variable_label(
+                        one,
+                        &file_form::name_counts(variables),
+                    ))
                 };
                 let words = match (id, chosen) {
                     (None, _) => locale.label(CHOOSE_VALUE).to_owned(),
-                    (_, Some(at)) => file_form::field_anatomy::bare(&values[at].2).to_owned(),
+                    (_, Some(at)) => values[at].2.clone(),
                     (_, None) => named().unwrap_or_else(|| locale.label(GONE).to_owned()),
                 };
                 let choices = Choices {

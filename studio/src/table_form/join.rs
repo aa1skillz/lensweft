@@ -585,7 +585,7 @@ impl Join {
         let added = self.offered().filter(|(_, one)| !self.chooses || one.on);
         let sides = self.sides.each_ref();
         Origins {
-            tables: sides.map(|side| file_form::field_anatomy::bare(&side.name).to_owned()),
+            tables: sides.map(|side| side.name.clone()),
             added: added.map(|(_, one)| one.caption.clone()).collect(),
         }
     }
@@ -1098,12 +1098,11 @@ impl Studio {
                 Msg::Source("Look for matches in", "Tìm hàng khớp trong"),
             ]
         };
-        let bare = |name: &str| file_form::field_anatomy::bare(name).to_owned();
         let fields = labels.into_iter().enumerate().map(|(side, label)| {
             let label = locale.label(label);
             let id: &'static str = ["join-source-0", "join-source-1"][side];
             let field = if join.fixed {
-                let name = bare(&join.sides[side].name);
+                let name = join.sides[side].name.clone();
                 let held =
                     file_form::field_anatomy::held(name, Some(Scalar::DataTable), parts.theme);
                 div().flex().child(held).into_any_element()
@@ -1112,7 +1111,7 @@ impl Studio {
                     place: Open::Source(side),
                     id: id.into(),
                     label: label.into(),
-                    words: bare(&join.sides[side].name).into(),
+                    words: join.sides[side].name.clone().into(),
                     chosen: join
                         .tables
                         .iter()
@@ -1120,7 +1119,7 @@ impl Studio {
                     items: join
                         .tables
                         .iter()
-                        .map(|(_, name)| bare(name).into())
+                        .map(|(_, name)| name.clone().into())
                         .collect(),
                 };
                 let pick: Pick = Rc::new(move |form, at, _, _| {
@@ -1165,7 +1164,7 @@ impl Studio {
         let recalled = [0, 1].map(|side| self.only_recalled([join.sources()[side]]));
         let table = (recalled[0] != recalled[1]).then(|| {
             let side = usize::from(recalled[1]);
-            run_results::readable(file_form::field_anatomy::bare(&join.sides[side].name))
+            run_results::readable(&join.sides[side].name)
         });
         div()
             .flex()
@@ -1206,7 +1205,7 @@ impl Studio {
         let comparing = join.comparison.is_some();
         let id = |part: &str| SharedString::from(format!("pair-{key}-{part}"));
         let side_name = |side: usize| {
-            let table = file_form::field_anatomy::bare(&join.sides[side].name).to_owned();
+            let table = &join.sides[side].name;
             format!("{name}, {} {table}", say("column of", "cột của"))
         };
         let column = |side: usize| {

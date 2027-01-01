@@ -153,8 +153,8 @@ pub(in crate::studio) fn held(
 
 const CHIP: f32 = 22.;
 
-/// The name in a chip, without the marks that tell a name from a text.
-pub(in crate::studio) fn bare(name: &str) -> &str {
+/// Remove the pair of braces added by the binding display.
+pub(super) fn unwrap_binding_caption(name: &str) -> &str {
     name.strip_prefix('{')
         .and_then(|name| name.strip_suffix('}'))
         .unwrap_or(name)
