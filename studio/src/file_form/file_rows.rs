@@ -130,9 +130,9 @@ impl Studio {
         let merge = form.entry.id == "pdf.merge";
         for (index, (path, keys)) in paths.into_iter().zip(&files.controls).enumerate() {
             let caption = if merge {
-                file_stage::shorten(path.rsplit(['/', '\\']).next().unwrap_or(&path), 25)
+                path.rsplit(['/', '\\']).next().unwrap_or(&path)
             } else {
-                path.clone()
+                &path
             };
             let name: SharedString = caption.replace(['\n', '\r', '\t'], " ").into();
             let mut row = div()
@@ -147,7 +147,7 @@ impl Studio {
                 .when(merge, |row| {
                     let origin = keys[Edit::Remove as usize].clone();
                     let target = origin.clone();
-                    let ghost = name.clone();
+                    let ghost = file_stage::shorten(&name, 25);
                     row.group("merge-file")
                         .cursor_pointer()
                         .child(
@@ -159,7 +159,7 @@ impl Studio {
                         )
                         .on_drag(PdfRowDrag { field, origin }, move |_, _, _, c| {
                             c.new(|_| PdfRowGhost {
-                                name: ghost.clone(),
+                                name: ghost.clone().into(),
                                 theme,
                             })
                         })
@@ -185,6 +185,7 @@ impl Studio {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .when(merge, Styled::text_ellipsis_middle)
                         .tooltip(super::super::super::commands::tip(theme, &path))
                         .child(name),
                 );

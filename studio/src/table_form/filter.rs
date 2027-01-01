@@ -632,13 +632,13 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().w(px(86.)).flex_none().child(card.subject))
+                        .child(div().w(px(100.)).flex_none().child(card.subject))
                         .child(div().flex_1().min_w_0().child(list(
                             operator,
                             operator_focus,
                             choose_operator,
                         )))
-                        .children(beside.map(|value| div().w(px(68.)).flex_none().child(value)))
+                        .children(beside.map(|value| div().w(px(64.)).flex_none().child(value)))
                         .children(remove),
                 )
                 .children(reading)

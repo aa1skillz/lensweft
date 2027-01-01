@@ -42,10 +42,11 @@ pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
                 .child(
                     div()
                         .truncate()
+                        .text_ellipsis_middle()
                         .text_size(px(19.))
                         .line_height(px(metrics::TITLE_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(single_line(name, 20)),
+                        .child(name.replace(['\r', '\n', '\t'], " ")),
                 )
                 .child(
                     div()
