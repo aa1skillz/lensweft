@@ -557,6 +557,11 @@ impl Studio {
             )
         });
 
+        let (reading_beside, reading_below) = if matches!(&form.kind, Kind::Filter(_)) {
+            (None, reading)
+        } else {
+            (reading, None)
+        };
         let questions = rules::operators(rule.compare, rule.operator);
         let compare = rule.compare;
         let words = |operator| SharedString::from(operator_words(operator, compare, locale));
@@ -612,7 +617,7 @@ impl Studio {
                 .items_center()
                 .gap_2()
                 .child(card.subject)
-                .children(reading)
+                .children(reading_beside)
                 .children(remove),
         )
         .children(compares.then(|| {
@@ -630,6 +635,7 @@ impl Studio {
                 )
                 .children(beside.map(|value| div().flex_1().min_w_0().child(value)))
         }))
+        .children(reading_below)
         .children(below)
         .when(compares && rule.takes_more_values(), |card| {
             let words = say("Add a value", "Thêm giá trị");

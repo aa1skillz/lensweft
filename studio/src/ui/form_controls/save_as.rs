@@ -32,6 +32,7 @@ pub(crate) fn chip(
     name: &str,
     (family, icon): (crate::style::Family, crate::style::Icon),
     theme: Theme,
+    end_room: f32,
     field: impl IntoElement,
 ) -> Div {
     use gpui::{FontWeight, px};
@@ -53,7 +54,8 @@ pub(crate) fn chip(
                 .child(
                     div()
                         .opacity(0.)
-                        .px(px(11.))
+                        .pl(px(11.))
+                        .pr(px(11. + end_room))
                         .whitespace_nowrap()
                         .font_weight(FontWeight::MEDIUM)
                         .child(name.to_owned()),

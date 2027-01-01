@@ -782,6 +782,7 @@ impl TextInput {
 
     pub(crate) fn result_name(mut self, family: crate::style::Family) -> Self {
         self.result_name = Some(family);
+        self.align_start_at_rest = true;
         self
     }
 

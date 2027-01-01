@@ -346,7 +346,7 @@ impl ValueField {
         let input = cx.new(|cx| {
             let typed = TextInput::new(theme, "", label, cx)
                 .with_value(if table.is_some() { "" } else { name })
-                .for_a_form(BESIDE);
+                .for_a_form(if compact { 0. } else { BESIDE });
             if compact {
                 typed.result_name(crate::style::Family::Table)
             } else {

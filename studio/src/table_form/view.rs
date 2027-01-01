@@ -48,6 +48,14 @@ impl Studio {
         let compact = Self::compact(window);
         let settings_width = self.fields_width(window);
         let (title, place) = self.table_form_heading(picker, form);
+        let side_head = !compact && more && matches!(&form.kind, Kind::Read(_) | Kind::Filter(_));
+        let mut head = Some(self.head_of_form(
+            self.table_form_icon(form, theme),
+            (title.clone(), place.clone()),
+            None,
+            theme,
+            cx,
+        ));
         let sheet = div()
             .id("table-form")
             .debug_selector(|| "table-form".into())
@@ -68,13 +76,7 @@ impl Studio {
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
             .shadow(theme.lifted())
-            .child(self.head_of_form(
-                self.table_form_icon(form, theme),
-                (title, place),
-                None,
-                theme,
-                cx,
-            ))
+            .children((!side_head).then(|| head.take()).flatten())
             .children((compact && more).then(|| self.form_tabs(form, theme, cx)))
             .child(
                 div()
@@ -100,6 +102,7 @@ impl Studio {
                                     true => side.flex_1().min_w_0(),
                                     false => side.flex_none().w(px(settings_width)),
                                 })
+                                .children(head.take())
                                 .child(settings)
                                 .children(
                                     (!compact)
@@ -554,11 +557,16 @@ impl Studio {
         if compact {
             let field = if form.result[at].variable.is_none() {
                 let name = form.result[at].input.read(cx).value();
-                let room = if form.results.is_empty() { "" } else { "     " };
+                let room = if self.fitting_results(form, at).is_empty() {
+                    0.
+                } else {
+                    26.
+                };
                 crate::ui::form_controls::save_as::chip(
-                    &format!("{name}{room}"),
+                    name,
                     (crate::style::Family::Table, Icon::Table),
                     parts.theme,
+                    room,
                     field,
                 )
             } else {
@@ -889,21 +897,24 @@ impl Studio {
         let selector = id.to_string();
         let Some(words) = held else {
             // The input is the field, so that it alone shows the keyboard.
-            return div()
+            let frame = div()
                 .id(id)
                 .role(Role::Group)
                 .aria_label(label)
                 .debug_selector(move || selector)
-                .relative()
-                .child(field.input.clone())
-                .children(button.map(|button| {
-                    div()
-                        .absolute()
-                        .right(px(5.))
-                        .top(px(if compact_result { 1. } else { 5. }))
-                        .child(button)
-                }))
-                .into_any_element();
+                .relative();
+            return if compact_result {
+                frame
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(field.input.clone()))
+                    .children(button.map(|button| div().flex_none().child(button)))
+            } else {
+                frame.child(field.input.clone()).children(
+                    button.map(|button| div().absolute().right(px(5.)).top(px(5.)).child(button)),
+                )
+            }
+            .into_any_element();
         };
         let held = file_form::field_anatomy::held(words, Some(named.kind), theme);
         parts
@@ -940,7 +951,7 @@ impl Studio {
         );
         let field = if matches!(
             (&form.kind, choices.place),
-            (Kind::Read(_), Open::Option(_))
+            (Kind::Read(_), Open::Option(_)) | (Kind::Filter(_), Open::Rule(_, Part::Reading))
         ) {
             parts.quiet_choice_field(id, label, words, open)
         } else if whole {

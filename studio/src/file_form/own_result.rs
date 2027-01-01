@@ -270,6 +270,7 @@ impl Studio {
                         name,
                         (family, icon),
                         ui.0,
+                        0.,
                         div()
                             .debug_selector(move || format!("r4-config-local-name-{index}"))
                             .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
