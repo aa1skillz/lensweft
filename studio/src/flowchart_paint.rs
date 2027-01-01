@@ -119,7 +119,7 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
 
 /// The least size of a target on the canvas.
 const TARGET: f32 = 28.;
-const RING_DIPS: f32 = 8.;
+
 const PLUS_DIPS: f32 = 24.;
 /// How long the outline of a step to come is.
 const PREVIEW: f32 = 180.;
@@ -176,12 +176,10 @@ pub(super) fn outline(
     })
 }
 
-/// A place for a new step: a small ring on the line, and a plus when the
-/// pointer or the keyboard is there or something is being dragged. Far out the
-/// rings go and only the last place stays, as a plus.
+/// Keep every gap hittable. Show the plus only when it can guide an action.
 pub(super) fn gap(
     focus: gpui::FocusHandle,
-    ink: u32,
+    _ink: u32,
     zoom: f32,
     (last, preview): (bool, Option<lensweft_editor::Orientation>),
     theme: super::Theme,
@@ -195,12 +193,12 @@ pub(super) fn gap(
                 || hitbox.is_hovered(window)
                 || (focus.is_focused(window) && window.last_input_was_keyboard())
                 || cx.has_active_drag();
-            if !near && !show_detail(zoom) {
+            if !near {
                 #[cfg(test)]
                 record_gap(None);
                 return;
             }
-            let side = if near { PLUS_DIPS } else { RING_DIPS };
+            let side = PLUS_DIPS;
             #[cfg(test)]
             record_gap(Some(side));
             let centered = |w: f32, h: f32| {
@@ -224,13 +222,13 @@ pub(super) fn gap(
                 );
                 window.paint_quad(quad);
             }
-            let outline = if near { theme.control_outline } else { ink };
+            let outline = theme.control_outline;
             // Where a drop would land, the ground of the target itself shows.
             if !(cx.has_active_drag() && hitbox.is_hovered(window)) {
                 window.paint_quad(
                     fill(centered(side, side), rgb(theme.node))
                         .corner_radii(px(side / 2.))
-                        .border_widths(px(if near { 1. } else { 2. }))
+                        .border_widths(px(1.))
                         .border_color(rgb(outline)),
                 );
             }

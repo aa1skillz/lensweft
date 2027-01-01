@@ -182,8 +182,8 @@ fn a_place_on_the_line_grows_under_the_pointer_and_the_keyboard(cx: &mut TestApp
         draw(cx);
         take_gaps();
         draw(cx);
-        // Six rings; the seventh place says "Add a step" all the time.
-        assert_eq!(take_gaps(), vec![Some(8.); 6], "{orientation:?}");
+        // Six quiet gaps; the seventh place says "Add a step" all the time.
+        assert_eq!(take_gaps(), vec![None; 6], "{orientation:?}");
         let (gaps, cards) = studio.read_with(cx, |s, _| {
             let all = s.canvas_controls.borrow();
             let of = |start: &str| -> Vec<_> {

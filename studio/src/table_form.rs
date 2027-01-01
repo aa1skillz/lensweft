@@ -59,6 +59,7 @@ mod row_loop;
 #[path = "table_form/rules.rs"]
 mod rules;
 pub(super) use rules::reading_words;
+pub(super) use sort::way_words;
 #[path = "table_form/script.rs"]
 mod script;
 #[path = "table_form/shape.rs"]
@@ -95,6 +96,7 @@ use script::Script;
 pub(super) use script::{holds_script, kind_words as script_kind_words};
 use shape::Shape;
 use sort::Sort;
+pub(super) use sort::way_words;
 use view::REMOVE;
 
 const CHOOSE_COLUMN: Msg = Msg::Source("Choose a column", "Chọn cột");

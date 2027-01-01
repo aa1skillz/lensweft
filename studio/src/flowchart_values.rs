@@ -147,6 +147,19 @@ impl Face {
                     );
                 }
                 rules = true;
+            } else if let Some(TypedTableConfig::Sort(keys)) = saved_typed_table(step)
+                && (1..=2).contains(&keys.len())
+                && keys.iter().all(|key| key.column.saved_name().is_some())
+            {
+                for key in keys {
+                    add(
+                        key.column.saved_name().unwrap(),
+                        table_form::way_words(key.compare, key.direction, locale).into(),
+                        None,
+                        false,
+                    );
+                }
+                rules = true;
             } else if let Some(Input::FilePath(path)) = inputs.get("path") {
                 if let Some(file) = flowchart_node_output::file_name(path) {
                     add(say("File", "Tệp"), file.into(), None, false);
@@ -190,10 +203,19 @@ impl Face {
                 _ => None,
             };
             add(say("Gives", "Tạo ra"), names.join(" · "), family, false);
+        } else if let Node::ForEach {
+            items, item, cells, ..
+        } = node
+        {
+            let name = |id: &Id| draft.variable_name(id).unwrap_or("…").to_owned();
+            let each = std::iter::once(name(item))
+                .chain(cells.iter().map(|cell| name(&cell.item)))
+                .collect::<Vec<_>>();
+            add(say("Each", "Mỗi"), each.join(", "), None, false);
+            add(say("In", "Trong"), name(items), Some(Family::Table), false);
         } else if !rules {
             let (label, chip) = match node {
                 Node::If { .. } | Node::IfV2 { .. } => (say("When", "Khi"), Some(Family::Logic)),
-                Node::ForEach { .. } => (say("In", "Trong"), Some(Family::Table)),
                 Node::Action {
                     action: Action::Log { .. },
                     ..
