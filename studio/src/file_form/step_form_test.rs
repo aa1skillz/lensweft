@@ -332,30 +332,3 @@ fn what_a_field_needs_first_can_fill_it(app: &mut TestAppContext) {
     assert_eq!(refused, [("excel.read_range", 1), ("excel.close", 1)]);
     assert!(seen > 10, "{seen}");
 }
-
-/// One file for each action, to look at every form in the real window.
-/// `LENSWEFT_STEPS=<folder> cargo test -- --ignored a_file_for_every_action`
-#[test]
-#[ignore = "writes the files behind the contact sheets"]
-fn a_file_for_every_action() {
-    let folder = std::env::var_os("LENSWEFT_STEPS").expect("LENSWEFT_STEPS is a folder");
-    let folder = std::path::PathBuf::from(folder);
-    let listed = library::discovery::listed(
-        crate::catalog::ENTRIES.iter().collect(),
-        true,
-        true,
-        "",
-        Locale::En,
-    );
-    let names: String = { listed.iter() }
-        .map(|entry| format!("{}@{}\n", entry.id, entry.version))
-        .collect();
-    std::fs::write(folder.join("listed.txt"), names).unwrap();
-    for (at, entry) in crate::catalog::ENTRIES.iter().enumerate() {
-        if let Some(workflow) = sample(entry) {
-            let name = format!("{at:03}-{}@{}.lwflow", entry.id, entry.version);
-            let bytes = Draft::new(workflow).workflow_bytes();
-            std::fs::write(folder.join(name), bytes).unwrap();
-        }
-    }
-}
