@@ -332,7 +332,7 @@ impl Studio {
             .when(!open && parts.state.available(), |button| {
                 button.tooltip(commands::tip(theme, words))
             })
-            .when(named, |button| button.child(label))
+            .when(named, |button| button.px_1().child(label))
             .when(!named, |button| button.child(icon.glyph(theme.muted)));
         let button = button.on_mouse_down(
             MouseButton::Left,

@@ -542,7 +542,13 @@ impl Studio {
             div()
                 .when(primary, |title| {
                     title
-                        .text_size(px(if scalar.is_some() { 28. } else { 20. }))
+                        .text_size(px(if scalar.is_some() {
+                            28.
+                        } else if self.last_width < 1366 {
+                            17.
+                        } else {
+                            20.
+                        }))
                         .line_height(px(32.))
                 })
                 .debug_selector(|| "run-answer".into())
@@ -639,28 +645,12 @@ impl Studio {
             .as_ref()
             .filter(|check| {
                 primary
-                    && (results.item == Some(Item::Output(check.output))
-                        || results.item == Some(Item::Rows(check.input)))
+                    && results.item == Some(Item::Rows(check.input))
                     && !self.last_run_is_old()
                     && self.last_width >= 1000
             })
             .map(|check| {
-                let counts = check.counts();
                 let identity = results.identity;
-                if results.item == Some(Item::Output(check.output)) {
-                    let label = match locale {
-                        Locale::En => format!("Check {} input rows", counts[0]),
-                        Locale::Vi => format!("Xem {} hàng đầu vào", counts[0]),
-                    };
-                    return in_memory_run::pressed(
-                        Parts::new(theme, Density::Compact)
-                            .button("result-check", Button::Quiet, label, None)
-                            .debug_selector(|| "result-check".into()),
-                        cx,
-                        move |s, w, c| s.choose_check(2, identity, w, c),
-                    )
-                    .into_any_element();
-                }
                 let output = results.output_title(check.output, locale);
                 let back = Parts::new(theme, Density::Compact).button(
                     "return-output",
@@ -705,7 +695,7 @@ impl Studio {
                     .flex()
                     .flex_1()
                     .items_center()
-                    .gap_3()
+                    .gap(px(6.))
                     .min_w_0()
                     .children(answers)
                     .children(source)
@@ -727,7 +717,7 @@ impl Studio {
                                 locale.label(Msg::Source("Copy", "Sao chép")),
                                 None,
                             );
-                            in_memory_run::pressed(button, cx, move |s, _, c| {
+                            in_memory_run::pressed(button.px_1(), cx, move |s, _, c| {
                                 if s.results.as_ref().is_some_and(|r| {
                                     r.identity == identity
                                         && r.item == item
@@ -783,6 +773,31 @@ impl Studio {
                     s.choose_results_page(*page, w, c);
                 }
             }));
+        let check_input = results
+            .check
+            .as_ref()
+            .filter(|check| {
+                results.page == Page::Results
+                    && results.item == Some(Item::Output(check.output))
+                    && !self.last_run_is_old()
+                    && self.last_width >= 1000
+            })
+            .map(|check| {
+                let counts = check.counts();
+                let identity = results.identity;
+
+                let label = match locale {
+                    Locale::En => format!("Check {} input rows", counts[0]),
+                    Locale::Vi => format!("Xem {} hàng đầu vào", counts[0]),
+                };
+                in_memory_run::pressed(
+                    Parts::new(theme, Density::Compact)
+                        .button("result-check", Button::Quiet, label, None)
+                        .debug_selector(|| "result-check".into()),
+                    cx,
+                    move |s, w, c| s.choose_check(2, identity, w, c),
+                )
+            });
         let filters = results
             .check
             .as_ref()
@@ -800,7 +815,7 @@ impl Studio {
                     Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
                 };
                 use crate::ui::form_controls::field::{segment, segment_track};
-                let tabs = segment_track(theme, div().flex().items_center()).children(
+                segment_track(theme, div().flex().items_center()).children(
                     words
                         .into_iter()
                         .zip(counts)
@@ -822,8 +837,7 @@ impl Studio {
                                 move |s, w, c| s.choose_check(i, identity, w, c),
                             )
                         }),
-                );
-                tabs
+                )
             });
         let tone = if results.went_on() {
             theme.warning
@@ -840,6 +854,7 @@ impl Studio {
             .px_3()
             .h(px(38.))
             .child(tabs)
+            .children(check_input)
             .children(filters)
             .child(
                 div()
