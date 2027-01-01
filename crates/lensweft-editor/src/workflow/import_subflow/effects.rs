@@ -40,7 +40,7 @@ pub(super) fn effects(
         | ("data.extract_json", 1 | 2)
         | ("data.filter", 1 | 2)
         | ("data.group", 1 | 2)
-        | ("data.join", 1 | 2 | 3)
+        | ("data.join", 1..=3)
         | ("data.lookup", 1 | 2)
         | ("data.map_columns", 1 | 2)
         | ("data.parse_json", 1)
@@ -89,7 +89,7 @@ pub(super) fn effects(
         | ("text.split", 1)
         | ("text.substring", 1)
         | ("text.trim", 1)
-        | ("var.set", 1 | 2 | 3) => &[],
+        | ("var.set", 1..=3) => &[],
         ("browser.assert", 1)
         | ("browser.back", 1)
         | ("browser.check", 1)
@@ -183,7 +183,7 @@ pub(super) fn effects(
         ("file.move", 1) => &[ReadFiles, WriteFiles, DeleteFiles],
         ("file.rename", 1 | 2) => &[WriteFiles, DeleteFiles],
         ("http.download", 1) => &[CallWebServers, WriteFiles],
-        ("http.request", 1 | 2 | 3) => &[CallWebServers],
+        ("http.request", 1..=3) => &[CallWebServers],
         ("image.capture_region", 1)
         | ("image.capture_window", 1)
         | ("image.exists", 1)
