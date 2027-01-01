@@ -301,6 +301,15 @@ fn mounted_wave(app: &mut TestAppContext) {
             });
         }
         settle(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.form_bounds(w).size.width, px(340.), "{name}");
+            assert_eq!(
+                s.document.editable().unwrap().editor().undo_depth(),
+                0,
+                "{name}"
+            );
+        });
         if let Some(dir) = &out {
             let image = cx.update(|w, _| w.render_to_image()).unwrap();
             image.save(dir.join(format!("wave-{name}.png"))).unwrap();
