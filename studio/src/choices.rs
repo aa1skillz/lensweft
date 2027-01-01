@@ -122,8 +122,12 @@ impl Choices {
         })
     }
 
+    pub(super) fn forget_direction(&mut self, workflow: &str) {
+        self.directions.retain(|(key, _)| key != workflow);
+    }
+
     pub(super) fn remember_direction(&mut self, workflow: String, direction: Orientation) {
-        self.directions.retain(|(key, _)| *key != workflow);
+        self.forget_direction(&workflow);
         self.directions
             .insert(0, (workflow, direction == Orientation::Horizontal));
         self.directions.truncate(Self::RECENT);

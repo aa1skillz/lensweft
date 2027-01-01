@@ -56,7 +56,7 @@ impl Studio {
         ]
         .map(|(key, direction, words)| {
             let label = self.locale.label(words);
-            let active = current == Some(direction);
+            let active = current == Some(direction) && self.flow_shape() != Some(Cmd::Horizontal);
             ui::parts::Parts::new(theme, ui::parts::Density::Compact)
                 .segment(key, label, active)
                 .flex_auto()
@@ -80,7 +80,7 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        if draft.direction() == direction {
+        if draft.direction() == direction && self.flow_shape() != Some(Cmd::Horizontal) {
             return;
         }
         let key = draft.document().id().as_str().to_owned();
@@ -143,16 +143,10 @@ impl Studio {
 
     /// How wide a row of steps is. None: they stand on one line.
     pub(in super::super) fn row_width(&self, draft: &Draft, shell: &Shell) -> Option<f32> {
-        let rows = draft.direction() == Orientation::Horizontal && !self.choices.one_line;
-        // A little less than the canvas, so a full row never asks for a bar.
-        rows.then(|| {
-            let width = self.graph_viewport_with_overview(shell).0 - 1.;
-            if draft.canvas_direction.is_some() && draft.root().nodes.len() <= 12 {
-                width / 0.8
-            } else {
-                width
-            }
-        })
+        (draft.direction() == Orientation::Horizontal
+            && draft.canvas_direction.is_none()
+            && !self.choices.one_line)
+            .then(|| self.graph_viewport_with_overview(shell).0 - 1.)
     }
 
     /// The flowchart as it is painted.
@@ -186,7 +180,11 @@ impl Studio {
         let draft = self.document.editable()?;
         Some(match draft.direction() {
             Orientation::Vertical => Cmd::Vertical,
-            Orientation::Horizontal if self.choices.one_line => Cmd::OneLine,
+            Orientation::Horizontal
+                if draft.canvas_direction.is_some() || self.choices.one_line =>
+            {
+                Cmd::OneLine
+            }
             Orientation::Horizontal => Cmd::Horizontal,
         })
     }
@@ -198,6 +196,16 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let settled = !self.file_busy && !self.form_waits(cx) && self.property.is_none();
+        if settled
+            && !one_line
+            && let Some(draft) = self.document.editable_mut()
+            && draft.canvas_direction.take().is_some()
+        {
+            let key = draft.document().id().as_str().to_owned();
+            self.choose(|choices| choices.forget_direction(&key));
+            self.navigation.direction_margin = Default::default();
+            self.scroll.set_offset(Default::default());
+        }
         if settled && self.choices.one_line != one_line {
             self.choose(|choices| choices.one_line = one_line);
             // The old place means nothing in the new shape.
@@ -329,6 +337,7 @@ mod tests {
         let (studio, cx) = open(cx, false);
         cx.update(|w, _| w.activate_window());
         cx.run_until_parked();
+        studio.update(cx, |s, _| s.choices.one_line = false);
         let key = "node-wide-1";
         let center = |cx: &mut VisualTestContext| {
             studio.read_with(cx, |s, _| {
@@ -359,6 +368,7 @@ mod tests {
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.direction(), direction);
+                assert!(s.navigation.rows.get().is_none());
                 assert_eq!(draft.editor().orientation(), Orientation::Vertical);
                 assert_eq!(s.choices.direction("wide"), Some(direction));
                 assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("wide-1"));
