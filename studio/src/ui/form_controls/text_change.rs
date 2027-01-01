@@ -56,8 +56,8 @@ fn change(text: &str, rule: Option<(&str, &str)>) -> Option<(Marked, Marked)> {
             let gap = &text[end..at];
             before.add(gap, false)?;
             after.add(gap, false)?;
-            before.add(from, true)?;
-            after.add(to, true)?;
+            before.add(from, from != to)?;
+            after.add(to, from != to)?;
             end = at + from.len();
         }
         before.add(&text[end..], false)?;
@@ -221,6 +221,9 @@ pub(super) fn render(
     } else {
         None
     };
-    let output = form.made_words(cx).unwrap_or_default();
+    let output = form
+        .made_words(cx)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| locale.label(Msg::Source("Text", "Văn bản")).to_owned());
     Some(stage(source, rule, &output, locale, theme).into_any_element())
 }
