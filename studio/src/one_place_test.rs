@@ -643,6 +643,51 @@ fn stale_place(studio: &Studio) -> &'static str {
     refused.err().expect("an old place is refused")
 }
 
+/// The place after the chosen step is named by a drop like any other one: it
+/// can be out of date, and it wins over the place of the form that adds.
+#[gpui::test]
+fn a_drop_after_the_chosen_step_is_still_a_drop(app: &mut TestAppContext) {
+    let (studio, cx) = open(app);
+    card(&studio, cx, "node-a");
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable().unwrap();
+        // The gap was drawn again after the drag began.
+        let (old, place) = (
+            draft.document().revision() - 1,
+            draft.target_after_selection(),
+        );
+        s.configure_library_entry(&LOG, old, Some(place), w, c);
+    });
+    frame(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(!s.picker.as_ref().is_some_and(Picker::adds));
+        assert!(s.error);
+        assert_eq!(s.status_text().as_ref(), stale_place(s));
+    });
+
+    let drop = |studio: &Entity<Studio>, cx: &mut VisualTestContext, start: bool| {
+        studio.update_in(cx, |s, w, c| {
+            let draft = s.document.editable().unwrap();
+            let place = match start {
+                true => draft.root().target(0),
+                false => draft.target_after_selection(),
+            };
+            let revision = draft.document().revision();
+            s.configure_library_entry(&LOG, revision, Some(place), w, c);
+        });
+        frame(cx);
+    };
+    drop(&studio, cx, true);
+    drop(&studio, cx, false);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let after = draft.target_after_selection().slot;
+        assert_ne!(after, draft.root().target(0).slot);
+        let picker = s.picker.as_ref().filter(|picker| picker.adds());
+        assert_eq!(picker.expect("a form that adds").target.slot, after);
+    });
+}
+
 /// Every drop over an open form, whatever the form holds: a place that is not
 /// there any more says so, and the step never goes to another one.
 #[gpui::test]
@@ -669,7 +714,7 @@ fn a_named_place_is_the_one_or_says_why_not(app: &mut TestAppContext) {
                     draft.insert(&end, &LOG, "late").unwrap();
                     draft.selected = before;
                 }
-                s.configure_library_entry(&LOG, revision, place, w, c);
+                s.configure_library_entry(&LOG, revision, Some(place), w, c);
             });
             frame(cx);
         };
