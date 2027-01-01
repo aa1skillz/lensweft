@@ -841,6 +841,7 @@ pub struct WorkflowDocument {
     revision: u64,
     variables: Box<Variables>,
     body: Vec<Node>,
+    is_subflow: bool,
     subflows: Vec<Subflow>,
     callable: Vec<Signature>,
 }
@@ -866,6 +867,11 @@ impl WorkflowDocument {
 
     pub fn variables(&self) -> &[Variable] {
         &self.variables.ordered
+    }
+
+    /// A subflow receives its inputs from a caller in the workflow.
+    pub fn is_subflow(&self) -> bool {
+        self.is_subflow
     }
 
     pub fn with_variables(
@@ -947,6 +953,7 @@ impl WorkflowDocument {
             revision,
             body,
             variables,
+            is_subflow: subflow,
             subflows,
             callable,
         };

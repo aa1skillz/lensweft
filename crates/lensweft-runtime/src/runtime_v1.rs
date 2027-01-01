@@ -1061,7 +1061,11 @@ fn all_variables(document: &WorkflowDocument) -> HashMap<&Id, &Variable> {
 /// The field whose saved value makes every run refuse this step, whatever its
 /// inputs, files and columns are.
 pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'static str> {
-    if !registry::has_limited_options(action.id(), action.version()) {
+    let profile = (action.id(), action.version());
+    if let Some(field) = refused_structured_input(document, action, profile) {
+        return Some(field);
+    }
+    if !registry::has_limited_options(profile.0, profile.1) {
         return None;
     }
     let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
@@ -1069,6 +1073,60 @@ pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'
         Err(Failure::UnsupportedOption(field)) => Some(field),
         _ => None,
     }
+}
+
+fn refused_structured_input(
+    document: &WorkflowDocument,
+    action: &Action,
+    profile: (&str, u32),
+) -> Option<&'static str> {
+    if document.is_subflow()
+        || !(is_supported(profile.0, profile.1) || needs_python(profile.0, profile.1))
+    {
+        return None;
+    }
+    let Action::Catalog(step) = action else {
+        return None;
+    };
+    let refused = |id: &Id| {
+        document.variables().iter().any(|variable| {
+            &variable.id == id
+                && variable.scope == Scope::Input
+                && structured_host_type(variable.ty)
+        })
+    };
+    let bindings = step.bindings();
+    for (key, input) in &bindings.inputs {
+        if matches!(input, Input::Variable(source) if refused(source)) {
+            let entry = lensweft_catalog::resolve(profile.0, Some(profile.1)).ok()?;
+            let lensweft_catalog::Kind::Action(descriptor) = &entry.kind else {
+                return None;
+            };
+            return descriptor
+                .fields
+                .iter()
+                .find(|field| field.key == key)
+                .map(|field| field.key);
+        }
+    }
+    if step.message_parts().is_some_and(|parts| {
+        parts
+            .iter()
+            .filter_map(lensweft_editor::MessagePart::reference)
+            .any(|(source, _)| refused(source))
+    }) {
+        return Some("message");
+    }
+    lensweft_editor::script::script_step_for(profile, bindings)
+        .filter(|script| script.inputs.iter().any(|given| refused(&given.variable)))
+        .map(|_| "script")
+}
+
+fn structured_host_type(kind: Scalar) -> bool {
+    matches!(
+        kind,
+        Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
+    )
 }
 
 struct Planner<'a, 'b> {
@@ -1125,10 +1183,7 @@ impl<'a> Planner<'a, '_> {
         }
         // A subflow gets each of its inputs from the call, whatever its type.
         if variable.scope == Scope::Input && self.calls == 0 {
-            if matches!(
-                kind,
-                Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
-            ) {
+            if structured_host_type(kind) {
                 return Err(Failure::InvalidBinding);
             }
             self.host_refs.insert(source.clone());

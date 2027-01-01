@@ -641,6 +641,13 @@ fn runtime_v1_admits_regex_but_refuses_a_host_record_binding() {
         } else {
             assert_eq!(report.terminal, Terminal::Rejected(Failure::InvalidBinding));
             assert_eq!(report.rejected_node, Some(id("candidate")));
+            let lensweft_editor::Node::Action { action, .. } = &document.body()[1] else {
+                panic!("expected the Format step");
+            };
+            assert_eq!(
+                lensweft_runtime::runtime_v1::refused_option(document, action),
+                Some("values")
+            );
             assert!(report.events.is_empty());
             assert!(report.outputs.is_empty());
             assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
