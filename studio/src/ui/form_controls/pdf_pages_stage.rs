@@ -258,7 +258,10 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("pdf.extract_pages");
     draw(cx);
-    crate::studio::predicate_test::click(cx, "library-pdf.extract_pages");
+    let extract = cx
+        .debug_bounds("library-pdf.extract_pages")
+        .expect("Actions shows Extract PDF pages");
+    library::double_click(cx, extract.center());
     draw(cx);
     studio.update_in(cx, |s, w, c| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
@@ -276,6 +279,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
                 .update(c, |text, c| text.restore_value(words, w, c));
         }
         w.focus(&form.rows[3].focus, c);
+        form.reveal_focus(w, c);
         c.notify();
     });
     draw(cx);
