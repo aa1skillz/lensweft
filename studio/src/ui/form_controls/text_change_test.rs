@@ -354,6 +354,7 @@ fn mounted_wave(app: &mut TestAppContext) {
             _ => "scalar-stage",
         };
         assert!(cx.debug_bounds(selector).is_some(), "{id}");
+        assert!(cx.debug_bounds("draft-menu").is_some(), "draft menu {id}");
         if name == "both" {
             for (body, data) in [
                 ("segments-body-0", "logic-data-0"),

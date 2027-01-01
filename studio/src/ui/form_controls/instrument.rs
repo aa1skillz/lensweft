@@ -56,6 +56,7 @@ pub(in crate::studio::file_form) fn prepare(
 }
 
 pub(super) struct Instrument<'a, 'b> {
+    pub window: &'a Window,
     pub studio: &'a Studio,
     pub form: &'a BindingForm,
     pub locale: Locale,
@@ -123,7 +124,7 @@ impl Instrument<'_, '_> {
                     cx,
                 );
                 controls = controls.child(data.flex_none().w(px(26.)).when(
-                    !form.list_is_open(i),
+                    !form.list_is_open(i) && !row.focus.is_focused(self.window),
                     |d| {
                         d.opacity(0.)
                             .group_hover("logic-operand", |d| d.opacity(1.))

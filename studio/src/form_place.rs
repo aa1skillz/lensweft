@@ -207,8 +207,8 @@ impl Studio {
         if self.shows_step_form()
             || picker.searching()
             || !ui::studio_kit_ready(cx)
-            || picker.saved_table.is_some()
-            || matches!(&picker.phase,Phase::Bindings(f) if f.of_step())
+            || !picker.adds()
+            || !picker.offers_commit()
         {
             return None;
         }

@@ -63,6 +63,7 @@ pub(super) fn render(
         theme,
     };
     let ui = instrument::Instrument {
+        window,
         studio,
         form,
         locale,
