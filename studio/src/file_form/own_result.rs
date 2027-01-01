@@ -279,7 +279,7 @@ impl Studio {
                 .px_2()
                 .gap_1()
                 .border_0()
-                .rounded_md()
+                .rounded(px(metrics::CHIP_RADIUS))
                 .bg(rgb(tone.fill))
                 .text_color(rgb(tone.ink))
                 .child(icon.glyph(tone.ink))
@@ -295,7 +295,12 @@ impl Studio {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_color(rgb(theme.muted)).child(title))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-heading-{index}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -343,7 +348,7 @@ impl Studio {
                                 .flex_none()
                                 .flex()
                                 .items_center()
-                                .rounded_md()
+                                .rounded(px(metrics::CHIP_RADIUS))
                                 .bg(rgb(tone.fill))
                                 .pl_2()
                                 .child(icon.glyph(tone.ink))
