@@ -905,7 +905,7 @@ enum NodePresentation {
 
 /// Cards this far outside the window are drawn already, so that scrolling
 /// always meets a whole card.
-const AWAY: f32 = 400.;
+const AWAY: f32 = 160.;
 
 struct JsonTextEditPin {
     // A new Open may reuse workflow, revision and node IDs.
@@ -1073,6 +1073,8 @@ struct CanvasControl {
     /// Where a step goes that is added or pasted here.
     target: Option<Target>,
 }
+
+type DistantControl = (Rc<Cell<Bounds<Pixels>>>, Bounds<Pixels>);
 
 impl CanvasControl {
     fn new(node: Option<&lensweft_editor::Id>, focus: FocusHandle) -> Self {
@@ -4930,6 +4932,7 @@ impl Studio {
             .collect();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
+        let mut distant = Vec::new();
         let items = graph.items.into_iter().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
@@ -4976,7 +4979,7 @@ impl Studio {
                 _ => {}
             }
             if far(item.origin, item.size)
-                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), cx)
+                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), &mut distant, cx)
             {
                 if let Kind::Node(node, _) = item.kind {
                     authored_ordinal += 1;
@@ -5159,6 +5162,22 @@ impl Studio {
                 }))
                 .into_any_element()
         });
+        let items = items.collect::<Vec<_>>();
+        // The same world origin serves every distant Tab stop. Publish their
+        // bounds in one prepaint instead of laying out a canvas inside each.
+        let locations = (!distant.is_empty()).then(|| {
+            canvas(
+                move |bounds, _, _| {
+                    for (slot, rect) in distant {
+                        slot.set(Bounds::new(rect.origin + bounds.origin, rect.size));
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element()
+        });
         Self::flowchart_frame(
             graph.size,
             z,
@@ -5167,6 +5186,7 @@ impl Studio {
                 .chain(tables)
                 .chain(beside)
                 .chain(items)
+                .chain(locations)
                 .chain(dots)
                 .chain(tags),
         )
@@ -5179,6 +5199,7 @@ impl Studio {
         &self,
         kind: &Kind<'_>,
         ((x, y), (w, h)): ((f32, f32), (f32, f32)),
+        distant: &mut Vec<DistantControl>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let (key, node, target) = match kind {
@@ -5193,19 +5214,30 @@ impl Studio {
             }
             _ => return None,
         };
+        let mut controls = self.canvas_controls.borrow_mut();
         let place = div().id(SharedString::from(key.clone()));
-        let (place, control) = self.canvas_control_on(place, key.clone(), node, cx);
+        let control = controls
+            .entry(key)
+            .or_insert_with(|| CanvasControl::new(node, cx.focus_handle().tab_stop(true)));
         if !self.faces.reader.passes(Some(&control.focus)) {
             return None;
         }
-        if let Some(target) = target
-            && let Some(control) = self.canvas_controls.borrow_mut().get_mut(&key)
-        {
-            control.target = Some(target.clone());
-        }
-        // The bounds of a card are those within its edge.
-        let place = place.border_1().absolute().left(px(x)).top(px(y));
-        Some(place.w(px(w)).h(px(h)).into_any_element())
+        control.drawn = true;
+        control.target = target.cloned();
+        distant.push((
+            control.bounds.clone(),
+            Bounds::new(point(px(x + 1.), px(y + 1.)), size(px(w - 2.), px(h - 2.))),
+        ));
+        Some(
+            place
+                .track_focus(&control.focus)
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .into_any_element(),
+        )
     }
 
     fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {

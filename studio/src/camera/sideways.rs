@@ -365,6 +365,7 @@ mod tests {
     #[gpui::test]
     fn canvas_direction_holds_the_chosen_card_without_editing(cx: &mut TestAppContext) {
         let (studio, cx) = open(cx, false);
+        cx.simulate_resize(size(px(1600.), px(900.)));
         cx.update(|w, _| w.activate_window());
         cx.run_until_parked();
         studio.update(cx, |s, _| s.choices.one_line = false);
@@ -398,6 +399,12 @@ mod tests {
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.direction(), direction);
+                let first = s.canvas_controls.borrow()["node-wide-0"].bounds.get();
+                let view = s.clear_view();
+                assert!(
+                    view.contains(&first.origin) && view.contains(&first.bottom_right()),
+                    "{first:?} in {view:?}"
+                );
                 assert!(s.navigation.rows.get().is_none());
                 assert_eq!(draft.editor().orientation(), Orientation::Vertical);
                 assert_eq!(s.choices.direction("wide"), Some(direction));
