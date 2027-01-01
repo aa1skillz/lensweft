@@ -284,9 +284,10 @@ impl Studio {
                 .text_color(rgb(tone.ink))
                 .child(icon.glyph(tone.ink))
                 .child(div().min_w_0().truncate().child(value.clone()))
-                .child(Icon::Down.glyph(tone.ink));
+                .child("⌄");
             return Some(
                 field_anatomy::row()
+                    .mt(px(10.))
                     .debug_selector(move || format!("r4-config-field-row-{index}"))
                     .child(
                         div()
@@ -321,6 +322,7 @@ impl Studio {
         let name = own.name.read(cx).value().to_owned();
         Some(
             field_anatomy::row()
+                .mt(px(10.))
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
                 .child(
                     div()
@@ -408,7 +410,7 @@ impl Studio {
                 .p_0()
                 .border_0()
                 .bg(gpui::transparent_black())
-                .child(Icon::Down.glyph(theme.muted));
+                .child("⌄");
             let owner = cx.entity().downgrade();
             let change = owner.clone();
             return Some(
