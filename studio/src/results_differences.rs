@@ -1146,13 +1146,17 @@ impl RenderOnce for KeyedGrid {
             table.col_selectable = true;
             let grid = table.delegate_mut();
             let width = self.room.floor() as i32;
-            if width > 0 && grid.fitted != Some(width) && grid.facts.pairs.len() == 1 {
+            // Kit virtualizes headers using the previous viewport. Invalidate
+            // that range on expansion even when the columns keep their widths.
+            if width > 0 && grid.fitted != Some(width) {
                 grid.fitted = Some(width);
-                let extra = ((self.room - grid.natural.iter().sum::<f32>() - 12.)
-                    / grid.natural.len() as f32)
-                    .floor()
-                    .max(0.);
-                grid.widths = grid.natural.iter().map(|w| w + extra).collect();
+                if grid.facts.pairs.len() == 1 {
+                    let extra = ((self.room - grid.natural.iter().sum::<f32>() - 12.)
+                        / grid.natural.len() as f32)
+                        .floor()
+                        .max(0.);
+                    grid.widths = grid.natural.iter().map(|w| w + extra).collect();
+                }
                 table.refresh(cx);
             }
         });

@@ -580,3 +580,54 @@ fn results_compare_keeps_four_numeric_rows_above_the_footer(app: &mut gpui::Test
         }
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn wide_comparison_headers_follow_the_full_view(app: &mut gpui::TestAppContext) {
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let mut node = comparison("different");
+    let values = &mut node["inputs"]["options"]["value"]["value"]["values"];
+    let mut header = vec!["key".to_owned()];
+    let mut row = vec!["0002".to_owned()];
+    let mut pairs = Vec::new();
+    for i in 2..14 {
+        let mut pair = values[0].clone();
+        let name = format!("Remaining balance after payment {i}");
+        for side in ["left", "right"] {
+            pair[side]["column_id"] = json!(format!("column_p_{i:016x}:{name}"));
+            pair[format!("{side}_name")] = json!(format!("{side} {i}"));
+        }
+        pair["label"] = json!(name);
+        pairs.push(pair);
+        header.push(name);
+        row.push(i.to_string());
+    }
+    *values = json!(pairs);
+    let a = format!("{}\n{}\n", header.join(","), row.join(","));
+    let b = a.replace("0002,2,", "0002,3,");
+    let (draft, report) = fixture(&a, &b, vec![node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let (studio, cx) = report_window(app, draft, report);
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    }
+    draw(cx);
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    draw(cx);
+    if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(dir).join("wide-comparison.png"))
+            .unwrap();
+    }
+    let full = cx.debug_bounds("result-full-table").unwrap();
+    let right = (0..14)
+        .filter_map(|i| {
+            let id: &'static str = format!("difference-head-{i}").leak();
+            cx.debug_bounds(id).map(|head| head.right())
+        })
+        .max()
+        .unwrap();
+    assert!(right >= full.right() - gpui::px(40.), "{right:?} {full:?}");
+}
