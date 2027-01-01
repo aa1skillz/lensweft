@@ -1,0 +1,212 @@
+//! The PDF stage edits the existing literal draft and uses the same file picker,
+//! collision binding and output row as the binding form.
+use super::*;
+use crate::ui::{
+    form_controls::file_stage,
+    parts::{Button as PartButton, Density, Parts},
+};
+use crate::{studio::commands, style::Family};
+
+pub(super) fn render(
+    studio: &Studio,
+    form: &BindingForm,
+    locale: Locale,
+    theme: Theme,
+    window: &Window,
+    cx: &Context<Studio>,
+    errors: Errors<'_>,
+) -> Option<AnyElement> {
+    if !ui::studio_kit_ready(cx) || !form.insertion_rows() {
+        return None;
+    }
+    let [source, pages, destination, collision, ..] = form.rows.as_slice() else {
+        return None;
+    };
+    let source = source.literal()?;
+    let pages = pages.literal()?;
+    let destination = destination.literal()?;
+    let parts = Parts::new(theme, Density::Compact);
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let file = |at, field: &Entity<TextInput>, label| {
+        let text = field.read(cx);
+        let value = text.value();
+        let focus = text.focus_handle(cx);
+        let focus_edit = focus.clone();
+        let preview = div()
+            .id(("pdf-file", at))
+            .flex_1()
+            .min_w_0()
+            .role(Role::Button)
+            .track_focus(&focus)
+            .aria_label(format!("{label} · {value}"))
+            .tooltip(commands::tip(theme, value))
+            .on_click(move |_, w, c| {
+                w.focus(&focus_edit, c);
+                w.refresh();
+            })
+            .child(file_stage::tile(value, "", theme));
+        let key = form.rows[at].field.key;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(parts.caption(label))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when_else(
+                        value.is_empty() || focus.is_focused(window),
+                        |row| row.child(div().flex_1().min_w_0().child(field.clone())),
+                        |row| row.child(preview),
+                    )
+                    .children(studio.path_browse_button(form, at, theme, cx)),
+            )
+            .children(form.path_browse.note(at, theme))
+            .children(errors.at(key))
+    };
+    let text = pages.read(cx);
+    let raw = text.value();
+    let parsed =
+        (!text.is_composing() && !raw.is_empty()).then(|| typed_editors::pdf_page_lines(raw));
+    let tone = theme.tone(Family::File);
+    let mut chips = div().flex().flex_wrap().gap_1();
+    if let Some(Ok(list)) = &parsed {
+        for (at, &page) in list.pages().iter().take(12).enumerate() {
+            let field = pages.clone();
+            let remove = match locale {
+                Locale::En => format!("Remove page {page}"),
+                Locale::Vi => format!("Bỏ trang {page}"),
+            };
+            let page_chip = parts
+                .button(("pdf-page-remove", at), PartButton::Quiet, "", None)
+                .aria_label(remove.clone())
+                .tooltip(commands::tip(theme, &remove))
+                .bg(rgb(tone.fill))
+                .text_color(rgb(tone.ink))
+                .child(format!("{page}  ×"))
+                .on_click(move |_, w, c| {
+                    field.update(c, |draft, c| {
+                        let Ok(list) = typed_editors::pdf_page_lines(draft.value()) else {
+                            return;
+                        };
+                        let raw = list
+                            .pages()
+                            .iter()
+                            .filter(|&&n| n != page)
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        draft.restore_value(&raw, w, c);
+                    });
+                });
+            chips = chips.child(page_chip);
+        }
+        if list.pages().len() > 12 {
+            let more = list.pages().len() - 12;
+            chips = chips.child(parts.caption(match locale {
+                Locale::En => format!("and {more} more"),
+                Locale::Vi => format!("và {more} trang nữa"),
+            }));
+        }
+    }
+    let policy = say("If it exists", "Nếu tệp đã có");
+    let stop = say("Stop", "Dừng");
+    let decision = if collision.index == 0 {
+        let focus = collision.focus.clone();
+        parts
+            .button(
+                "pdf-extract-collision-policy",
+                PartButton::Quiet,
+                stop,
+                None,
+            )
+            .track_focus(&collision.focus)
+            .key_context("ActivateChoice")
+            .aria_label(format!("{policy} · {stop}"))
+            .on_action(cx.listener({
+                let focus = focus.clone();
+                move |studio, _: &ActivateChoice, w, c| {
+                    studio.stage_binding_choice(
+                        3,
+                        &focus,
+                        BindingChoiceIntent::Pick(one_field::Picked::Fixed(1)),
+                        w,
+                        c,
+                    );
+                }
+            }))
+            .on_click(cx.listener(move |studio, _, w, c| {
+                studio.stage_binding_choice(
+                    3,
+                    &focus,
+                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(1)),
+                    w,
+                    c,
+                );
+            }))
+            .into_any_element()
+    } else {
+        parts.caption(stop).into_any_element()
+    };
+    let count = parsed
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(|list| {
+            let count = locale.quantity(list.pages().len());
+            match locale {
+                Locale::En => format!("{count} selected"),
+                Locale::Vi => format!("Đã chọn {count} trang"),
+            }
+        });
+    Some(
+        div()
+            .id("pdf-pages-stage")
+            .debug_selector(|| "pdf-pages-stage".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(file(0, source, say("PDF file", "Tệp PDF")))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(count.map(|count| {
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(tone.ink))
+                            .child(count)
+                    }))
+                    .child(parts.caption(say("Pages in this order", "Thứ tự trang")))
+                    .child(chips)
+                    .child(pages.clone())
+                    .children(errors.at("pages").or_else(|| {
+                        matches!(parsed, Some(Err(_))).then(|| {
+                            div()
+                                .text_color(rgb(theme.danger))
+                                .text_size(px(metrics::CAPTION))
+                                .child(say(
+                                    "Enter distinct pages or ranges, such as 2, 4–6.",
+                                    "Nhập các trang hoặc khoảng trang khác nhau, ví dụ 2, 4–6.",
+                                ))
+                                .into_any_element()
+                        })
+                    })),
+            )
+            .child(file(2, destination, say("Save to", "Lưu vào")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(parts.caption(policy))
+                    .child(decision),
+            )
+            .children(errors.at("collision"))
+            .into_any_element(),
+    )
+}

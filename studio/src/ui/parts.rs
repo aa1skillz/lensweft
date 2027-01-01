@@ -331,6 +331,20 @@ impl<'a> Parts<'a> {
         self.choice_field_of(id, label, value, shown, open)
     }
 
+    pub fn quiet_choice_field(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        value: SharedString,
+        open: bool,
+    ) -> Stateful<Div> {
+        let shown = div().min_w_0().truncate().child(value.clone());
+        self.choice_field_of(id, label, value, shown, open)
+            .border_color(gpui::transparent_black())
+            .bg(gpui::transparent_black())
+            .px_0()
+    }
+
     /// The same for a value whose end matters. It takes up to three lines where
     /// one is too short.
     pub fn whole_choice_field(

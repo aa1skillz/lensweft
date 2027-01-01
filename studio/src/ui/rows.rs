@@ -4,7 +4,7 @@
 use super::KIT_SURFACE;
 use crate::{
     catalog::{Locale, Msg},
-    style::metrics,
+    style::{Theme, metrics},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -467,6 +467,44 @@ impl RowsView {
             two_lines: false,
             locale,
         }
+    }
+
+    /// Show a bounded sample in settings. The full grid holds the remaining columns and rows.
+    pub(crate) fn sample(&self, theme: Theme, cx: &App) -> Div {
+        let grid = self.table.read(cx).delegate();
+        let count = grid.rows.as_ref().map_or(grid.cells.count(), Vec::len);
+        let cells = |row: Option<usize>| {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .h(px(25.))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .when(row.is_none(), |line| line.font_weight(FontWeight::SEMIBOLD))
+                .children(grid.names.iter().take(4).enumerate().map(|(col, name)| {
+                    let words = row.map_or_else(
+                        || name.clone(),
+                        |row| one_line(&grid.shown(row, col)).into(),
+                    );
+                    div()
+                        .flex_basis(px(0.))
+                        .flex_grow(1.)
+                        .min_w_0()
+                        .px_2()
+                        .truncate()
+                        .when(grid.numbers[col], |cell| cell.text_right())
+                        .child(words)
+                }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .overflow_hidden()
+            .text_size(px(metrics::CAPTION))
+            .child(cells(None))
+            .children((0..count.min(3)).map(|row| cells(Some(row))))
     }
 
     /// Says under the name of each column which table it is from.

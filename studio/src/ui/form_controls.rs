@@ -1,6 +1,8 @@
 //! Presentation only. The enclosing form owns binding admission, drafts and commands.
 
 pub(crate) mod field;
+pub(crate) mod file_stage;
+pub(crate) mod save_as;
 
 use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
 
@@ -41,11 +43,13 @@ pub(crate) enum Stage {
     Compare,
     TextChange,
     Scalar,
+    PdfPages,
     Compact,
 }
 
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
+        ("pdf.extract_pages", 1) => Stage::PdfPages,
         ("text.trim" | "text.replace", 1) => Stage::TextChange,
         (
             "boolean.and" | "boolean.or" | "boolean.not" | "number.add" | "number.subtract"

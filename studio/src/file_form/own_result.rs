@@ -2,7 +2,7 @@
 //! and one line says so; a value that is there already is the exception.
 use super::*;
 
-const TITLE: Msg = Msg::Source("Save the result as", "Lưu kết quả với tên");
+use crate::ui::form_controls::save_as;
 
 /// What the result of an action is called when nobody says otherwise.
 pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
@@ -128,7 +128,7 @@ impl NewLocal {
             TextInput::single_line(theme, "", hint, cx)
                 .result_name()
                 .with_offered_value(&name)
-                .with_accessible_name(locale.label(TITLE).into())
+                .with_accessible_name(locale.label(save_as::TITLE).into())
         });
         Some(Self {
             declaration,
@@ -236,39 +236,28 @@ impl Studio {
         let locale = ui.1;
         let several = form.rows.iter().filter(|row| row.active_local().is_some());
         let title = match several.count() {
-            1 => locale.label(TITLE).to_owned(),
-            _ => match locale {
+            1 => None,
+            _ => Some(match locale {
                 Locale::En => format!("Save the {} as", name.to_lowercase()),
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
-            },
+            }),
         };
         let width = (own.name.read(cx).value().chars().count() as f32 * 8. + 26.).clamp(84., 172.);
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
-                .child(
+                .child(save_as::row(
+                    locale,
+                    title,
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_color(rgb(ui.0.muted))
-                                .debug_selector(move || format!("own-result-title-{index}"))
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .w(px(width))
-                                .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                                .debug_selector(move || format!("r4-config-local-name-{index}"))
-                                .child(own.name.clone()),
-                        ),
-                )
+                        .relative()
+                        .flex_none()
+                        .w(px(width))
+                        .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
+                        .debug_selector(move || format!("r4-config-local-name-{index}"))
+                        .child(own.name.clone()),
+                    ui.0,
+                ))
                 .children(self.result_switch(index, form, ui, cx)),
         )
     }

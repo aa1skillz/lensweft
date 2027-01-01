@@ -245,8 +245,8 @@ pub(super) const CONFIRM_TIMEOUT_REQUIRED: Msg = Msg::Source(
 );
 
 pub(super) const PDF_PAGE_LINES_REQUIRED: Msg = Msg::Source(
-    "Enter 1–256 distinct page numbers from 1 to 1,000,000, one per line in the required order.",
-    "Nhập 1–256 số trang khác nhau từ 1 đến 1.000.000, mỗi dòng một số theo thứ tự cần dùng.",
+    "Enter 1–256 distinct pages from 1 to 1,000,000. Use commas or separate lines, and ranges such as 4–6.",
+    "Nhập 1–256 trang khác nhau từ 1 đến 1.000.000. Dùng dấu phẩy hoặc xuống dòng, và khoảng như 4–6.",
 );
 
 const BOUNDED_FILE_PATH_REQUIRED: Msg = Msg::Source(
@@ -259,25 +259,44 @@ pub(super) const PDF_FOLDER_REQUIRED: Msg = Msg::Source(
     "Nhập đường dẫn thư mục. Đường dẫn quá dài sẽ không dùng được.",
 );
 
-/// This is a display notation only: the Editor owns typed List validation and wire.
-fn pdf_page_lines(value: &str) -> Result<PdfPageList, Msg> {
-    // Bound staging before allocating the vector (256 lines of seven digits).
+/// The Editor owns typed List validation and wire. The draft also accepts ranges.
+pub(super) fn pdf_page_lines(value: &str) -> Result<PdfPageList, Msg> {
+    let wrong = PDF_PAGE_LINES_REQUIRED;
     if value.is_empty() || value.len() > 256 * 8 - 1 {
-        return Err(PDF_PAGE_LINES_REQUIRED);
+        return Err(wrong);
     }
+    let page = |text: &str| {
+        if text.is_empty()
+            || text.len() > 7
+            || text.starts_with('0')
+            || !text.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(wrong);
+        }
+        text.parse::<u32>()
+            .ok()
+            .filter(|n| *n <= 1_000_000)
+            .ok_or(wrong)
+    };
     let mut pages = Vec::new();
     for line in value.split('\n') {
-        if pages.len() == 256
-            || line.is_empty()
-            || line.len() > 7
-            || line.starts_with('0')
-            || !line.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return Err(PDF_PAGE_LINES_REQUIRED);
+        let comma = line.contains(',');
+        for part in line.split(',') {
+            let part = if comma { part.trim() } else { part };
+            let (first, last) = match part.split_once(['-', '–']) {
+                Some((first, last)) => (page(first.trim())?, page(last.trim())?),
+                None => {
+                    let page = page(part)?;
+                    (page, page)
+                }
+            };
+            if last < first || pages.len() + (last - first) as usize >= 256 {
+                return Err(wrong);
+            }
+            pages.extend(first..=last);
         }
-        pages.push(line.parse().map_err(|_| PDF_PAGE_LINES_REQUIRED)?);
     }
-    PdfPageList::new(pages).ok_or(PDF_PAGE_LINES_REQUIRED)
+    PdfPageList::new(pages).ok_or(wrong)
 }
 
 pub(super) const ZIP_FILE_LIST_REQUIRED: Msg = Msg::Source(
@@ -1041,13 +1060,18 @@ mod tests {
             pdf_page_lines("7\n2\n1000000").ok(),
             PdfPageList::new(vec![7, 2, 1_000_000])
         );
+        assert_eq!(
+            pdf_page_lines("7, 2–4\n6").ok(),
+            PdfPageList::new(vec![7, 2, 3, 4, 6])
+        );
         let limit = (1..=256)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join("\n");
         assert!(pdf_page_lines(&limit).is_ok());
         for bad in [
-            "", "2\n", "0", "-2", "+2", "02", "٢", "2 ", "1,2", "1-2", "1000001", "2\n2",
+            "", "2\n", "0", "-2", "+2", "02", "٢", "2 ", "1,,2", "2-1", "1000001", "2\n2", "1-257",
+            "2, 2–4",
         ] {
             assert!(pdf_page_lines(bad).is_err(), "{bad:?}");
         }

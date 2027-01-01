@@ -1,0 +1,56 @@
+//! Compact file facts shared by file readers and file destinations.
+use crate::style::{Family, Icon, Theme, metrics};
+use gpui::{Div, FontWeight, ParentElement, Styled, div, px, rgb};
+
+pub(crate) fn shorten(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        return value.to_owned();
+    }
+    let left = limit / 2;
+    let right = limit - left - 1;
+    let before: String = value.chars().take(left).collect();
+    let tail: Vec<_> = value.chars().rev().take(right).collect();
+    format!("{before}…{}", tail.into_iter().rev().collect::<String>())
+}
+
+/// These are labels only. A displayed path never grants access or probes a file.
+pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
+    let (folder, name) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
+    let sub = if facts.is_empty() { folder } else { facts };
+    let tone = theme.tone(Family::File);
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(34.))
+                .rounded_md()
+                .bg(rgb(tone.fill))
+                .child(Icon::File.glyph(tone.ink)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(shorten(name, 24)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(shorten(sub, 39)),
+                ),
+        )
+}

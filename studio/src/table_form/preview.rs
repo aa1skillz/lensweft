@@ -1852,6 +1852,9 @@ impl Studio {
                 (State::None(words.into()), None)
             }
             Ending::Made(made) => {
+                if let Kind::Filter(filter) = &mut form.kind {
+                    filter.graph_source = Some(made.tables[0][0].clone());
+                }
                 let set = form.kind.config(locale, cx).is_ok();
                 let origins = form.kind.origins();
                 let long_name = match &form.kind {

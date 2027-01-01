@@ -1,6 +1,8 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "pdf_pages_stage.rs"]
+mod pdf_pages_stage;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
 #[path = "text_change.rs"]
@@ -20,6 +22,7 @@ impl Mounted {
 
 const AMOUNT: Mounted = Mounted(&["duration"]);
 const COMPARE: Mounted = Mounted(&["left", "right", "operator"]);
+const PDF_PAGES: Mounted = Mounted(&["path", "pages", "destination", "collision"]);
 const DATE: Mounted = Mounted(&["value", "amount", "unit"]);
 
 #[derive(Clone, Copy)]
@@ -55,6 +58,14 @@ pub(super) fn render(
         theme,
     };
     let view = match stage_for(form.entry.id, form.entry.version) {
+        Stage::PdfPages => {
+            if let Some(view) =
+                pdf_pages_stage::render(studio, form, locale, theme, window, cx, errors)
+            {
+                return (Some(view), PDF_PAGES);
+            }
+            None
+        }
         Stage::TextChange => text_change::render(form, locale, theme, cx),
         Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
         Stage::Date => {
@@ -122,6 +133,7 @@ fn every_catalog_input_has_one_owner() {
             };
             let mounted = match (entry.id, v) {
                 ("date.add", 1) => DATE,
+                ("pdf.extract_pages", 1) => PDF_PAGES,
                 ("system.wait", 2) => AMOUNT,
                 ("number.compare", 1) => COMPARE,
                 _ => Mounted::default(),

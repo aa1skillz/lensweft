@@ -1,0 +1,250 @@
+//! The threshold slider reads completed preview data. It commits to the same
+//! buffer as typing, once per release.
+use super::*;
+use crate::style::Family;
+use gpui::{RenderOnce, relative};
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
+
+const BINS: usize = 15;
+const MAX_ROWS: usize = 4096;
+const MAX_MAGNITUDE: i32 = 1_000_000;
+
+pub(super) fn graph(
+    form: &TableForm,
+    filter: &Filter,
+    parts: Parts<'static>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let locale = form.place.locale;
+    let shown = form
+        .preview
+        .shown
+        .as_ref()
+        .filter(|_| matches!(form.preview.state, preview::State::Shown));
+    let result = shown.and_then(|rows| {
+        let count = rows
+            .piles
+            .iter()
+            .find(|pile| pile.id == "table-form-stay")?
+            .count;
+        Some(match locale {
+            Locale::En => format!("{} {} stay", locale.quantity(count), rows.total),
+            Locale::Vi => format!("Giữ {} {}", locale.quantity(count), rows.total),
+        })
+    });
+    if let Some(graph) = Distribution::of(filter, locale, parts.theme, cx) {
+        return Some(graph.into_any_element());
+    }
+    result.map(|words| headline(words, parts.theme).into_any_element())
+}
+
+fn headline(words: String, theme: Theme) -> Div {
+    div()
+        .text_size(px(22.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.tone(Family::Table).ink))
+        .child(words)
+}
+
+#[derive(IntoElement)]
+struct Distribution {
+    input: Entity<TextInput>,
+    threshold: i32,
+    values: Vec<i32>,
+    total: usize,
+    operator: RuleOperator,
+    kept: bool,
+    locale: Locale,
+    theme: Theme,
+    column: String,
+}
+
+impl Distribution {
+    fn of(filter: &Filter, locale: Locale, theme: Theme, cx: &App) -> Option<Self> {
+        let [rule] = filter.rules.as_slice() else {
+            return None;
+        };
+        let [value] = rule.values.as_slice() else {
+            return None;
+        };
+        let operator = rule.operator;
+        if !matches!(
+            operator,
+            RuleOperator::Less
+                | RuleOperator::AtMost
+                | RuleOperator::Greater
+                | RuleOperator::AtLeast
+        ) || !matches!(rule.compare, CellCompare::Number(_))
+            || value.variable.is_some()
+        {
+            return None;
+        }
+        let selected = Column::find(&filter.table.columns, rule.chosen.column.as_ref())?;
+        let column = filter.table.columns.get(selected)?.caption.clone();
+        let source = filter.graph_source.as_ref()?;
+        let mut positions = source
+            .columns()
+            .enumerate()
+            .filter_map(|(i, item)| (item.name == column).then_some(i));
+        let col = positions.next()?;
+        if positions.next().is_some() || source.rows().len() > MAX_ROWS {
+            return None;
+        }
+        let integer = |words: &str| -> Option<i32> {
+            let plain = rules::plain_value(rule.compare, words.to_owned());
+            plain
+                .parse::<i32>()
+                .ok()
+                .filter(|n| (-MAX_MAGNITUDE..=MAX_MAGNITUDE).contains(n))
+        };
+        let text = value.input.read(cx);
+        let threshold = integer(text.value())?;
+        let mut values = source
+            .rows()
+            .iter()
+            .map(|row| integer(row.cells().get(col)?))
+            .collect::<Option<Vec<_>>>()?;
+        values.sort_unstable();
+        let (first, last) = (values.first()?, values.last()?);
+        if first == last || text.is_composing() {
+            return None;
+        }
+        Some(Self {
+            input: value.input.clone(),
+            threshold,
+            total: values.len(),
+            values,
+            operator,
+            kept: filter.rows == MatchingRows::Keep,
+            locale,
+            theme,
+            column,
+        })
+    }
+}
+
+struct Limit {
+    slider: Entity<SliderState>,
+    typed: i32,
+    _subscription: Subscription,
+}
+
+impl RenderOnce for Distribution {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let min = self.values[0];
+        let max = self.values[self.values.len() - 1];
+        let (typed, input) = (self.threshold, self.input);
+        let id: SharedString = format!("filter-limit-{:?}-{min}-{max}", input.entity_id()).into();
+        let state = window.use_keyed_state(id, cx, |window, cx| {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(min as f32)
+                    .max(max as f32)
+                    .step(1.)
+                    .default_value(typed as f32)
+            });
+            let subscription = cx.subscribe_in(
+                &slider,
+                window,
+                move |limit: &mut Limit, _, event: &SliderEvent, window, cx| {
+                    if let SliderEvent::Release(value) = event {
+                        limit.typed = value.start() as i32;
+                        input.update(cx, |text, cx| {
+                            text.restore_value(&limit.typed.to_string(), window, cx)
+                        });
+                    }
+                    cx.notify();
+                },
+            );
+            Limit {
+                slider,
+                typed,
+                _subscription: subscription,
+            }
+        });
+        let slider = state.update(cx, |state, cx| {
+            if state.typed != typed {
+                state.typed = typed;
+                state
+                    .slider
+                    .update(cx, |slider, cx| slider.set_value(typed as f32, window, cx));
+            }
+            state.slider.clone()
+        });
+        let limit = slider.read(cx).value().start() as i32;
+        let matches = match self.operator {
+            RuleOperator::Less => self.values.partition_point(|&n| n < limit),
+            RuleOperator::AtMost => self.values.partition_point(|&n| n <= limit),
+            RuleOperator::Greater => self.total - self.values.partition_point(|&n| n <= limit),
+            RuleOperator::AtLeast => self.total - self.values.partition_point(|&n| n < limit),
+            _ => unreachable!("Only threshold comparisons have a slider"),
+        };
+        let stayed = if self.kept {
+            matches
+        } else {
+            self.total - matches
+        };
+        let stayed = self.locale.quantity(stayed);
+        let total = self.locale.quantity(self.total);
+        let caption = match self.locale {
+            Locale::En => format!("{stayed} of {total} rows stay"),
+            Locale::Vi => format!("Giữ {stayed} trong {total} hàng"),
+        };
+        let mut bins = [0usize; BINS];
+        for n in self.values {
+            bins[(n - min) as usize * (BINS - 1) / (max - min) as usize] += 1;
+        }
+        let height = *bins.iter().max().unwrap_or(&1) as f32;
+        let tone = self.theme.tone(Family::Table);
+        let bars = div()
+            .flex()
+            .items_end()
+            .gap_1()
+            .h(px(48.))
+            .children(bins.into_iter().map(|n| {
+                div()
+                    .flex_1()
+                    .rounded_sm()
+                    .h(px(n as f32 / height * 48.))
+                    .bg(rgb(tone.fill))
+            }));
+        let label = match self.locale {
+            Locale::En => format!("{} threshold", self.column),
+            Locale::Vi => format!("Ngưỡng của {}", self.column),
+        };
+        let where_at = (limit.clamp(min, max) - min) as f32 / (max - min) as f32;
+        div()
+            .id("filter-distribution")
+            .debug_selector(|| "filter-distribution".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(headline(caption, self.theme))
+            .child(
+                div().relative().child(bars).child(
+                    div()
+                        .absolute()
+                        .left(relative(where_at))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(tone.ink)),
+                ),
+            )
+            .child(
+                Slider::new(&slider)
+                    .accessibility_label(label)
+                    .bg(rgb(tone.fill))
+                    .text_color(rgb(tone.ink)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(self.theme.muted))
+                    .child(min.to_string())
+                    .child(max.to_string()),
+            )
+    }
+}

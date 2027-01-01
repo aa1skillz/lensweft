@@ -917,6 +917,7 @@ impl Studio {
         form: &TableForm,
         read: &Read,
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let locale = form.place.locale;
@@ -955,12 +956,48 @@ impl Studio {
             parts,
             cx,
         );
+        let shown = form
+            .preview
+            .shown
+            .as_ref()
+            .filter(|_| matches!(form.preview.state, preview::State::Shown));
+        let focus = read.path.input.focus_handle(cx);
+        let editing_path = focus.is_focused(window) || read.path.focus.is_focused(window);
+        let file_tile = read
+            .typed_path(cx)
+            .zip(shown)
+            .filter(|_| !editing_path)
+            .map(|(path, rows)| {
+                let focus_edit = focus.clone();
+                div()
+                    .id("read-file-tile")
+                    .flex_1()
+                    .min_w_0()
+                    .role(Role::Button)
+                    .aria_label(format!("{path} · {}", rows.total))
+                    .track_focus(&focus)
+                    .tooltip(commands::tip(theme, &path))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus_edit, cx);
+                        window.refresh();
+                    })
+                    .child(crate::ui::form_controls::file_stage::tile(
+                        &path,
+                        &rows.total,
+                        theme,
+                    ))
+                    .into_any_element()
+            });
         let browse = parts
             .button(
                 "read-browse",
-                Button::Secondary,
-                say("Browse…", "Duyệt…"),
-                Some(Icon::ChooseFile),
+                Button::Quiet,
+                if file_tile.is_some() {
+                    say("Change", "Đổi")
+                } else {
+                    say("Browse…", "Duyệt…")
+                },
+                None,
             )
             .debug_selector(|| "read-browse".into())
             .track_focus(&read.browse)
@@ -975,8 +1012,15 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(field))
+                    .child(file_tile.unwrap_or_else(|| {
+                        div().flex_1().min_w_0().child(field).into_any_element()
+                    }))
                     .child(browse),
+            )
+            .children(
+                shown
+                    .and_then(|shown| shown.every.as_ref())
+                    .map(|rows| rows.sample(theme, cx)),
             )
             .children(problem.map(|problem| problem_line("read-problem", problem.words, theme)));
         let file = parts.field_group("read-file", say("File", "Tệp"), file, None);
@@ -1052,9 +1096,7 @@ impl Studio {
                 }));
             let group = SharedString::from(format!("{id}-group"));
             let field = parts.field_group(group, label, field, None);
-            // Let each labeled control take the full row when two readable
-            // columns no longer fit. Notes stay with their setting.
-            options = options.child(field.flex_basis(px(196.)).flex_grow(1.));
+            options = options.child(field.flex_basis(px(122.)).flex_grow(1.).min_w_0());
         }
         vec![
             file.flex_none().into_any_element(),

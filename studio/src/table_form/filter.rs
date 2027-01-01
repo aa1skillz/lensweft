@@ -1,6 +1,8 @@
 //! Filter: the rules, whether all or any of them count, and what happens to the
 //! rows they are true for.
 use super::*;
+#[path = "filter_distribution.rs"]
+mod distribution;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::workflow::{
     column_identity::authoring_provider::TypedTableApplyIssue,
@@ -11,8 +13,10 @@ use lensweft_editor::workflow::{
         saved_typed_table,
     },
 };
+use lensweft_runtime::csv::DataTable;
 use one_table::{ItemField, OneTable};
 use rules::{RuleRow, readings};
+use std::sync::Arc;
 use view::{Choices, Named, Pick, item_card, problem_line};
 
 /// The blocks of the settings above the first rule.
@@ -29,6 +33,7 @@ pub(super) struct Filter {
     pub(super) rows: MatchingRows,
     pub(super) rules: Vec<RuleRow>,
     next_key: usize,
+    pub(super) graph_source: Option<Arc<DataTable>>,
     /// All, Any, Add a rule, Keep, Remove.
     pub(super) focus: [FocusHandle; 5],
 }
@@ -41,11 +46,13 @@ impl Filter {
             rows: MatchingRows::Keep,
             rules: Vec::new(),
             next_key: 0,
+            graph_source: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
 
     pub(super) fn take_table(&mut self, table: OneTable, locale: Locale, cx: &mut Context<Studio>) {
+        self.graph_source = None;
         let before = std::mem::replace(&mut self.table, table);
         for rule in &mut self.rules {
             let kind = rule.chosen.follow(&before, &self.table, locale);
@@ -454,6 +461,8 @@ impl Studio {
             ],
             parts.theme,
         );
+        let graph = distribution::graph(form, filter, parts, cx);
+        let source = source.children(graph);
         let mut blocks = vec![source.into_any_element(), head.into_any_element()];
         blocks.extend(cards);
         blocks.extend([more.into_any_element(), matched.into_any_element()]);
@@ -500,7 +509,7 @@ impl Studio {
         let kind = chosen.map_or(Scalar::Text, |at| filter.table.columns[at].kind);
         let card = RuleCard {
             subject: column,
-            readings: Some(readings(kind)),
+            readings: (!matches!(kind, Scalar::Integer)).then(|| readings(kind)),
             compares: true,
             removes: true,
         };

@@ -90,7 +90,7 @@ impl Studio {
                     })
                     .min_h_0()
                     .when(!compact || !form.shows_rows || !more, |body| {
-                        let settings = self.table_form_settings(form, parts, cx);
+                        let settings = self.table_form_settings(form, parts, window, cx);
                         body.child(
                             div()
                                 .flex()
@@ -502,7 +502,12 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let label = locale.label(form.kind.gives()[at].label);
+        let compact = matches!(&form.kind, Kind::Read(_) | Kind::Filter(_));
+        let label = locale.label(if compact {
+            crate::ui::form_controls::save_as::TITLE
+        } else {
+            form.kind.gives()[at].label
+        });
         let saved = self
             .picker
             .as_ref()
@@ -546,6 +551,20 @@ impl Studio {
         );
         let problem = form.problem.as_ref();
         let problem = problem.filter(|problem| problem.at == Spot::Result(at));
+        if compact {
+            return div()
+                .id(SharedString::from(format!("{id}-group")))
+                .flex_none()
+                .child(crate::ui::form_controls::save_as::row(
+                    locale,
+                    None,
+                    div().w(px(172.)).min_w_0().child(field),
+                    parts.theme,
+                ))
+                .children(problem.map(|problem| {
+                    problem_line("table-form-problem", problem.words, parts.theme)
+                }));
+        }
         parts
             .field_group(
                 SharedString::from(format!("{id}-group")),
@@ -565,6 +584,7 @@ impl Studio {
         &self,
         form: &TableForm,
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let blocks = match &form.kind {
@@ -573,7 +593,7 @@ impl Studio {
             Kind::Group(group) => self.group_settings(form, group, parts, cx),
             Kind::Shape(shape) => self.shape_settings(form, shape, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
-            Kind::Read(read) => self.read_settings(form, read, parts, cx),
+            Kind::Read(read) => self.read_settings(form, read, parts, window, cx),
             Kind::Compose(compose) => self.compose_settings(form, compose, parts, cx),
             Kind::Formula(formula) => self.formula_settings(form, formula, parts, cx),
             Kind::Script(script) => self.script_settings(form, script, parts, cx),
@@ -898,7 +918,12 @@ impl Studio {
             choices.label.clone(),
             choices.words.clone(),
         );
-        let field = if whole {
+        let field = if matches!(
+            (&form.kind, choices.place),
+            (Kind::Read(_), Open::Option(_))
+        ) {
+            parts.quiet_choice_field(id, label, words, open)
+        } else if whole {
             parts.whole_choice_field(id, label, words, open)
         } else {
             parts.choice_field(id, label, words, open)
