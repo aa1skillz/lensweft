@@ -5,6 +5,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::WorkflowDraft;
 
 #[allow(dead_code, reason = "shared with the runtime's test over the catalog")]
+// The root workspace formats this file, by its own edition.
+#[rustfmt::skip]
 #[path = "../../../crates/lensweft-runtime/tests/steps/mod.rs"]
 mod steps;
 
