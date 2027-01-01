@@ -126,6 +126,7 @@ impl NewLocal {
         let input = cx.new(|cx| {
             let hint = locale.label(Msg::Source("Name of the new value", "Tên giá trị mới"));
             TextInput::single_line(theme, "", hint, cx)
+                .result_name()
                 .with_offered_value(&name)
                 .with_accessible_name(locale.label(TITLE).into())
         });
@@ -241,22 +242,32 @@ impl Studio {
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
             },
         };
+        let width = (own.name.read(cx).value().chars().count() as f32 * 8. + 26.).clamp(84., 172.);
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
                 .child(
                     div()
-                        .debug_selector(move || format!("own-result-title-{index}"))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                        .debug_selector(move || format!("r4-config-local-name-{index}"))
-                        .child(own.name.clone()),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_color(rgb(ui.0.muted))
+                                .debug_selector(move || format!("own-result-title-{index}"))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w(px(width))
+                                .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
+                                .debug_selector(move || format!("r4-config-local-name-{index}"))
+                                .child(own.name.clone()),
+                        ),
                 )
                 .children(self.result_switch(index, form, ui, cx)),
         )

@@ -78,6 +78,7 @@ pub struct TextInput {
     /// One line that grows with the text, up to four.
     grows: bool,
     inline_slot: bool,
+    result_name: bool,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -137,6 +138,7 @@ impl TextInput {
             fit_lines: false,
             grows: false,
             inline_slot: false,
+            result_name: false,
             field: None,
             lead: 12.,
             align_start_at_rest: false,
@@ -656,6 +658,11 @@ impl TextInput {
 
     pub(crate) fn dismiss_query(&mut self) {
         self.typed_brace = None;
+    }
+
+    pub(crate) fn result_name(mut self) -> Self {
+        self.result_name = true;
+        self
     }
 
     pub(crate) fn set_inline_slot(&mut self, inline: bool) {
@@ -1326,8 +1333,23 @@ impl Render for TextInput {
             .when_else(
                 self.inline_slot,
                 |el| el.border_0().px_0(),
-                |el| el.focus(move |style| theme.typing(style)),
+                |el| {
+                    el.when(!self.result_name, |el| {
+                        el.focus(move |style| theme.typing(style))
+                    })
+                },
             )
+            .when(self.result_name, |el| {
+                el.h(px(28.))
+                    .bg(gpui::rgba((theme.success << 8) | 0x20))
+                    .text_color(rgb(theme.success))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_color(gpui::transparent_black())
+                    .when(
+                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
             .line_height(px(20.))
             .when_else(
                 summary.is_some(),

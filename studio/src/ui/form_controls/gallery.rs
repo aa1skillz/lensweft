@@ -301,7 +301,7 @@ impl Render for Gallery {
     }
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(crate) fn draw(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -313,7 +313,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[cfg(target_os = "linux")]
-fn renderer(app: &mut TestAppContext) -> Option<HeadlessAppContext> {
+pub(crate) fn renderer(app: &mut TestAppContext) -> Option<HeadlessAppContext> {
     std::env::var_os("LENSWEFT_FORM_GALLERY")?;
     let head = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
