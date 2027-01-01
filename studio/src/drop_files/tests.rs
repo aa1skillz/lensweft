@@ -375,6 +375,8 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
     let folder = tempfile::tempdir().unwrap();
     let a = csv(&folder, "before.csv");
     let b = csv(&folder, "after.csv");
+    // One changed row and one equal row exercise the sheet and its full view.
+    std::fs::write(&b.path, "ID,Amount\nA,11\nB,20\n").unwrap();
     let (studio, cx) = app.add_window_view(|window, cx| {
         let mut studio = Studio::with_preferences(window, cx, Err(()));
         studio.start_at_home(window, cx);
@@ -423,6 +425,15 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
         let report = studio.last_report().expect("the comparison ran");
         assert_eq!(report.terminal, Terminal::Succeeded);
     });
+    assert!(cx.debug_bounds("difference-answer").is_some());
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-cloth").is_none());
+    studio.read_with(cx, |studio, _| {
+        let comparison = studio.results.as_ref().unwrap().comparison().unwrap();
+        assert_eq!((comparison.different, comparison.same), (1, 1));
+    });
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    mounted_frame(cx);
     assert!(cx.debug_bounds("difference-cloth").is_some());
 }
 

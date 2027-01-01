@@ -483,6 +483,22 @@ impl Facts {
         kinds.filter(|(state, count)| *count > 0 && !(self.left_out && *state == RowState::Same))
     }
 
+    fn count_words(&self, locale: Locale) -> String {
+        STATES
+            .into_iter()
+            .zip(self.counts)
+            .filter(|(_, count)| *count > 0)
+            .map(|(state, count)| {
+                format!(
+                    "{}: {}",
+                    self.state_words(state, locale),
+                    locale.quantity(count)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn state_words(&self, state: RowState, locale: Locale) -> String {
         match state {
             RowState::Different => locale.label(Msg::Source("Different", "Khác nhau")).into(),
@@ -519,6 +535,8 @@ struct Grid {
     /// Only the rows of this kind, by their place in the table.
     only: Option<(RowState, Vec<usize>)>,
     widths: Vec<f32>,
+    natural: Vec<f32>,
+    fitted: Option<i32>,
     locale: Locale,
     dark: Rc<Cell<bool>>,
 }
@@ -761,8 +779,7 @@ impl Grid {
         }
     }
 
-    /// A head: the name, and how many rows differ there.
-    fn head(&self, column: usize) -> (SharedString, Option<usize>) {
+    fn head(&self, column: usize) -> SharedString {
         match self.shows(column) {
             Shows::Delta(at) => {
                 let label = self.locale.label(Msg::Source("Change", "Chênh lệch"));
@@ -771,16 +788,16 @@ impl Grid {
                 } else {
                     label.to_owned()
                 };
-                (name.into(), None)
+                name.into()
             }
-            Shows::Side(side) => (self.facts.tables[side].clone(), None),
-            Shows::Key(at) => (self.facts.keys[at].1.clone(), None),
+            Shows::Side(side) => self.facts.tables[side].clone(),
+            Shows::Key(at) => self.facts.keys[at].1.clone(),
             Shows::Table => {
                 let name = self.locale.label(Msg::Source("Table", "Bảng"));
-                (name.into(), None)
+                name.into()
             }
             Shows::Pair(at) => match self.facts.pairs.get(at) {
-                Some(pair) => (pair.name.clone(), Some(pair.differ).filter(|n| *n > 0)),
+                Some(pair) => pair.name.clone(),
                 None => Default::default(),
             },
         }
@@ -804,7 +821,7 @@ impl Grid {
             + self.facts.pairs.iter().filter(|p| p.typed).count();
         columns
             .map(|column| {
-                let (name, _) = self.head(column);
+                let name = self.head(column);
                 let key = matches!(self.shows(column), Shows::Key(_));
                 let head = letters(&name) + if key { 18. } else { 0. };
                 let most = |columns: &[usize]| {
@@ -888,7 +905,7 @@ impl TableDelegate for Grid {
     }
 
     fn column(&self, column: usize, _: &App) -> Column {
-        let (name, _) = self.head(column);
+        let name = self.head(column);
         let made = Column::new(format!("difference-{column}"), name).width(px(self.widths[column]));
         // Which row it is, and which line is which, stay in sight.
         let made = match self.shows(column) {
@@ -915,7 +932,7 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let (name, _) = self.head(column);
+        let name = self.head(column);
         let quiet = cx.theme().muted_foreground;
         let head = div()
             .debug_selector(move || format!("difference-head-{column}"))
@@ -1100,14 +1117,27 @@ pub(super) struct Differences {
 /// The Kit takes its selection keys from the state while it draws.
 #[derive(IntoElement)]
 struct KeyedGrid {
+    room: f32,
     table: Entity<TableState<Grid>>,
     view: Div,
 }
 
 impl RenderOnce for KeyedGrid {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.table
-            .update(cx, |table, _| table.col_selectable = true);
+        self.table.update(cx, |table, cx| {
+            table.col_selectable = true;
+            let grid = table.delegate_mut();
+            let width = self.room.floor() as i32;
+            if width > 0 && grid.fitted != Some(width) && grid.facts.pairs.len() == 1 {
+                grid.fitted = Some(width);
+                let extra = ((self.room - grid.natural.iter().sum::<f32>() - 12.)
+                    / grid.natural.len() as f32)
+                    .floor()
+                    .max(0.);
+                grid.widths = grid.natural.iter().map(|w| w + extra).collect();
+                table.refresh(cx);
+            }
+        });
         self.view
     }
 }
@@ -1131,10 +1161,13 @@ impl Differences {
             facts,
             only: None,
             widths: Vec::new(),
+            natural: Vec::new(),
+            fitted: None,
             locale,
             dark: Rc::default(),
         };
         grid.widths = grid.measure();
+        grid.natural = grid.widths.clone();
         let table = cx.new(|cx| {
             TableState::new(grid, window, cx)
                 .col_movable(false)
@@ -1165,11 +1198,7 @@ impl Differences {
     }
 
     pub(super) fn width(&self, cx: &App) -> f32 {
-        let table = self.table.read(cx);
-        let widths = table.delegate().widths.iter().enumerate();
-        widths
-            .map(|(column, width)| table.col_width(column).map_or(*width, f32::from))
-            .sum()
+        self.table.read(cx).delegate().natural.iter().sum()
     }
 
     pub(super) fn title(&self, locale: Locale, cx: &App) -> String {
@@ -1452,15 +1481,7 @@ impl Differences {
                 )
         };
         let spoken = {
-            // The equal pairs are on the band also when the table leaves them out.
-            let counts = STATES.into_iter().zip(facts.counts);
-            let counts = counts
-                .filter(|(_, count)| *count > 0)
-                .map(|(state, count)| {
-                    let words = facts.state_words(state, locale);
-                    format!("{words}: {}", locale.quantity(count))
-                });
-            let counts = counts.collect::<Vec<_>>().join(", ");
+            let counts = facts.count_words(locale);
             let [first, second] = &facts.tables;
             let many = self
                 .weave
@@ -1623,6 +1644,7 @@ impl Differences {
             .child(table)
             .child(self.follow_width());
         KeyedGrid {
+            room: f32::from(self.drawn.get()),
             table: self.table.clone(),
             view,
         }
@@ -1635,7 +1657,7 @@ impl Differences {
     pub(super) fn with_chosen(&self, table: Div, room: f32, theme: Theme, cx: &App) -> AnyElement {
         let wide = self.width(cx);
         let grid = self.table.read(cx).delegate();
-        let detail = grid.facts.pairs.iter().any(|pair| !pair.typed)
+        let detail = self.weave.is_known() && grid.facts.pairs.iter().any(|pair| !pair.typed)
             || self.chosen_place(cx).is_some_and(|row| {
                 grid.facts.pairs.iter().any(|pair| {
                     [pair.first, pair.second]
@@ -1984,7 +2006,7 @@ impl Studio {
             .id("difference-answer")
             .debug_selector(|| "difference-answer".into())
             .role(Role::Group)
-            .aria_label(locale.label(Msg::Source("Which rows", "Hàng nào")))
+            .aria_label(facts.count_words(locale))
             .flex()
             .items_center()
             .gap(px(4.))
