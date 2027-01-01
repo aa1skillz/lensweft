@@ -1,8 +1,8 @@
 //! How a table form looks: a heading that stays, the settings that scroll, and
 //! the buttons that stay. Every control names itself for a screen reader.
 use super::*;
+use crate::ui::menu::{self, Choice};
 use crate::ui::parts::{Button, Density, Parts, State};
-use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
 pub(super) const REMOVE: f32 = 28.;
 
@@ -840,9 +840,15 @@ impl Studio {
                 .min_h(px(26.))
                 .p_0()
                 .flex_none()
-                .tooltip(commands::tip(theme, named.button))
-                .on_click(|_, _, _| {});
-            self.menu(form, choices, icon, DropdownPlacement::BottomEnd, pick, cx)
+                .tooltip(commands::tip(theme, named.button));
+            self.menu(
+                form,
+                choices,
+                (icon, &field.focus),
+                gpui::Anchor::TopRight,
+                pick,
+                cx,
+            )
         });
         let selector = id.to_string();
         let Some(words) = held else {
@@ -877,7 +883,7 @@ impl Studio {
         parts: Parts<'static>,
         pick: Pick,
         cx: &Context<Self>,
-    ) -> Dropdown {
+    ) -> impl IntoElement + use<> {
         let open = form.open == Some(choices.place);
         let selector = choices.id.to_string();
         let compact_pair = matches!(choices.place, Open::Pair(_, PairPart::Column(_)))
@@ -904,77 +910,80 @@ impl Studio {
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {
                 field.tooltip(commands::tip(self.theme(), &choices.words))
-            })
-            // The stock wrapper opens the list; this makes it a press for a
-            // screen reader as well.
-            .on_click(|_, _, _| {});
-        self.menu(
+            });
+        div().w_full().child(self.menu(
             form,
             choices,
-            trigger,
-            DropdownPlacement::BottomStart,
+            (trigger, focus),
+            gpui::Anchor::TopLeft,
             pick,
             cx,
-        )
-        .sx(|shell| shell.w_full().items_stretch())
+        ))
     }
 
     fn menu(
         &self,
         form: &TableForm,
         choices: Choices,
-        trigger: Stateful<Div>,
-        placement: DropdownPlacement,
+        trigger: (Stateful<Div>, &FocusHandle),
+        placement: gpui::Anchor,
         pick: Pick,
         cx: &Context<Self>,
-    ) -> Dropdown {
-        let theme = self.theme();
+    ) -> impl IntoElement + use<> {
         let place = choices.place;
         let items = choices
             .items
             .iter()
             .enumerate()
-            .map(|(at, words)| MenuItem::new(at.to_string(), words.clone()))
+            .map(|(at, words)| {
+                Some(Choice {
+                    key: at.to_string().into(),
+                    label: words.clone(),
+                    checked: choices.chosen == Some(at),
+                })
+            })
             .collect();
         let studio = cx.entity().downgrade();
         let toggled = studio.clone();
-        Dropdown::new(
-            SharedString::from(format!("{}-list", choices.id)),
-            trigger,
-            items,
-            form.open == Some(place),
-        )
-        .placement(placement)
-        .selection_mode(herogpui_components::SelectionMode::Single)
-        .indicator_content(move |_, on, _| library::check(theme, on))
-        .selected_keys(choices.chosen.map(|at| at.to_string()))
-        .on_open_change(move |open, window, cx| {
-            let open = open.then_some(place);
-            let _ = toggled.update(cx, |studio, cx| {
-                studio.update_table_form(window, cx, false, |form, _, _| {
-                    if open.is_some() || form.open == Some(place) {
-                        form.open = open;
-                    }
-                });
-            });
-        })
-        .on_action(move |key, window, cx| {
-            let Ok(at) = key.parse::<usize>() else { return };
-            let (studio, pick) = (studio.clone(), pick.clone());
-            // The stock menu moves the keyboard while it closes. It goes back
-            // to the field afterwards.
-            window.defer(cx, move |window, cx| {
-                let _ = studio.update(cx, |studio, cx| {
-                    studio.change_table_form(window, cx, |form, window, cx| {
-                        form.open = None;
-                        if let Some(field) = form.field_focus(place) {
-                            window.focus(&field, cx);
-                        }
-                        pick(form, at, window, cx);
+        div()
+            .when(matches!(placement, gpui::Anchor::TopLeft), |frame| {
+                frame.w_full()
+            })
+            .key_context(crate::ui::KIT_SURFACE)
+            .child(menu::choices(
+                SharedString::from(format!("{}-list", choices.id)),
+                trigger,
+                placement,
+                form.open == Some(place),
+                items,
+                move |open, window, cx| {
+                    let open = open.then_some(place);
+                    let _ = toggled.update(cx, |studio, cx| {
+                        studio.update_table_form(window, cx, false, |form, _, _| {
+                            if open.is_some() || form.open == Some(place) {
+                                form.open = open;
+                            }
+                        });
                     });
-                });
-            });
-        })
+                },
+                move |key, window, cx| {
+                    let Ok(at) = key.parse::<usize>() else { return };
+                    let (studio, pick) = (studio.clone(), pick.clone());
+                    // The stock menu moves the keyboard while it closes. It goes back
+                    // to the field afterwards.
+                    window.defer(cx, move |window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            studio.change_table_form(window, cx, |form, window, cx| {
+                                form.open = None;
+                                if let Some(field) = form.field_focus(place) {
+                                    window.focus(&field, cx);
+                                }
+                                pick(form, at, window, cx);
+                            });
+                        });
+                    });
+                },
+            ))
     }
 
     fn table_form_footer(

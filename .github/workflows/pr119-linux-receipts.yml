@@ -120,9 +120,6 @@ jobs:
           sudo apt-get -q install -y --no-install-recommends pkg-config libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
           rustup toolchain install 1.99.1 1.100.0 --profile minimal --component rustfmt --component clippy --no-self-update
           cd reviewed/studio
-          archive=herogpui-components-0.16.0.crate
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://static.crates.io/crates/herogpui-components/$archive" -o "$RUNNER_TEMP/$archive"
-          python3 -IB hero/prepare.py "$RUNNER_TEMP/$archive"
           python3 -IB kit/prepare.py --fetch
           # Share only the runner-local Cargo registry cache. Do not restore or publish PR binaries.
           for dir in .. .; do

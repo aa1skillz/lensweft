@@ -255,7 +255,7 @@ impl Studio {
             source: source.clone(),
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
-            query: query.to_owned(),
+            query: query.to_string(),
             family: picker.filter.group,
             locale,
         }))
@@ -443,7 +443,7 @@ impl Studio {
             && picker.target.slot == state.offer.slot
             && matches!(picker.phase, Phase::Search(_))
             && picker.phase.focus_handle(cx) == state.offer.search
-            && picker.value(cx) == state.offer.query
+            && picker.value(cx).as_str() == state.offer.query
             && picker.filter.group == state.offer.family
             && picker.filter.locale == state.offer.locale
             && self.table_selection_current()

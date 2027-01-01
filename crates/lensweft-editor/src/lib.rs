@@ -838,11 +838,19 @@ impl PartialEq for Variables {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowDocument {
     id: Id,
+    // A declaration's in-memory identity travels with its edit history.
+    identity: Arc<()>,
     revision: u64,
     variables: Box<Variables>,
     body: Vec<Node>,
-    subflows: Vec<Subflow>,
+    scope: DocumentScope,
     callable: Vec<Signature>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum DocumentScope {
+    Workflow(Vec<Subflow>),
+    Subflow,
 }
 
 /// What a document may call.
@@ -851,12 +859,6 @@ enum Callees {
     Own(Vec<Subflow>),
     /// For a subflow: the ones before it in the same workflow.
     Before(Vec<Signature>),
-}
-
-impl Default for Callees {
-    fn default() -> Self {
-        Self::Own(Vec::new())
-    }
 }
 
 impl WorkflowDocument {
@@ -868,13 +870,25 @@ impl WorkflowDocument {
         &self.variables.ordered
     }
 
+    /// A subflow receives its inputs from a caller in the workflow.
+    pub fn is_subflow(&self) -> bool {
+        matches!(self.scope, DocumentScope::Subflow)
+    }
+
     pub fn with_variables(
         id: Id,
         revision: u64,
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
-        Self::from_projected(id, revision, body, variables, Callees::default(), false)
+        Self::from_projected(
+            id,
+            revision,
+            body,
+            variables,
+            Callees::Own(Vec::new()),
+            false,
+        )
     }
 
     // Only the private v1 projection can opt into the closed table forms.
@@ -913,12 +927,12 @@ impl WorkflowDocument {
             by_id,
             saved: BTreeMap::new(),
         });
-        let (subflows, callable) = match callees {
+        let (scope, callable) = match callees {
             Callees::Own(subflows) => {
                 let callable = subflow::signatures(&id, &body, &variables, &subflows)?;
-                (subflows, callable)
+                (DocumentScope::Workflow(subflows), callable)
             }
-            Callees::Before(callable) => (Vec::new(), callable),
+            Callees::Before(callable) => (DocumentScope::Subflow, callable),
         };
         control::validate(&body)?;
         let mut seen = HashSet::new();
@@ -944,10 +958,11 @@ impl WorkflowDocument {
         }
         let document = Self {
             id,
+            identity: Arc::new(()),
             revision,
             body,
             variables,
-            subflows,
+            scope,
             callable,
         };
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
@@ -1027,6 +1042,8 @@ pub struct EditorSession {
     // A caller can still bind these IDs until the edited subflow is applied.
     // Keep reservations out of the wire document and its equality checks.
     removed_declarations: HashSet<Id>,
+    // IDs reserved outside this child at the time its draft was opened.
+    parent_ids: Arc<HashSet<Id>>,
     // Copies can outlive a binding edit. Track caller and port IDs without changing
     // the document or history, including when Undo runs on a detached draft.
     copied_call_variables: Arc<Mutex<CopiedCallVariables>>,
@@ -1127,6 +1144,7 @@ impl EditorSession {
             orientation: Orientation::default(),
             last_issued: HistoryStateId::ROOT,
             removed_declarations: HashSet::new(),
+            parent_ids: Default::default(),
             copied_call_variables: Default::default(),
             undo: Vec::new(),
         }
@@ -1588,6 +1606,7 @@ impl EditorSession {
             orientation: self.orientation,
             last_issued: self.last_issued,
             removed_declarations: self.removed_declarations.clone(),
+            parent_ids: self.parent_ids.clone(),
             copied_call_variables: self.copied_call_variables.clone(),
             undo: Vec::new(),
         }

@@ -545,7 +545,7 @@ fn canonical_legacy_if_structure_resolves_exact_consumer_but_never_another_visit
 }
 
 #[test]
-fn runtime_v1_admits_regex_but_keeps_record_format_unavailable() {
+fn runtime_v1_admits_regex_but_refuses_a_host_record_binding() {
     use lensweft_runtime::runtime_v1::run_observed;
     use std::sync::mpsc::{sync_channel, TryRecvError};
 
@@ -639,11 +639,15 @@ fn runtime_v1_admits_regex_but_keeps_record_format_unavailable() {
                 matches!(report.outputs.as_slice(),[(warm,Value::Text(t)),(result,Value::ListText(parts))] if warm==&id("warm") && t=="earlier" && result==&id("result") && parts==&["abc"])
             );
         } else {
-            assert_eq!(
-                report.terminal,
-                Terminal::Rejected(Failure::UnsupportedAction)
-            );
+            assert_eq!(report.terminal, Terminal::Rejected(Failure::InvalidBinding));
             assert_eq!(report.rejected_node, Some(id("candidate")));
+            let lensweft_editor::Node::Action { action, .. } = &document.body()[1] else {
+                panic!("expected the Format step");
+            };
+            assert_eq!(
+                lensweft_runtime::runtime_v1::refused_option(document, action),
+                Some("values")
+            );
             assert!(report.events.is_empty());
             assert!(report.outputs.is_empty());
             assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));

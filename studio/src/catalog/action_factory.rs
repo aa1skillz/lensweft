@@ -1457,7 +1457,10 @@ Hai  ",
 
     #[test]
     fn excel_create_factory_checks_exact_insert_rows_and_typed_declarations() {
-        use lensweft_editor::{Scalar, Scope};
+        use lensweft_editor::{
+            Command, EditError, EditorSession, InsertionSlot, Node, Scalar, Scope,
+            WorkflowDocument, workflow::WorkflowDraft,
+        };
 
         let excel = present(v1(crate::catalog::EXCEL_CREATE_FILE_ID)).unwrap();
         assert_eq!(excel.authoring, CatalogAuthoring::BindingFormInsertOnly);
@@ -1481,7 +1484,8 @@ Hai  ",
             variable("file_output", Scalar::FilePath, Scope::Output),
             variable("wrong_output_type", Scalar::Text, Scope::Output),
             variable("wrong_output_scope", Scalar::FilePath, Scope::Input),
-            variable("wrong_table_scope", Scalar::DataTable, Scope::Local),
+            variable("produced_table", Scalar::DataTable, Scope::Local),
+            variable("wrong_table_type", Scalar::Text, Scope::Local),
         ];
         let binding = |table: usize, output: usize| Bindings {
             inputs: [
@@ -1514,13 +1518,62 @@ Hai  ",
                 .prepare_excel_create_file_insertion(swapped, valid, &vars)
                 .is_none()
         );
-        for invalid in [binding(0, 3), binding(0, 4), binding(5, 2)] {
+        for invalid in [binding(0, 3), binding(0, 4), binding(6, 2)] {
             assert!(
                 excel
                     .prepare_excel_create_file_insertion(rows, invalid, &vars)
                     .is_none()
             );
         }
+        let from_step = binding(5, 2);
+        assert!(
+            excel
+                .prepare_excel_create_file_insertion(rows, from_step.clone(), &vars[..5])
+                .is_none()
+        );
+        let action = excel
+            .prepare_excel_create_file_insertion(rows, from_step, &vars)
+            .unwrap();
+        let flow = Id::new("excel_factory").unwrap();
+        let read = Id::new("read_table").unwrap();
+        let producer = Node::Action {
+            id: read.clone(),
+            action: Action::catalog(
+                "csv.read",
+                1,
+                Bindings {
+                    inputs: [("path".into(), Input::Variable(vars[1].id.clone()))].into(),
+                    outputs: [("table".into(), vars[5].id.clone())].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let draft = |body| {
+            let document =
+                WorkflowDocument::with_variables(flow.clone(), 1, body, vars.to_vec()).unwrap();
+            WorkflowDraft::new("Excel Create File", EditorSession::new(document))
+        };
+        let insert = |left, right| Command::InsertAction {
+            slot: InsertionSlot {
+                workflow: flow.clone(),
+                revision: 1,
+                scope: vec![],
+                left,
+                right,
+            },
+            node_id: Id::new("create_file").unwrap(),
+            action: action.clone(),
+        };
+        assert_eq!(
+            draft(vec![]).dispatch(insert(None, None)),
+            Err(EditError::InvalidScope)
+        );
+        let mut with_source = draft(vec![producer]);
+        assert_eq!(
+            with_source.dispatch(insert(None, Some(read.clone()))),
+            Err(EditError::InvalidScope)
+        );
+        with_source.dispatch(insert(Some(read), None)).unwrap();
     }
 
     #[test]

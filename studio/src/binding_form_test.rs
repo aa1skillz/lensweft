@@ -144,7 +144,7 @@ fn properties_scrollbar_reaches_compact_typed_fields_without_stealing_focus(
         let end = y(cx);
         assert!(
             end < start - px(24.),
-            "the real Hero track moves the canonical viewport"
+            "the real scrollbar track moves the canonical viewport"
         );
         cx.update(|w, _| assert!(source.is_focused(w), "scrolling does not focus the rail"));
 

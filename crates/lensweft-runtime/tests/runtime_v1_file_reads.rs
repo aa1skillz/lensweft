@@ -1,5 +1,5 @@
-//! file.read_text, file.info, file.exists and file.list in a run, and paths
-//! that the run computes. Each reads only what the user granted.
+//! File readers in a run, including paths that the run computes. Each reads
+//! only what the user granted.
 #![cfg(any(target_os = "linux", windows))]
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/folder.rs"]
@@ -17,11 +17,12 @@ mod workbook;
 use folder::*;
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow},
-    Id,
+    Id, PriorTextTarget,
 };
 use lensweft_runtime::{file_grants::FileGrants, limits::*, runtime_v1::*, ReadError};
 use lensweft_wait::StopSignal;
 use serde_json::{json, Value as Json};
+use sha2::Digest;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -41,6 +42,7 @@ fn one(action: &str, path: &str) -> Vec<u8> {
     } else {
         let kind = match action {
             "excel.read_file" => "DataTable",
+            "file.checksum" => "Text",
             _ => FILE_STEPS.iter().find(|(id, _)| *id == action).unwrap().1,
         };
         (kind, literal("FilePath", json!(path)))
@@ -80,6 +82,152 @@ fn accept(wire: &[u8], action: &str, path: &str) -> FileGrants {
 fn accepted(action: &str, path: &str) -> RunReport {
     let wire = one(action, path);
     run(&wire, &accept(&wire, action, path), &StopSignal::default())
+}
+
+#[test]
+fn a_path_produced_by_copy_is_an_authorable_computed_read() {
+    let source = literal("FilePath", json!(r"C:\data\source.txt"));
+    let destination = literal("FilePath", json!(r"C:\data\copy.txt"));
+    let copy = step(
+        "copy",
+        "file.copy",
+        json!({"source": source, "destination": destination,
+            "collision": literal("Text", json!("fail"))}),
+        json!({"file": "copied"}),
+    );
+    let read = read_from("read", "file.read_text", from("copied"), "out");
+    let declared = [("copied", "FilePath", "local"), ("out", "Text", "output")];
+    let raw = wire(&declared, vec![copy.clone(), read.clone()]);
+    let mut bytes =
+        serde_json::to_vec_pretty(&serde_json::from_slice::<Json>(&raw).unwrap()).unwrap();
+    bytes.push(b'\n');
+    let Ok(OpenedWorkflow::Editable(draft)) = decode(&bytes) else {
+        panic!("the read must accept the earlier FilePath result");
+    };
+    assert_eq!(draft.to_bytes().unwrap(), bytes);
+    let document = draft.editor().document();
+    let entry = lensweft_catalog::resolve("file.read_text", Some(1)).unwrap();
+    let lensweft_catalog::Kind::Action(descriptor) = &entry.kind else {
+        panic!("expected a file reader");
+    };
+    let path = descriptor
+        .fields
+        .iter()
+        .find(|field| field.key == "path")
+        .unwrap();
+    assert_eq!(
+        draft.editor().prior_produced_text_sources(
+            PriorTextTarget::Saved {
+                workflow: document.id(),
+                revision: document.revision(),
+                node: &id("read"),
+            },
+            entry.id,
+            descriptor.version,
+            path,
+            None,
+        ),
+        Ok(vec![&id("copied")])
+    );
+    assert_eq!(
+        file_needs(document)[0].path,
+        NeededPath::Computed(id("copied"))
+    );
+    let findings = check(document, &[], true);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].node, Some(id("copy")));
+    assert_eq!(findings[0].failure, Failure::UnsupportedAction);
+
+    let too_early = wire(&declared, vec![read, copy]);
+    assert!(!matches!(
+        decode(&too_early),
+        Ok(OpenedWorkflow::Editable(_))
+    ));
+}
+
+#[test]
+fn a_computed_path_can_feed_checksum_with_a_folder_grant() {
+    let folder = Folder::new();
+    folder.file("a.bin", b"\xff\0");
+    let root = plain(&folder.root);
+    let checksum = read_from("read", "file.checksum", from("file"), "digest");
+    let wire = wire(
+        &[
+            ("files", "List", "local"),
+            ("file", "Text", "local"),
+            ("digest", "Text", "output"),
+        ],
+        vec![
+            read_from(
+                "list",
+                "file.list",
+                literal("FolderPath", json!(root)),
+                "files",
+            ),
+            each("loop", "files", "file", vec![checksum]),
+        ],
+    );
+    let picked = pick_folder(&root).unwrap();
+    let mut grants = FileGrants::for_run(run_key(&wire));
+    grants.grant_listing(id("list"), root, picked.share());
+    let stop = StopSignal::default();
+    let denied = run(&wire, &grants, &stop);
+    assert_eq!(
+        denied.terminal,
+        Terminal::Rejected(Failure::File(ReadError::Denied))
+    );
+    assert!(denied.events.is_empty());
+
+    grants.grant_inside(id("read"), picked);
+    let report = run(&wire, &grants, &stop);
+    let expected = format!("{:x}", sha2::Sha256::digest(b"\xff\0"));
+    assert!(matches!(value(&report), Value::Text(digest) if digest == &expected));
+}
+
+#[test]
+fn checksum_keeps_the_existing_file_size_limit() {
+    let folder = Folder::new();
+    let limit = lensweft_runtime::MAX_BYTES;
+    let bytes = vec![0xff; limit];
+    let full = folder.file("full.bin", &bytes);
+    let expected = format!("{:x}", sha2::Sha256::digest(&bytes));
+    assert!(
+        matches!(value(&accepted("file.checksum", &full)), Value::Text(digest) if digest == &expected)
+    );
+    let too_large = folder.file("too-large.bin", &vec![0xff; limit + 1]);
+    failed(
+        &accepted("file.checksum", &too_large),
+        too_big(limit),
+        &too_large,
+    );
+}
+
+#[test]
+fn file_info_record_can_feed_a_text_template() {
+    let folder = Folder::new();
+    let path = folder.file("note.txt", b"text");
+    let info = read_from(
+        "read",
+        "file.info",
+        literal("FilePath", json!(path)),
+        "info",
+    );
+    let format = step(
+        "format",
+        "text.format",
+        json!({"template": literal("Text", json!("File: {name}")), "values": from("info")}),
+        json!({"text": "out"}),
+    );
+    let wire = wire(
+        &[("info", "Record", "local"), ("out", "Text", "output")],
+        vec![info, format],
+    );
+    let report = run(
+        &wire,
+        &accept(&wire, "file.info", &path),
+        &StopSignal::default(),
+    );
+    assert!(matches!(value(&report), Value::Text(text) if text == "File: note.txt"));
 }
 
 fn value(report: &RunReport) -> &Value {
@@ -681,6 +829,7 @@ fn stop_at_any_point_of_any_read_ends_the_run_without_output() {
     };
     for (action, asked) in [
         ("file.read_text", &path),
+        ("file.checksum", &path),
         ("excel.read_file", &book),
         ("file.info", &path),
         ("file.exists", &path),

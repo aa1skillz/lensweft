@@ -354,7 +354,11 @@ impl Metadata {
     }
 }
 
-pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSession, Metadata)> {
+pub(super) fn project(
+    value: &Value,
+    table_forms: bool,
+    scope: super::ProjectionScope<'_>,
+) -> Projection<(EditorSession, Metadata)> {
     let root = object(value)?;
     let workflow_id = id(required(root, "workflow_id")?)?;
     let name = text(required(root, "name")?)?;
@@ -407,7 +411,15 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         called.push(subflow);
     }
     let body = project_body(body, &mut metadata.nodes, table_forms)?;
-    let callees = Callees::Own(called);
+    let callees = match scope {
+        super::ProjectionScope::Workflow => Callees::Own(called),
+        super::ProjectionScope::Subflow(known) if called.is_empty() => {
+            Callees::Before(known.to_vec())
+        }
+        super::ProjectionScope::Subflow(_) => {
+            return Err(ProjectionError::Invalid("nested subflows"));
+        }
+    };
     let document = WorkflowDocument::from_projected(
         workflow_id,
         revision,

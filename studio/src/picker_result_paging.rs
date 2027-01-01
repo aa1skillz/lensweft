@@ -341,7 +341,7 @@ mod mounted {
             settle(cx);
             key(cx, "a", false);
             // The canonical catalog ignores token boundaries without
-            // replacing the raw Hero query or its character selection.
+            // replacing the raw search query or its character selection.
             cx.simulate_input(" ");
             key(cx, "home", false);
             key(cx, "shift-right", false);

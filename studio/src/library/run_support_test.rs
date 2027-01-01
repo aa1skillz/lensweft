@@ -263,3 +263,358 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
         }
     }
 }
+
+#[allow(dead_code, reason = "shared runtime test fixtures")]
+mod tables {
+    include!("../../../crates/lensweft-runtime/tests/support/tables.rs");
+}
+#[allow(dead_code, reason = "shared runtime test fixtures")]
+mod typed {
+    include!("../../../crates/lensweft-runtime/tests/support/typed.rs");
+}
+
+fn table_consumer(action: &str, version: u32) -> Value {
+    use tables::*;
+    use typed::*;
+
+    let node = "consumer";
+    let left = "source";
+    let right = "other";
+    let caption = "Key";
+    let exact = text(false);
+    let rule = rule(left, caption, &exact, "eq", &[typed("A")]);
+    match (action, version) {
+        ("data.filter", 1) => filter(node, left, &[(caption, "eq", "A")], "out"),
+        ("data.filter", 2) => typed_filter(node, left, ["all", "keep"], &[rule], "out"),
+        ("data.validate", 1) => step(
+            node,
+            action,
+            json!({"table":from(left),"schema":rules(left,&[(caption,"eq","A")])}),
+            json!({"valid":"out","errors":"extra"}),
+        ),
+        ("data.sort", 1) => sort(node, left, &[(caption, "asc")], "out"),
+        ("data.sort", 2) => typed_sort(node, left, &[(caption, "asc", exact)], "out"),
+        ("data.group", 1) => group(node, left, &[caption], "Count", "out"),
+        ("data.group", 2) => typed_group(
+            node,
+            left,
+            &[(caption, false, false)],
+            ["share", "refuse"],
+            &[work(left, "Count", "count_rows", None)],
+            "out",
+        ),
+        ("data.map_columns", 2) => typed_columns(
+            node,
+            left,
+            ["keep", "empty"],
+            &[("Copy", cell(left, caption))],
+            "out",
+        ),
+        ("data.lookup", 2) => typed_lookup(
+            node,
+            left,
+            "all",
+            &[rule],
+            (caption, None, "refuse"),
+            "text",
+        ),
+        ("data.deduplicate", 1) => step(
+            node,
+            action,
+            json!({"table":from(left),"keys":keys(left,&[caption]),
+                   "policy":literal("Text",json!("keep_first"))}),
+            json!({"table":"out","duplicates":"extra"}),
+        ),
+        ("data.join", 1) => step(
+            node,
+            action,
+            json!({"left":from(left),"right":from(right),"keys":pairs(left,right,&[(caption,caption)]),
+                   "mode":literal("Text",json!("inner")),
+                   "cardinality":literal("Text",json!("one_to_one"))}),
+            json!({"table":"out","unmatched":"extra"}),
+        ),
+        ("data.join", 2) => typed_join(
+            node,
+            [left, right],
+            &[([caption, caption], [exact.clone(), exact], false)],
+            ["keep", "refuse"],
+            None,
+            ["out", "extra"],
+        ),
+        ("data.join", 3) => {
+            let column = |table| {
+                json!({"table_id":table,"provider_id":"p","schema_id":"s",
+                "schema_revision":"r","column_id":token(caption)})
+            };
+            let pair = json!({"left":column(left),"right":column(right),
+                "compare":{"left":exact,"right":exact,"ignore_spaces":false}});
+            let mut compare = step(
+                node,
+                action,
+                json!({"left":from(left),"right":from(right),"options":literal("JSON",json!({
+                    "pairs":[pair],"values":[],"rows":"all",
+                    "status":{"name":"Status","only_left":"Left","only_right":"Right","same":"Same"}
+                }))}),
+                json!({"table":"out"}),
+            );
+            compare["version"] = json!(version);
+            compare
+        }
+        _ => panic!("missing a structured input fixture for {action}@{version}"),
+    }
+}
+
+#[test]
+fn structured_workflow_inputs_agree_with_preflight_across_the_catalog() {
+    use lensweft_catalog::{ENTRIES, FieldType, Kind, Role, resolve};
+    use lensweft_editor::{
+        EditError, Scalar, Scope, Variable, WorkflowDocument,
+        workflow::column_identity::saved::decode_for_run,
+    };
+    use runtime_v1::{Failure, Finding};
+    use tables::*;
+
+    // No runnable action can get these two kinds from a top-level Input.
+    for ty in [Scalar::Json, Scalar::List] {
+        let declaration = Variable {
+            id: id("source"),
+            name: "Input".into(),
+            ty,
+            scope: Scope::Input,
+        };
+        assert_eq!(
+            WorkflowDocument::with_variables(id("demo"), 7, vec![], vec![declaration]),
+            Err(EditError::InvalidScope)
+        );
+    }
+
+    let columns = [
+        (column("source", "Key"), "Key".into()),
+        (column("other", "Key"), "Key".into()),
+    ];
+    let open = |bytes: &[u8]| match decode_for_run(bytes) {
+        Ok(OpenedWorkflow::Editable(draft)) => draft,
+        Ok(OpenedWorkflow::ReadOnly(_)) => panic!("expected an editable fixture"),
+        Err(error) => panic!("expected an editable fixture: {error:?}"),
+    };
+    let check = |document: &WorkflowDocument, source: Option<&str>| {
+        let findings = runtime_v1::check(document, &columns, false);
+        let expected = source.map(|source| Finding {
+            node: Some(id("consumer")),
+            failure: Failure::InvalidBinding,
+            variable: Some(id(source)),
+        });
+        let node = document.body().last().unwrap();
+        let support = RunSupport::of_node(document, node);
+        assert_eq!(findings.as_slice(), expected.as_slice(), "{node:?}");
+        assert_eq!(support.runs(), findings.is_empty(), "{node:?}");
+        if source.is_some() {
+            assert_eq!(support, RunSupport::ValueRefused, "{node:?}");
+        }
+    };
+
+    for (action, version) in ENTRIES
+        .iter()
+        .flat_map(|entry| (1..=9).map(|v| (entry.id, v)))
+    {
+        let Ok(entry) = resolve(action, Some(version)) else {
+            continue;
+        };
+        let Kind::Action(descriptor) = &entry.kind else {
+            continue;
+        };
+        if !runtime_v1::is_supported(action, version) && !runtime_v1::needs_python(action, version)
+        {
+            continue;
+        }
+
+        let (candidate, sources): (Value, Vec<&str>) = match (action, version) {
+            ("system.log", 1) => (
+                step(
+                    "consumer",
+                    action,
+                    json!({"message":{"kind":"text_parts",
+                    "parts":[{"kind":"row_count","id":"source"}]}}),
+                    json!({}),
+                ),
+                vec!["source"],
+            ),
+            ("script.javascript" | "script.python", 2) => {
+                let mut node = step(
+                    "consumer",
+                    action,
+                    json!({"script":literal("JSON",json!({
+                        "code": if action == "script.python" { "output['value'] = 'done'" }
+                                else { "return {value: 'done'};" },
+                        "seconds":5, "inputs":[{"name":"table","id":"source","type":"DataTable"}],
+                        "results":[{"name":"value","type":"Text"}]
+                    }))}),
+                    json!({"value":"text"}),
+                );
+                node["version"] = json!(version);
+                (node, vec!["source"])
+            }
+            ("text.format", 1) => (
+                step(
+                    "consumer",
+                    action,
+                    json!({"template":literal("Text",json!("{name}")),
+                    "values":from("record")}),
+                    json!({"text":"text"}),
+                ),
+                vec!["record"],
+            ),
+            _ => {
+                let fields = descriptor.fields.iter().filter(|field| {
+                    field.role != Role::Output
+                        && matches!(field.ty, FieldType::DataTable | FieldType::Record)
+                });
+                let mut fields = fields.peekable();
+                if fields.peek().is_none() {
+                    continue;
+                }
+                let candidate = table_consumer(action, version);
+                let sources = fields
+                    .map(
+                        |field| match candidate["inputs"][field.key]["id"].as_str() {
+                            Some("source") => "source",
+                            Some("other") => "other",
+                            _ => panic!("missing fixture for {action}@{version} {}", field.key),
+                        },
+                    )
+                    .collect();
+                (candidate, sources)
+            }
+        };
+
+        let make = |input: Option<&str>| {
+            let mut variables = vec![
+                ("out", "DataTable", "output"),
+                ("extra", "DataTable", "output"),
+                ("text", "Text", "output"),
+            ];
+            let mut body = Vec::new();
+            for source in &sources {
+                let (kind, producer) = if *source == "record" {
+                    (
+                        "Record",
+                        read_from(
+                            "file_info",
+                            "file.info",
+                            literal("FilePath", json!("demo.csv")),
+                            source,
+                        ),
+                    )
+                } else {
+                    (
+                        "DataTable",
+                        read(&format!("read_{source}"), "demo.csv", source),
+                    )
+                };
+                let scope = if input == Some(*source) {
+                    "input"
+                } else {
+                    body.push(producer);
+                    "local"
+                };
+                variables.push((source, kind, scope));
+            }
+            body.push(candidate.clone());
+            wire(&variables, body)
+        };
+        if runtime_v1::needs_python(action, version) {
+            check_python_input(&make(Some("source")));
+            continue;
+        }
+        check(open(&make(None)).editor().document(), None);
+        for source in &sources {
+            check(open(&make(Some(source))).editor().document(), Some(source));
+        }
+    }
+
+    // A caller can give a table to a subflow without involving the host.
+    let mut parent: Value = serde_json::from_slice(&wire(
+        &[("source", "DataTable", "local")],
+        vec![
+            read("read_source", "demo.csv", "source"),
+            json!({"id":"call_child","kind":"call","version":1,"subflow":"child",
+                    "inputs":{"given":from("source")},"outputs":{}}),
+        ],
+    ))
+    .unwrap();
+    parent["subflows"] = json!([{"id":"child","name":"Child","layout":{"positions":{}},
+        "variables":[{"id":"given","name":"Given","type":"DataTable","scope":"input"}],
+        "body":[step("consumer","system.log",json!({"message":{"kind":"text_parts",
+            "parts":[{"kind":"row_count","id":"given"}]}}),json!({}))]}]);
+    let draft = open(&serde_json::to_vec(&parent).unwrap());
+    assert!(runtime_v1::check(draft.editor().document(), &[], false).is_empty());
+    let subflow = draft.open_subflow(&id("child")).unwrap();
+    let document = subflow.editor().document();
+    assert_eq!(
+        RunSupport::of_node(document, &document.body()[0]),
+        RunSupport::Runs
+    );
+}
+
+/// The ordinary Check excludes Python. Exercise its consented planner without
+/// launching an interpreter, and prove the refusal is before dispatch.
+fn check_python_input(wire: &[u8]) {
+    use lensweft_runtime::runtime_v1::*;
+    use lensweft_wait::{Deadline, StopSignal};
+    use std::time::Duration;
+
+    struct NoDispatch(PythonInterpreter);
+
+    impl PythonHost for NoDispatch {
+        fn interpreter(&self) -> &PythonInterpreter {
+            &self.0
+        }
+        fn execute(
+            &self,
+            _: PythonDispatch<'_>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<lensweft_script::Report, PythonFailure> {
+            panic!("a structured host input must be refused before dispatch");
+        }
+    }
+
+    let host = NoDispatch(PythonInterpreter {
+        path: std::env::current_exe()
+            .unwrap()
+            .with_file_name("python.exe"),
+        version: [3, 12, 3],
+        file_id: [1; 24],
+    });
+    let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
+        panic!("expected an editable Python fixture");
+    };
+    let document = draft.editor().document();
+    let key = tables::run_key(wire);
+    let consent = ConfirmedPython::after_consent(
+        key.clone(),
+        python_needs(document, host.interpreter()).unwrap(),
+    );
+    let report = run_with_python(
+        Request {
+            workflow: wire,
+            workflow_id: &key.workflow_id,
+            revision: key.revision,
+            revision_hash: key.revision_hash,
+            generation: key.generation,
+            inputs: &Default::default(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+        },
+        Host::default(),
+        consent,
+        &host,
+        &|_| {},
+    )
+    .report;
+    assert_eq!(report.terminal, Terminal::Rejected(Failure::InvalidBinding));
+    assert_eq!(report.rejected_node, Some(tables::id("consumer")));
+    assert_eq!(
+        RunSupport::of_node(document, &document.body()[0]),
+        RunSupport::ValueRefused
+    );
+}

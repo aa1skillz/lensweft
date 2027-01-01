@@ -7,17 +7,16 @@ use lensweft_catalog::{resolve, Kind, Role, ENTRIES};
 use lensweft_editor::workflow::WorkflowDraft;
 use lensweft_editor::{Action, Bindings, Command, Node, Variable};
 use lensweft_runtime::runtime_v1::Failure;
-use steps::{add, id, needs, open, ready, refused, workflow};
+use steps::{add, chained, id, needs, open, ready, refused, workflow};
 
-/// The inputs that are missing in an empty workflow, by what gives them. Where
-/// it is `given`, the step takes no value that another step made.
+/// The inputs that are missing in an empty workflow, by the step that gives them.
 const NEEDS: [(&str, u32, &[&str]); 15] = [
     ("browser.extract_table", 1, &["open_browser"]),
     ("browser.get_text", 1, &["open_browser"]),
-    ("csv.write", 1, &["given_table"]),
-    ("data.lookup", 1, &["given_record", "given_table"]),
-    ("data.map_columns", 1, &["given_record", "given_table"]),
-    ("excel.create_file", 1, &["given_table"]),
+    ("csv.write", 1, &["made_table"]),
+    ("data.lookup", 1, &["made_record", "made_table"]),
+    ("data.map_columns", 1, &["made_record", "made_table"]),
+    ("excel.create_file", 1, &["made_table"]),
     ("excel.list_sheets", 1, &["open_workbook"]),
     ("excel.read_range", 1, &["open_workbook"]),
     ("list.contains", 1, &["made_list"]),
@@ -25,12 +24,12 @@ const NEEDS: [(&str, u32, &[&str]); 15] = [
     ("list.length", 1, &["made_list"]),
     ("list.reverse", 1, &["made_list"]),
     ("list.slice", 1, &["made_list"]),
-    ("text.format", 1, &["given_record"]),
+    ("text.format", 1, &["made_record"]),
     ("text.join", 1, &["made_list"]),
 ];
 
 /// The editor takes these, and Check says that a run cannot do them yet.
-const NO_RUN_YET: [(&str, u32); 31] = [
+const NO_RUN_YET: [(&str, u32); 29] = [
     ("browser.extract_table", 1),
     ("browser.get_text", 1),
     ("browser.launch", 1),
@@ -44,7 +43,6 @@ const NO_RUN_YET: [(&str, u32); 31] = [
     ("excel.list_sheets", 1),
     ("excel.open", 1),
     ("excel.read_range", 1),
-    ("file.checksum", 1),
     ("file.copy", 1),
     ("file.mkdir", 1),
     ("file.move", 1),
@@ -60,9 +58,59 @@ const NO_RUN_YET: [(&str, u32); 31] = [
     ("system.environment", 1),
     ("system.request_input", 2),
     ("system.session", 1),
-    ("text.format", 1),
     ("word.open", 1),
 ];
+
+#[test]
+fn legacy_consumers_can_use_tables_and_records_made_by_steps() {
+    let draft = add(&workflow(vec![]), "csv.read", 1, "table_source").unwrap();
+    let draft = add(&draft, "file.info", 1, "record_source").unwrap();
+    let legacy = ready();
+    for (action, expected) in [
+        ("csv.write", &["table_source_table"][..]),
+        ("data.lookup", &["record_source_info", "table_source_table"]),
+        (
+            "data.map_columns",
+            &["record_source_info", "table_source_table"],
+        ),
+        ("excel.create_file", &["table_source_table"]),
+        ("text.format", &["record_source_info"]),
+    ] {
+        let old = add(&legacy, action, 1, "consume")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        assert_eq!(
+            open(&old).to_bytes().unwrap(),
+            old,
+            "{action} Workflow Inputs"
+        );
+        let after = add(&draft, action, 1, "consume").unwrap_or_else(|| panic!("{action}"));
+        assert_eq!(needs(&after, "consume"), expected, "{action}");
+        if action == "excel.create_file" {
+            let document = after.editor().document();
+            let Some(Node::Action {
+                action: Action::Catalog(step),
+                ..
+            }) = document.body().last()
+            else {
+                panic!("Excel Create File step");
+            };
+            Action::excel_create_file_v1(step.bindings().clone(), document.variables()).unwrap();
+        }
+        let bytes = after.to_bytes().unwrap();
+        assert_eq!(open(&bytes).to_bytes().unwrap(), bytes, "{action}");
+        let mut wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        wire["body"].as_array_mut().unwrap().rotate_right(1);
+        assert!(
+            !matches!(
+                lensweft_editor::workflow::decode(&serde_json::to_vec(&wire).unwrap()),
+                Ok(lensweft_editor::workflow::OpenedWorkflow::Editable(_))
+            ),
+            "{action} read a future result"
+        );
+    }
+}
 
 /// Steps on tables, a formula and a script. Their own commands have always
 /// written the step and its new values as one edit.
@@ -191,7 +239,7 @@ fn change(draft: &WorkflowDraft, step: &str, name: &str) {
 #[test]
 fn every_action_with_a_result_can_make_its_own_value() {
     let empty = workflow(vec![]);
-    let ready = ready();
+    let ready = chained();
 
     let (mut needed, mut no_run, mut elsewhere) = (vec![], vec![], vec![]);
     let mut made = 0;

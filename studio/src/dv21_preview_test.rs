@@ -451,12 +451,7 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
             );
             click(cx, "appearance-control-7");
             assert!(cx.debug_bounds("appearance-dialog").is_none());
-            cx.update(|_, app| {
-                assert_eq!(
-                    herogpui_theme::ThemeProvider::get(app).theme().is_dark(),
-                    dark
-                )
-            });
+            cx.update(|_, app| assert_eq!(gpui_component::Theme::global(app).is_dark(), dark));
 
             for (width, height) in [(1320., 820.), (640., 430.)] {
                 cx.simulate_resize(size(px(width), px(height)));
@@ -505,7 +500,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     click(cx, "appearance-control-1");
     click(cx, "appearance-control-3");
     click(cx, "appearance-control-7");
-    cx.update(|_, app| assert!(herogpui_theme::ThemeProvider::get(app).theme().is_dark()));
+    cx.update(|_, app| assert!(gpui_component::Theme::global(app).is_dark()));
 
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.run_until_parked();

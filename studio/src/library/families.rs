@@ -3,7 +3,7 @@
 use super::*;
 use crate::catalog::Group;
 use crate::studio::picker_family::{category_id, choices};
-use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode};
+use crate::ui::menu::{self, Choice};
 
 /// The one row of the filter menu that is not a family.
 pub(in crate::studio) const EVERY_ACTION: &str = "every-action";
@@ -41,25 +41,25 @@ impl FilterView<'_> {
             .collect()
     }
 
-    pub(in crate::studio) fn items(&self, families: &[Option<Group>]) -> Vec<MenuItem> {
+    pub(in crate::studio) fn items(&self, families: &[Option<Group>]) -> Vec<Option<Choice>> {
         families
             .iter()
-            .map(|group| MenuItem::new(category_id(*group), self.name(*group)))
+            .map(|group| {
+                Some(Choice {
+                    key: category_id(*group).into(),
+                    label: self.name(*group).into(),
+                    checked: *group == self.only,
+                })
+            })
             .chain([
-                MenuItem::Separator,
-                MenuItem::new(EVERY_ACTION, self.locale.label(SHOW_ALL)),
+                None,
+                Some(Choice {
+                    key: EVERY_ACTION.into(),
+                    label: self.locale.label(SHOW_ALL).into(),
+                    checked: self.show_all,
+                }),
             ])
             .collect()
-    }
-
-    pub(in crate::studio) fn chosen(&self) -> Vec<&'static str> {
-        [
-            Some(category_id(self.only)),
-            self.show_all.then_some(EVERY_ACTION),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
     }
 
     pub(in crate::studio) fn button(&self, id: &'static str, theme: Theme) -> Stateful<Div> {
@@ -80,8 +80,6 @@ impl FilterView<'_> {
             .when(!self.open, |button| {
                 button.tooltip(super::super::commands::tip(theme, &words))
             })
-            // Registers the accessible Click here; the stock wrapper opens.
-            .on_click(|_, _, _| {})
             .flex()
             .flex_none()
             .items_center()
@@ -102,7 +100,7 @@ impl FilterView<'_> {
     }
 }
 
-/// The check of the stock menu is not among Studio's own drawings.
+/// Checkmark used by Studio's own choice rows.
 pub(in crate::studio) fn check(theme: Theme, on: bool) -> AnyElement {
     match on {
         true => Icon::Check.glyph(theme.ink).into_any_element(),
@@ -323,55 +321,54 @@ impl Studio {
         let items = view.items(&families);
         let studio = cx.entity().downgrade();
         let toggle = studio.clone();
-        Dropdown::new(
-            "library-family-menu",
-            trigger,
-            items,
-            self.library_families.menu_open,
-        )
-        .placement(DropdownPlacement::BottomEnd)
-        .sx(|shell| shell.flex_none())
-        .selection_mode(SelectionMode::Multiple)
-        .indicator_content(move |_, on, _| check(theme, on))
-        .selected_keys(view.chosen())
-        .on_open_change(move |open, window, cx| {
-            let open = *open;
-            let _ = toggle.update(cx, |studio, cx| {
-                if !open {
-                    studio.dismiss_library_family_menu(window, cx);
-                } else if studio.library_search_navigation_current(window, cx) {
-                    studio.library_families.menu_open = true;
-                    cx.notify();
-                }
-            });
-        })
-        .on_action(move |key, window, cx| {
-            let family = families
-                .iter()
-                .copied()
-                .find(|group| category_id(*group) == key.as_str());
-            if family.is_none() && key.as_str() != EVERY_ACTION {
-                return;
-            }
-            let studio = studio.clone();
-            // The stock menu moves focus while it closes. Settle afterwards on
-            // Search: an Enter release on the trigger would open it again.
-            window.defer(cx, move |window, cx| {
-                let _ = studio.update(cx, |studio, cx| {
-                    if !studio.library_search_navigation_current(window, cx) {
+        div()
+            .key_context(crate::ui::KIT_SURFACE)
+            .flex_none()
+            .child(menu::choices(
+                "library-family-menu",
+                (trigger, view.focus),
+                gpui::Anchor::TopRight,
+                self.library_families.menu_open,
+                items,
+                move |open, window, cx| {
+                    let open = *open;
+                    let _ = toggle.update(cx, |studio, cx| {
+                        if !open {
+                            studio.dismiss_library_family_menu(window, cx);
+                        } else if studio.library_search_navigation_current(window, cx) {
+                            studio.library_families.menu_open = true;
+                            cx.notify();
+                        }
+                    });
+                },
+                move |key, window, cx| {
+                    let family = families
+                        .iter()
+                        .copied()
+                        .find(|group| category_id(*group) == key);
+                    if family.is_none() && key != EVERY_ACTION {
                         return;
                     }
-                    match family {
-                        Some(group) => studio.library_families.only = group,
-                        None => studio.turn_every_action(cx),
-                    }
-                    studio.library_families.menu_open = false;
-                    studio.library_scroll.set_offset(point(px(0.), px(0.)));
-                    window.focus(&studio.library_search.focus_handle(cx), cx);
-                    cx.notify();
-                });
-            });
-        })
+                    let studio = studio.clone();
+                    // The stock menu moves focus while it closes. Settle afterwards on
+                    // Search: an Enter release on the trigger would open it again.
+                    window.defer(cx, move |window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            if !studio.library_search_navigation_current(window, cx) {
+                                return;
+                            }
+                            match family {
+                                Some(group) => studio.library_families.only = group,
+                                None => studio.turn_every_action(cx),
+                            }
+                            studio.library_families.menu_open = false;
+                            studio.library_scroll.set_offset(point(px(0.), px(0.)));
+                            window.focus(&studio.library_search.focus_handle(cx), cx);
+                            cx.notify();
+                        });
+                    });
+                },
+            ))
     }
 }
 
