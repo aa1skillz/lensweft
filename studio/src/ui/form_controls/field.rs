@@ -597,7 +597,14 @@ impl Render for FieldEditor {
                             this.field.selected = None;
                             this.source.update(cx, |state, cx| {
                                 state.set_selected_index(None, window, cx);
-                                state.focus(window, cx);
+                                // The source is absent while the chip is mounted.
+                                // Restore focus once it has rejoined the tab order.
+                                let focus = state.focus_handle(cx);
+                                window.on_next_frame(move |window, cx| {
+                                    if focus.is_rendered(window) {
+                                        window.focus(&focus, cx);
+                                    }
+                                });
                             });
                             cx.notify();
                         })),

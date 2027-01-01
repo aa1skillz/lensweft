@@ -455,6 +455,7 @@ fn gallery_and_keyboard(cx: &mut TestAppContext) {
     });
     keys(cx, "enter");
     cx.update(|_, cx| assert_eq!(switch.read(cx).draft(cx), Some(Draft::Switch(Some(false)))));
+    cx.update(|window, cx| assert!(switch.read(cx).source.focus_handle(cx).is_focused(window)));
     keys(cx, "tab space");
     cx.update(|_, cx| {
         assert_eq!(
