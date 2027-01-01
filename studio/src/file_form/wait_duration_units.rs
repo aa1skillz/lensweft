@@ -97,6 +97,13 @@ impl Unit {
         })
     }
 
+    fn compact_name(self, locale: Locale) -> String {
+        if self == Self::Milliseconds {
+            return "ms".to_owned();
+        }
+        self.description(locale).to_lowercase()
+    }
+
     fn description(self, locale: Locale) -> &'static str {
         locale.label(match self {
             Self::Milliseconds => Msg::Source("Milliseconds", "Mili giây"),
@@ -303,7 +310,8 @@ impl Visit {
                     .small()
                     .w_full()
                     .accessibility_label(unit.description(locale))
-                    .child(unit.suffix())
+                    .px_1()
+                    .child(div().text_size(px(12.)).child(unit.compact_name(locale)))
                     .on_click(cx.listener(move |s, _, w, c| choice.stage(s, theme, w, c))),
             )
         });
@@ -425,16 +433,21 @@ impl Visit {
             .px_2()
             .bg(rgb(theme.workspace))
             .border_color(gpui::transparent_black())
-            .child(
-                div()
-                    .flex_1()
-                    .child(if self.profile == Profile::WaitInsert {
-                        active.suffix()
-                    } else {
-                        active.description(locale)
-                    }),
+            .when_else(
+                self.profile == Profile::WaitInsert,
+                |el| {
+                    el.px_1().justify_center().child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(active.compact_name(locale)),
+                    )
+                },
+                |el| {
+                    el.child(div().flex_1().child(active.description(locale)))
+                        .child(field_anatomy::value_mark(true, theme))
+                },
             )
-            .child(field_anatomy::value_mark(true, theme))
             .on_click(|_, _, _| {});
         let studio = cx.entity().downgrade();
         let toggled = studio.clone();

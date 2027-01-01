@@ -1167,7 +1167,9 @@ impl Element for TextElement {
                 .shape_line(display_text, font_size, &runs, None);
 
             let cursor_pos = line.x_for_index(local(cursor));
-            let x = if active && keep_caret_visible {
+            let x = if input.stage_number.is_some() && line.width + px(4.) < bounds.size.width {
+                bounds.left() + (bounds.size.width - line.width) * 0.5
+            } else if active && keep_caret_visible {
                 bounds.left() - (cursor_pos + px(3.) - bounds.size.width).max(px(0.))
             } else {
                 bounds.left()

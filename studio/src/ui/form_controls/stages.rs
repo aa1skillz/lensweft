@@ -880,10 +880,10 @@ fn mounted_date_stage_compare(app: &mut gpui::TestAppContext) {
 fn mounted_date_stage_compact(app: &mut gpui::TestAppContext) {
     mount(
         app,
-        "text.trim",
+        "text.case",
         1,
         "compact",
-        "  Invoice  ",
+        "Invoice number",
         None,
         "r4-config-fields-aperture",
     );
@@ -941,6 +941,13 @@ fn mount(
         cx.simulate_keystrokes("tab");
         cx.simulate_input(second);
     }
+    if stem == "compare" {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        cx.simulate_keystrokes("left");
+    }
     draw(cx);
     for dark in [false, true] {
         studio.update(cx, |s, c| {
@@ -963,6 +970,9 @@ fn mount(
             panic!()
         };
         assert_eq!(form.entry.id, id);
+        if stem == "compare" {
+            assert_eq!(form.rows[2].option(), Some("gt"));
+        }
         if stem != "date" {
             return;
         }
