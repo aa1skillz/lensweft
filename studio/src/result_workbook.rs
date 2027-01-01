@@ -133,6 +133,10 @@ pub(in crate::studio) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn is_comparison(&self) -> bool {
+        self.comparison.is_some()
+    }
+
     pub(super) fn write(
         &self,
         report: &RunReport,

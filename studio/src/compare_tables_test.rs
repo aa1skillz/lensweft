@@ -1684,6 +1684,36 @@ fn compare_tables_waits_for_omissions_from_replacement_files(app: &mut TestAppCo
 }
 
 #[gpui::test]
+fn mounted_w2_export_workbook(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let directory = folder();
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+    resize(cx, (1366., 720.));
+    cx.simulate_scale_factor_change(1.);
+    compare_fresh_named(
+        &studio,
+        cx,
+        directory.path(),
+        ["Orders.csv", "Dispatch.csv"],
+        [
+            "Order,Amount\n1001,420\n1002,1150\n1003,300\n",
+            "Order,Amount\n1001,420\n1002,1120\n1004,640\n",
+        ],
+    );
+    wait_for_comparison(cx, "1 same · 1 different");
+    click(cx, "table-form-apply");
+    run_comparison(&studio, cx);
+    cx.update(|_, app| crate::ui::prompt::install(app));
+    click(cx, "results-export-menu");
+    click(cx, "run-export-workbook");
+    assert!(says(cx, "Save comparison as Excel"));
+    crate::studio::results::tests::capture_export(&studio, cx, "export-workbook");
+    click(cx, "prompt-answer-0");
+    assert!(!cx.did_prompt_for_new_path());
+}
+
+#[gpui::test]
 fn comparison_workbook_from_results_round_trips_whole_source_rows(app: &mut TestAppContext) {
     use table_form::{Open, PairPart};
 

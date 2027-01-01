@@ -530,10 +530,11 @@ pub(crate) fn w2_frame(
             let image = cx.update(|window, _| window.render_to_image()).unwrap();
             let tone = if dark { "dark" } else { "light" };
             println!(
-                "W2 FRAME {name}-{tone} {} {} {}",
+                "W2 FRAME {name}-{tone} {} {} {} {}",
                 f32::from(bounds.right()),
                 f32::from(bounds.top()),
-                f32::from(bounds.bottom())
+                f32::from(bounds.bottom()),
+                f32::from(bounds.left())
             );
             image
                 .save(std::path::PathBuf::from(path).join(format!("{name}-{tone}.png")))

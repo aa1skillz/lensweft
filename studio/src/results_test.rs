@@ -13,17 +13,79 @@ pub(in crate::studio) fn export_menu(studio: &Studio) -> &FocusHandle {
 
 /// An entry of one of the two menus in the head of Results.
 pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'static str) {
+    open_entry(cx, entry);
+    if matches!(entry, "run-export-save" | "run-export-workbook") {
+        let locale = cx.update(|w, app| w.root::<Studio>().flatten().unwrap().read(app).locale);
+        cx.simulate_prompt_answer(locale.label(result_export::CHOOSE_RESULT_PATH));
+        settle(cx);
+    }
+}
+
+fn open_entry(cx: &mut VisualTestContext, entry: &'static str) {
     // The full view has its few as buttons, and the entries of an open menu
     // are there to press.
-    if cx.debug_bounds(entry).is_some() {
-        return click(cx, entry);
+    if cx.debug_bounds(entry).is_none() {
+        let menu = if entry.starts_with("run-export") {
+            "results-export-menu"
+        } else {
+            "results-view-menu"
+        };
+        click(cx, menu);
     }
-    let menu = match entry.starts_with("run-export") {
-        true => "results-export-menu",
-        false => "results-view-menu",
-    };
-    click(cx, menu);
     click(cx, entry);
+}
+
+pub(in crate::studio) fn capture_export(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    name: &str,
+) {
+    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+    w2_frame(cx, name, |dark, cx| {
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        draw(cx);
+        cx.debug_bounds("prompt-card")
+            .expect("mounted Results prompt")
+    });
+}
+
+#[gpui::test]
+fn mounted_w2_export_csv(app: &mut TestAppContext) {
+    use crate::ui::form_controls::field::gallery::draw;
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    app.update(crate::ui::prompt::install);
+    let (studio, cx) = ran(app, (1366., 720.));
+    cx.simulate_scale_factor_change(1.);
+    let csv = b"Order,Customer,Amount\n1001,North,420\n1002,South,1120\n1004,West,640\n";
+    give(
+        &studio,
+        cx,
+        vec![("first", Value::Table(result_export::tests::read_table(csv)))],
+    );
+    open_entry(cx, "run-export-save");
+    assert!(says(cx, "Save result as CSV"));
+    capture_export(&studio, cx, "export-csv");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    draw(cx);
+    click(cx, "prompt-answer-1");
+    assert!(cx.did_prompt_for_new_path());
+    let folder = tempfile::tempdir().unwrap();
+    let existing = folder.path().join("orders.csv");
+    std::fs::write(&existing, b"existing contents").unwrap();
+    cx.simulate_new_path_selection(|_| Some(existing.clone()));
+    for _ in 0..60 {
+        if says(cx, "Replace this CSV file?") {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        draw(cx);
+    }
+    assert!(says(cx, "Replace this CSV file?"));
+    capture_export(&studio, cx, "replace-csv");
+    click(cx, "prompt-answer-0");
+    settle(cx);
+    assert_eq!(std::fs::read(existing).unwrap(), b"existing contents");
 }
 
 /// There is nothing here to save as a table. The menu is opened to see it: a

@@ -31,6 +31,8 @@ pub(super) enum SaveAs {
     Workbook(workbook::Selection),
 }
 
+pub(super) const CHOOSE_RESULT_PATH: Msg = Msg::Source("Save…", "Lưu…");
+
 const COPY_LIMIT: usize = 256 * 1024;
 const WRITING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -503,13 +505,69 @@ impl Studio {
         }
         let output = source.1;
         let excel = matches!(format, SaveAs::Workbook(_));
+        let Some((id, Value::Table(table))) = report.outputs.get(output) else {
+            return;
+        };
+        let title = match &format {
+            SaveAs::Csv(_) => label(self.locale, "Save result as CSV", "Lưu kết quả thành CSV"),
+            SaveAs::Workbook(selection) if selection.is_comparison() => label(
+                self.locale,
+                "Save comparison as Excel",
+                "Lưu kết quả so sánh thành Excel",
+            ),
+            SaveAs::Workbook(_) => label(
+                self.locale,
+                "Save result as Excel",
+                "Lưu kết quả thành Excel",
+            ),
+        };
+        let rows = self.locale.quantity(table.rows().len());
+        let columns = self.locale.quantity(table.columns().len());
+        let stats = match self.locale {
+            Locale::En => format!("{rows} rows · {columns} columns"),
+            Locale::Vi => format!("{rows} hàng · {columns} cột"),
+        };
+        let name = self
+            .document
+            .editable()
+            .and_then(|draft| {
+                draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .find(|item| &item.id == id)
+            })
+            .map_or(id.as_str(), |item| item.name.as_str());
         let directory = self
             .document
             .path()
             .and_then(Path::parent)
-            .unwrap_or(Path::new(""));
+            .unwrap_or(Path::new(""))
+            .to_owned();
         let filename = if excel { "results.xlsx" } else { "results.csv" };
-        let selection = cx.prompt_for_new_path(directory, Some(filename));
+        let mut detail = format!("{filename}\n{name} · {stats}");
+        if let SaveAs::Csv(delimiter) = &format
+            && let Some(separator) = crate::studio::choices::Separator::ALL
+                .into_iter()
+                .find(|separator| separator.delimiter() == *delimiter)
+        {
+            let (_, selected) = separator.words();
+            detail.push_str(&format!(
+                "\n{} · {}",
+                label(self.locale, "Separator", "Dấu phân cách"),
+                self.locale.label(selected)
+            ));
+        }
+        let review = window.prompt(
+            PromptLevel::Info,
+            title,
+            Some(&detail),
+            &[
+                PromptButton::cancel(self.locale.label(Msg::Cancel)),
+                PromptButton::new(self.locale.label(CHOOSE_RESULT_PATH)),
+            ],
+            cx,
+        );
         let cancel = Arc::new(Cancellation::default());
         self.result_export.active = Some(cancel.clone());
         self.result_export.feedback = None;
@@ -522,6 +580,15 @@ impl Studio {
         cx.spawn_in(window, async move |this, cx| {
             let mut owns_file_busy = true;
             let result = async {
+                if review.await.ok() != Some(1) {
+                    return Err(SaveError::Cancelled);
+                }
+                cancel.check()?;
+                let selection = this
+                    .update_in(cx, |_, _, cx| {
+                        cx.prompt_for_new_path(&directory, Some(filename))
+                    })
+                    .map_err(|_| SaveError::Cancelled)?;
                 let path = selection
                     .await
                     .map_err(|error| SaveError::Dialog(error.to_string()))?
