@@ -291,7 +291,7 @@ mod steps_place;
 #[path = "steps_projection.rs"]
 mod steps_projection;
 #[path = "ui/table_view.rs"]
-mod table_view;
+pub(crate) mod table_view;
 #[path = "tabular_authoring.rs"]
 mod tabular_authoring;
 #[path = "typed_json_binding.rs"]

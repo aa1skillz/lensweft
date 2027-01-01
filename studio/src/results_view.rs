@@ -615,6 +615,61 @@ impl Studio {
                     s.choose_results_page(*page, w, c);
                 }
             }));
+        let check = results
+            .check
+            .as_ref()
+            .filter(|_| {
+                results.page == Page::Results && !self.last_run_is_old() && self.last_width >= 1000
+            })
+            .map(|check| {
+                let counts = check.counts();
+                let identity = results.identity;
+                if results.item == Some(Item::Output(check.output)) {
+                    let label = match locale {
+                        Locale::En => format!("Check {} input rows", counts[0]),
+                        Locale::Vi => format!("Xem {} hàng đầu vào", counts[0]),
+                    };
+                    return in_memory_run::pressed(
+                        Parts::new(theme, Density::Compact)
+                            .button("result-check", Button::Quiet, label, None)
+                            .debug_selector(|| "result-check".into()),
+                        cx,
+                        move |s, w, c| s.choose_check(2, identity, w, c),
+                    )
+                    .into_any_element();
+                }
+                let words = match locale {
+                    Locale::En => ["All", "Stayed", "Left out"],
+                    Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
+                };
+                let tabs = TabBar::new("filter-check")
+                    .small()
+                    .segmented()
+                    .children(
+                        words
+                            .into_iter()
+                            .zip(counts)
+                            .map(|(word, n)| format!("{word} {n}")),
+                    )
+                    .selected_index(check.group)
+                    .on_click(
+                        cx.listener(move |s, i: &usize, w, c| s.choose_check(*i, identity, w, c)),
+                    );
+                let back = Parts::new(theme, Density::Compact).button(
+                    "return-output",
+                    Button::Quiet,
+                    locale.label(Msg::Source("Output", "Đầu ra")),
+                    None,
+                );
+                div()
+                    .flex()
+                    .items_center()
+                    .child(tabs)
+                    .child(in_memory_run::pressed(back, cx, move |s, w, c| {
+                        s.choose_check(3, identity, w, c)
+                    }))
+                    .into_any_element()
+            });
         let tone = if results.went_on() {
             theme.warning
         } else {
@@ -630,6 +685,7 @@ impl Studio {
             .px_3()
             .h(px(38.))
             .child(tabs)
+            .children(check)
             .child(
                 div()
                     .flex_none()

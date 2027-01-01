@@ -17,6 +17,8 @@ use std::{
 pub(super) use view::{
     ITEM, first_rows_words, row_words, shown_text, took_words, value_icon, with_dots,
 };
+#[path = "results_filter.rs"]
+mod filter;
 #[path = "results_menu.rs"]
 pub(super) mod results_menu;
 #[path = "results_shown_first.rs"]
@@ -141,6 +143,7 @@ pub(super) struct Results {
     show_items: bool,
     pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
+    check: Option<filter::Check>,
     /// The open table read in pairs, where Compare tables made it.
     differences: Option<results_differences::Differences>,
     /// The chosen value as it is read, when it is no table.
@@ -521,6 +524,7 @@ impl Results {
             show_items,
             table_view: None,
             rows: None,
+            check: None,
             differences: None,
             text: String::new(),
             too_large_to_copy: false,
@@ -900,6 +904,7 @@ impl Results {
         if self.item == Some(item) {
             return true;
         }
+        self.check = None;
         self.item = Some(item);
         self.table_view = None;
         self.open_rows(locale, window, cx);
@@ -1193,6 +1198,9 @@ impl Studio {
         };
         let before = self.results.take();
         let mut results = Results::new(ended, before, draft, self.locale, now, cx);
+        results.check = results
+            .open_table()
+            .and_then(|at| filter::Check::new(draft, &results.report, at));
         results.open_rows(self.locale, window, cx);
         results.show_item();
         let failed = results.failed_step().cloned();
@@ -1476,6 +1484,46 @@ impl Studio {
             self.visit_run_list(cx);
         }
         cx.notify();
+    }
+
+    fn choose_check(
+        &mut self,
+        group: usize,
+        identity: RunIdentity,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.in_memory.is_some() || self.last_run_is_old() {
+            return;
+        }
+        let Some(results) = self
+            .results
+            .as_mut()
+            .filter(|r| r.identity == identity && r.page == Page::Results)
+        else {
+            return;
+        };
+        let Some(mut check) = results.check.take() else {
+            return;
+        };
+        if group < 3 {
+            check.group = group;
+            if let Some(cells) = check.cells(&results.report, self.locale) {
+                results.item = Some(Item::Rows(check.input));
+                results.table_view = None;
+                results.rows = Some(RowsView::of(cells, None, self.locale, w, c));
+                results.text.clear();
+                results.show_item();
+            }
+        } else {
+            results.show(Item::Output(check.output), self.locale, w, c);
+        }
+        results.check = Some(check);
+        w.focus(
+            &results.first_focus(&self.sheet, self.plain_comparison, c),
+            c,
+        );
+        c.notify();
     }
 
     fn choose_result_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {

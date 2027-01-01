@@ -94,7 +94,7 @@ impl Cells {
 
 struct Grid {
     // Only the current final output has a reader. Preview cells never enter clipboard code.
-    reader: Option<Arc<dyn super::table_view::Source>>,
+    reader: Option<Arc<dyn crate::studio::table_view::Source>>,
     sorting: Option<Task<()>>,
     cells: Cells,
     /// Places in the table, or every row of it.
@@ -356,7 +356,7 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        use super::table_view::{Order, ordered_indices};
+        use crate::studio::table_view::{Order, ordered_indices};
         let (Some(source), Some(col)) = (self.reader.clone(), column.checked_sub(1)) else {
             return;
         };
@@ -516,7 +516,11 @@ impl RowsView {
         }
     }
 
-    pub(crate) fn enable_result(&self, source: Arc<dyn super::table_view::Source>, cx: &mut App) {
+    pub(crate) fn enable_result(
+        &self,
+        source: Arc<dyn crate::studio::table_view::Source>,
+        cx: &mut App,
+    ) {
         self.table.update(cx, |table, cx| {
             table.delegate_mut().reader = Some(source);
             table.sortable = true;
@@ -528,7 +532,7 @@ impl RowsView {
 
     /// Kit owns the selection. Only the existing bounded writer can publish its text.
     pub(crate) fn copy_range(&self, cx: &App) -> Option<std::io::Result<(String, usize)>> {
-        use super::table_view::{Index, RangeSelection, copy_selection};
+        use crate::studio::table_view::{Index, RangeSelection, copy_selection};
         let table = self.table.read(cx);
         let grid = table.delegate();
         let source = grid.reader.as_ref().filter(|reader| reader.allows_copy())?;
