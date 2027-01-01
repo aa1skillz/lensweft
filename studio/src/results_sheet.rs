@@ -108,7 +108,7 @@ impl Studio {
             f32::from(chosen).max(LEAST)
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
-            if self.last_width >= 900 && items == 0 && results.only_title() && !results.unsaved {
+            if self.last_width >= 900 && items == 0 && results.only_title() {
                 100.
             } else {
                 natural(content, items, screen)

@@ -863,7 +863,12 @@ impl Results {
 
     /// The most rows and the most entries in the list that there are to see.
     pub(super) fn only_title(&self) -> bool {
-        matches!(self.item,Some(Item::Output(at)) if self.status()==ExecutionStatus::Succeeded && matches!(self.report.outputs[at].1,Value::Boolean(_)|Value::Integer(_)|Value::Date(_)))
+        !self.unsaved
+            && self.status() == ExecutionStatus::Succeeded
+            && matches!(
+                self.item,
+                Some(Item::Output(at)) if matches!(self.report.outputs[at].1,Value::Boolean(_)|Value::Integer(_)|Value::Date(_))
+            )
     }
     pub(super) fn activity_height(&self) -> Option<f32> {
         (self.page == Page::Steps && self.peek.is_none()).then(|| {
