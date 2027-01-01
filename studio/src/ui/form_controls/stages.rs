@@ -111,7 +111,7 @@ pub(super) fn render(
 #[test]
 fn every_catalog_input_has_one_owner() {
     use lensweft_catalog::{ENTRIES, Kind, resolve};
-    let mut checked = 0;
+    let mut inventory = [0usize; 3];
     for entry in ENTRIES {
         for v in 1..=3 {
             let Ok(profile) = resolve(entry.id, Some(v)) else {
@@ -144,11 +144,20 @@ fn every_catalog_input_has_one_owner() {
                     .count();
                 let rows = usize::from(!mounted.mounts(field));
                 assert_eq!(stage_count + rows, 1, "{}@{v}.{}", entry.id, field.key);
-                checked += usize::from(field.role == FieldRole::Input);
+                // The inventory includes directed references as well as literal inputs.
+                // Extra version profiles still pass through the ownership check above.
+                if v == 1 || entry.id == lensweft_catalog::SYSTEM_WAIT_ID {
+                    match field.role {
+                        FieldRole::Input => inventory[0] += 1,
+                        FieldRole::VariableInput => inventory[1] += 1,
+                        FieldRole::CredentialInput => inventory[2] += 1,
+                        FieldRole::Output => {}
+                    }
+                }
             }
         }
     }
-    assert!(checked > 400);
+    assert_eq!(inventory, [328, 73, 2]);
 }
 use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
 use gpui_component::{
