@@ -461,3 +461,42 @@ fn a_wait_counts_seconds_until_another_unit_is_chosen(app: &mut TestAppContext) 
         frame(cx);
     }
 }
+
+#[test]
+fn every_saved_binding_resolves_the_declared_name_even_when_keys_are_shared() {
+    let declarations = ["Shop", "{Shop}", "{{Shop}}"].map(|name| Variable {
+        id: Id::new(match name {
+            "Shop" => "plain",
+            "{Shop}" => "braced",
+            _ => "twice",
+        })
+        .unwrap(),
+        name: name.into(),
+        ty: lensweft_editor::Scalar::Text,
+        scope: Scope::Local,
+    });
+    let names = name_counts(&declarations);
+    for entry in ENTRIES.iter() {
+        for field in entry.fields() {
+            let mut bindings = Bindings::default();
+            let output = field.role == FieldRole::Output;
+            bindings.inputs.insert(
+                field.key.into(),
+                Input::Variable(declarations[usize::from(!output)].id.clone()),
+            );
+            bindings.outputs.insert(
+                field.key.into(),
+                declarations[usize::from(output)].id.clone(),
+            );
+            let declaration = bound_variable(&bindings, field, &declarations).unwrap();
+            assert_eq!(
+                variable_label(declaration, &names),
+                "{Shop}",
+                "{}@{} {}",
+                entry.id,
+                entry.version,
+                field.key
+            );
+        }
+    }
+}

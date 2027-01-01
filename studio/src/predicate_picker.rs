@@ -392,8 +392,9 @@ fn eligible_destinations(
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
     let eligible = fields.map(|field| {
-        variables
-            .iter()
+        draft
+            .document()
+            .destinations()
             .filter(|var| {
                 &var.id != source && field.is_some_and(|f| var.validate_reference(f).is_ok())
             })
@@ -417,7 +418,7 @@ pub(super) fn result_tables(draft: &Draft, sources: &[Id]) -> Vec<(Id, String)> 
     };
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let tables = variables.iter().filter(|variable| {
+    let tables = draft.document().destinations().filter(|variable| {
         !sources.contains(&variable.id) && variable.validate_reference(field).is_ok()
     });
     let label = |variable: &lensweft_editor::Variable| file_form::variable_label(variable, &names);

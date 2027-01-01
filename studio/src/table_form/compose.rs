@@ -298,7 +298,10 @@ pub(super) fn results(draft: &Draft) -> Vec<(Id, String)> {
     };
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let texts = { variables.iter() }.filter(|one| one.validate_reference(field).is_ok());
+    let texts = draft
+        .document()
+        .destinations()
+        .filter(|one| one.validate_reference(field).is_ok());
     texts
         .map(|one| (one.id.clone(), file_form::variable_label(one, &names)))
         .collect()

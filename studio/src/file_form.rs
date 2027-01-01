@@ -1439,12 +1439,12 @@ fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String
     }
 }
 
-/// What the variable in this field holds.
-fn bound_type(
+/// Resolve the declaration by stable ID, never by parsing a decorated caption.
+fn bound_variable<'a>(
     bindings: &Bindings,
     field: &Field,
-    variables: &[Variable],
-) -> Option<lensweft_editor::Scalar> {
+    variables: &'a [Variable],
+) -> Option<&'a Variable> {
     let id = match field.role {
         FieldRole::Output => bindings.outputs.get(field.key)?,
         _ => match bindings.inputs.get(field.key)? {
@@ -1452,7 +1452,7 @@ fn bound_type(
             _ => return None,
         },
     };
-    Some(variables.iter().find(|variable| variable.id == *id)?.ty)
+    variables.iter().find(|variable| variable.id == *id)
 }
 
 fn binding_display(
@@ -2822,6 +2822,13 @@ impl BindingForm {
     pub(super) fn test_choice_id(&self, key: &str) -> Option<&str> {
         let row = self.rows.iter().find(|row| row.field.key == key)?;
         row.selected().map(|(id, _)| id.as_str())
+    }
+
+    pub(super) fn test_destinations(&self) -> impl Iterator<Item = &Id> {
+        self.rows
+            .iter()
+            .filter(|row| row.field.role == FieldRole::Output)
+            .flat_map(|row| row.choices.iter().map(|(id, _)| id))
     }
 
     pub(super) fn test_choices(&self, row: usize) -> Vec<String> {
@@ -6729,6 +6736,8 @@ impl Studio {
             && entry.factory_insert_only())
         .then(crate::catalog::date_parse_v1_fields)
         .flatten();
+        let destinations: std::collections::HashSet<_> =
+            draft.document().destinations().map(|v| &v.id).collect();
         let mut new_values = Vec::new();
         let Some(mut rows): Option<Vec<_>> = fields
             .into_iter()
@@ -6921,16 +6930,6 @@ impl Studio {
                         row.choices.push((variable.id.clone(), caption));
                     }
                 }
-                if f.role == FieldRole::Output {
-                    // A loop writes its own item, so no step may write there.
-                    let chosen = row.selected().map(|(id, _)| id.clone());
-                    row.choices.retain(|(id, _)| !prior_text_picker::loop_item(draft, id));
-                    if let Some(at) =
-                        chosen.and_then(|id| row.choices.iter().position(|(c, _)| c == &id))
-                    {
-                        row.index = row.options.len() + at + 1;
-                    }
-                }
                 row.collision = collision;
                 if matches!(
                     excel_row,
@@ -7108,7 +7107,6 @@ impl Studio {
                                 variable
                                     .validate_set_variable_text_destination(output)
                                     .is_ok()
-                                    && !prior_text_picker::loop_item(draft, &variable.id)
                             })
                             .map(|variable| (variable.id.clone(), variable_label(variable, &names)))
                             .collect();
@@ -7432,6 +7430,16 @@ impl Studio {
                     input
                         .entity()
                         .update(cx, |input, _| input.enable_logical_line_navigation());
+                }
+                // Every specialized picker has finished rebuilding its choices.
+                // Restore selection by ID before adding the new-local sentinel.
+                if f.role == FieldRole::Output {
+                    let chosen = row.selected().map(|(id, _)| id.clone());
+                    row.choices.retain(|(id, _)| destinations.contains(id));
+                    if let Some(id) = chosen {
+                        row.index = row.choices.iter().position(|(key, _)| *key == id)
+                            .map_or(0, |at| row.options.len() + at + 1);
+                    }
                 }
                 if matches!(mode, FormMode::Insert)
                     && offers_ready_results()
@@ -10888,15 +10896,9 @@ impl Studio {
                 && (bindings.outputs.contains_key(field.key) && field.role == FieldRole::Output
                     || field.role == FieldRole::Input
                         && matches!(bindings.inputs.get(field.key), Some(Input::Variable(_))));
-            let holds = bound_caption
-                .then(|| bound_type(bindings, field, draft.document().variables()))
-                .flatten();
-            let visible = if bound_caption {
-                field_anatomy::unwrap_binding_caption(&visible).to_owned()
-            } else {
-                visible
-            };
-            let value_label = field_anatomy::held(visible, holds, theme);
+            let declared = bound_variable(bindings, field, draft.document().variables())
+                .filter(|_| bound_caption);
+            let value_label = field_anatomy::binding_chip(visible, declared, &names, theme);
             // The extra visible text is only the already-admitted declaration
             // caption and scope, never a literal, path or inspected value.
             let value_label =

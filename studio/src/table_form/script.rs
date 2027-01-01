@@ -883,7 +883,7 @@ impl Studio {
                 words: locale.label(words),
             };
             if let Some(id) = &one.to.variable {
-                let mut variables = draft.document().variables().iter();
+                let mut variables = draft.document().destinations();
                 if !variables.any(|known| known.id == *id && known.ty == one.ty) {
                     return Err(wrong(GONE));
                 }
@@ -1426,8 +1426,7 @@ impl Studio {
         let items = self.document.editable().map(|draft| {
             let variables = draft.document().variables();
             let names = file_form::name_counts(variables);
-            let fit = variables.iter();
-            let fit = fit.filter(|one| one.ty == ty && one.scope != Scope::Input);
+            let fit = draft.document().destinations().filter(|one| one.ty == ty);
             fit.map(|one| (one.id.clone(), file_form::variable_label(one, &names)))
                 .collect()
         });

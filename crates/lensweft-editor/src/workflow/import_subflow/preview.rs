@@ -1,6 +1,5 @@
 //! Read-only disclosure for the same immutable bytes the edit consumes.
 use std::fmt::{self, Write};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use lensweft_catalog::{self as catalog, FieldType, Kind};
 use serde_json::{json, Value};
@@ -88,14 +87,14 @@ pub enum ImportBindingPreview {
         name: String,
     },
     Expression {
-        /// Escaped text-parts expression, with a fingerprint if truncated.
+        /// Escaped text-parts expression.
         source: String,
     },
     Rules(IfRules),
     Script {
         first_line: String,
         line_count: usize,
-        fingerprint: u64,
+        source: String,
         /// The structured inputs, results and timeout, excluding source.
         settings: Value,
     },
@@ -137,9 +136,9 @@ impl ImportBindingPreview {
                 format!("{label} {}", display_json(&rules.to_json()))
             }
             Self::Script {
-                first_line,
+                first_line: _,
                 line_count,
-                fingerprint,
+                source,
                 settings,
             } => {
                 let (label, lines) = match (locale, line_count) {
@@ -148,7 +147,7 @@ impl ImportBindingPreview {
                     (Vi, _) => ("Mã lệnh", "dòng"),
                 };
                 format!(
-                    "{label} {first_line} ({line_count} {lines}, {fingerprint:016x}) {}",
+                    "{label} ({line_count} {lines}) {source} {}",
                     display_json(settings)
                 )
             }
@@ -178,7 +177,7 @@ pub struct ImportStepPreview {
     pub inputs: Vec<ImportValuePreview>,
     pub outputs: Vec<ImportValuePreview>,
     pub row_cells: Vec<RowCell>,
-    /// Escaped Python or JavaScript source, with a fingerprint if truncated.
+    /// Escaped Python or JavaScript source.
     pub source: Option<String>,
 }
 
@@ -236,6 +235,19 @@ impl fmt::Debug for SubflowFilePreview {
 impl SubflowFilePreview {
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Read the first page for a folded field, then advance the same iterator
+    /// for the rest. Page boundaries never remove or repeat a UTF-8 character.
+    pub fn pages(mut text: &str) -> impl Iterator<Item = &str> {
+        std::iter::from_fn(move || {
+            if text.is_empty() {
+                return None;
+            }
+            let (page, rest) = text.split_at(text.floor_char_boundary(512));
+            text = rest;
+            Some(page)
+        })
     }
 
     pub fn id(&self) -> &Id {
@@ -303,8 +315,8 @@ impl SubflowFilePreview {
         }
         self.documents.push(ImportDocumentPreview {
             id: document.id().clone(),
-            name: name.to_owned(),
-            variables: document.variables().to_vec(),
+            name: escape(name),
+            variables: document.variables().iter().map(preview_variable).collect(),
         });
         let mut pending: Vec<_> = document
             .body()
@@ -343,7 +355,7 @@ pub fn preview_subflow_file(bytes: &[u8]) -> Result<SubflowFilePreview, ImportSu
         root.variables()
             .iter()
             .filter(move |var| var.scope == scope)
-            .cloned()
+            .map(preview_variable)
     };
     let defaults = ports(Scope::Input)
         .filter_map(|port| root.saved_value(&port.id).map(|value| (port.id, value)))
@@ -358,7 +370,7 @@ pub fn preview_subflow_file(bytes: &[u8]) -> Result<SubflowFilePreview, ImportSu
     let mut preview = SubflowFilePreview {
         bytes: bytes.into(),
         id: root.id().clone(),
-        name: source.name().to_owned(),
+        name: escape(source.name()),
         inputs: ports(Scope::Input).collect(),
         outputs: ports(Scope::Output).collect(),
         defaults,
@@ -508,7 +520,7 @@ fn disclose(
             }
         }
     };
-    step.name = label.unwrap_or(name).to_owned();
+    step.name = escape(label.unwrap_or(name));
     Ok(step)
 }
 
@@ -560,13 +572,13 @@ fn disclose_action(
             .ok_or(invalid)?;
         let code = settings.remove("code").ok_or(invalid)?;
         let code = code.as_str().ok_or(invalid)?;
-        step.source = Some(display(code, true));
+        step.source = Some(escape(code));
         step.inputs.push(binding_field(
             "script",
             ImportBindingPreview::Script {
-                first_line: display(code.lines().next().unwrap_or_default(), true),
+                first_line: escape(code.lines().next().unwrap_or_default()),
                 line_count: code.lines().count(),
-                fingerprint: fingerprint(code),
+                source: escape(code),
                 settings: std::mem::take(settings).into(),
             },
         ));
@@ -607,11 +619,10 @@ fn variable_binding(id: &Id, variables: &[Variable]) -> ImportBindingPreview {
     let name = variables
         .iter()
         .find(|variable| &variable.id == id)
-        .map_or(id.as_str(), |variable| variable.name.as_str())
-        .to_owned();
+        .map_or(id.as_str(), |variable| variable.name.as_str());
     ImportBindingPreview::Variable {
         id: id.clone(),
-        name,
+        name: escape(name),
     }
 }
 
@@ -664,25 +675,16 @@ fn preview_binding(
     })
 }
 
-fn fingerprint(source: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    source.hash(&mut hasher);
-    hasher.finish()
+fn preview_variable(variable: &Variable) -> Variable {
+    Variable {
+        name: escape(&variable.name),
+        ..variable.clone()
+    }
 }
 
 fn display_json(value: &Value) -> String {
-    display(&value.to_string(), false)
-}
-
-fn display(value: &str, backslashes: bool) -> String {
-    const MAX_DISPLAY_BYTES: usize = 512;
-    let mut text = escape_controls(value, backslashes);
-    if text.len() > MAX_DISPLAY_BYTES {
-        let suffix = format!("… [{:016x}]", fingerprint(value));
-        text.truncate(text.floor_char_boundary(MAX_DISPLAY_BYTES - suffix.len()));
-        text.push_str(&suffix);
-    }
-    text
+    // JSON already distinguishes a literal backslash from an escape.
+    escape_controls(&value.to_string(), false)
 }
 
 fn unsafe_name_char(c: char) -> bool {
@@ -703,17 +705,45 @@ fn escape(value: &str) -> String {
 
 fn escape_controls(value: &str, backslashes: bool) -> String {
     let mut display = String::with_capacity(value.len());
-    for c in value.chars() {
+    let mut chars = value.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
         match c {
             '\n' => display.push_str("\\n"),
             '\r' => display.push_str("\\r"),
             '\t' => display.push_str("\\t"),
             '\\' if backslashes => display.push_str("\\\\"),
-            _ if unsafe_name_char(c) => {
+            // Rust's Unicode printable tables include default-ignorable and
+            // grapheme-extending characters. Retain Vietnamese combining accents
+            // on their base, then spell them out to disclose composition.
+            c if vietnamese_mark(c) => {
+                while chars.next_if(|(_, next)| vietnamese_mark(*next)).is_some() {}
+                let end = chars.peek().map_or(value.len(), |(at, _)| *at);
+                let marks = &value[start..end];
+                display.push_str(marks);
+                for mark in marks.chars() {
+                    let _ = write!(display, "\\u{{{:x}}}", u32::from(mark));
+                }
+            }
+            _ if c != ' '
+                && (c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+                    )
+                    || (!matches!(c, '\\' | '\'' | '"')
+                        && c.escape_debug().next() == Some('\\'))) =>
+            {
                 let _ = write!(display, "\\u{{{:x}}}", u32::from(c));
             }
             _ => display.push(c),
         }
     }
     display
+}
+
+fn vietnamese_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{0303}' | '\u{0306}' | '\u{0309}' | '\u{031b}' | '\u{0323}'
+    )
 }

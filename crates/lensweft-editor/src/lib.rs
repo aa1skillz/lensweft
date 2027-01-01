@@ -870,6 +870,16 @@ impl WorkflowDocument {
         &self.variables.ordered
     }
 
+    /// Existing destinations before field-specific type and source checks.
+    /// Loop items and row cells are written exclusively by the declaring loop,
+    /// even when the step being edited is outside its body.
+    pub fn destinations(&self) -> impl Iterator<Item = &Variable> {
+        let local: HashSet<_> = all_nodes(self.body()).flat_map(Node::loop_locals).collect();
+        self.variables()
+            .iter()
+            .filter(move |v| v.scope != Scope::Input && !local.contains(&v.id))
+    }
+
     /// A subflow receives its inputs from a caller in the workflow.
     pub fn is_subflow(&self) -> bool {
         matches!(self.scope, DocumentScope::Subflow)

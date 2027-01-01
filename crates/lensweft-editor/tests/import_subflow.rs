@@ -1155,7 +1155,7 @@ fn disclosure_text(
 }
 
 #[test]
-fn large_literals_and_scripts_are_bounded_but_distinguish_a_changed_tail() {
+fn large_literals_and_scripts_disclose_every_page_including_a_changed_tail() {
     let prefix = "đ".repeat(4096);
     let cases = ["east", "west"].map(|tail| {
         let mut source = flow();
@@ -1194,7 +1194,118 @@ fn large_literals_and_scripts_are_bounded_but_distinguish_a_changed_tail() {
     ] {
         assert_ne!(east, west);
         assert!(east.starts_with("Literal (Text) \"đ") || east.contains("# đ"));
-        assert!(east.len() <= 600 && west.len() <= 600);
-        assert!(east.contains('…'));
+        for (text, tail) in [(east, "east"), (west, "west")] {
+            let pages = lensweft_editor::workflow::SubflowFilePreview::pages(text);
+            let pages: Vec<_> = pages.collect();
+            assert!(pages.len() > 1 && pages.iter().all(|p| p.len() <= 512));
+            assert_eq!(pages.concat(), *text);
+            assert!(pages.last().unwrap().contains(tail));
+        }
+    }
+}
+
+#[test]
+fn invisible_changes_remain_visible_in_both_languages_and_across_page_boundaries() {
+    use lensweft_editor::workflow::SubflowFilePreview;
+    let prefix = "Đơn hàng ".repeat(90);
+    for mark in [
+        "\u{200b}",
+        "\u{200c}",
+        "\u{200d}",
+        "\u{feff}",
+        "\u{2060}",
+        "\u{202e}",
+        "\u{061c}",
+        "\u{200f}",
+        "\u{ad}",
+        "\u{a0}",
+        "\u{202f}",
+        "\u{2007}",
+        "\u{3000}",
+        "\u{e0061}",
+        "\u{fe0f}",
+        "\u{34f}",
+        "\u{115f}",
+        "\u{3164}",
+        "\u{1b}",
+        "\n",
+        "\t",
+        "\r",
+        "\u{301}",
+    ] {
+        let cases = [
+            "",
+            mark,
+            &format!("\\u{{{:x}}}", mark.chars().next().unwrap() as u32),
+        ]
+        .map(|suffix| {
+            let mut source = flow();
+            let word = format!("{prefix}{suffix}Shop");
+            source["body"] = json!([
+                action(
+                    "log",
+                    "system.log",
+                    1,
+                    json!({"message":literal("Text",word.clone())}),
+                    json!({})
+                ),
+                action(
+                    "code",
+                    "script.python",
+                    2,
+                    json!({"script":literal("JSON",json!({
+                        "code":format!("# head\n# {word}"),"inputs":[],"results":[],"seconds":10
+                    }))}),
+                    json!({})
+                )
+            ]);
+            preview_subflow_file(&bytes(&source)).unwrap()
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            for index in 0..2 {
+                let mut seen = HashSet::new();
+                for case in &cases {
+                    let line = case.steps()[index].inputs[0]
+                        .binding
+                        .accessible_name(locale);
+                    let visible = SubflowFilePreview::pages(&line)
+                        .collect::<String>()
+                        .replace(mark, "");
+                    assert!(visible.contains(&prefix));
+                    assert!(seen.insert(visible), "{mark:?} in {index} ({locale:?})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn names_in_every_preview_surface_distinguish_composition_and_invisible_spaces() {
+    let mut names = HashSet::new();
+    for name in ["Lá", "La\u{301}", "L\u{200b}á", "L\\u{200b}á"] {
+        let mut source = flow();
+        source["name"] = json!(name);
+        let mut input = var("shop", "Text", "input");
+        input["name"] = json!(name);
+        source["variables"] = json!([input]);
+        let mut step = action(
+            "log",
+            "system.log",
+            1,
+            json!({"message":from("shop")}),
+            json!({}),
+        );
+        step["label"] = json!(name);
+        source["body"] = json!([step]);
+        let preview = preview_subflow_file(&bytes(&source)).unwrap();
+        let shown = preview.name();
+        assert_eq!(preview.documents().next().unwrap().2[0].name, shown);
+        assert_eq!(preview.inputs()[0].name, shown);
+        assert_eq!(preview.steps()[0].name, shown);
+        assert!(!shown.contains('\u{200b}'));
+        assert!(names.insert(shown.to_owned()));
+        if name.contains('\u{301}') {
+            assert!(shown.contains("301"));
+        }
     }
 }

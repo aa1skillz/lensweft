@@ -158,14 +158,7 @@ impl Studio {
         let labelled = open.map_or(entry, |(own, ..)| own);
         let name = name.unwrap_or_else(|| form_label(labelled, field, locale));
         // The exact declaration, since two variables can share a name.
-        let declared = match field.role {
-            FieldRole::Output => node.bindings().outputs.get(field.key),
-            _ => match node.bindings().inputs.get(field.key) {
-                Some(Input::Variable(id)) => Some(id),
-                _ => None,
-            },
-        }
-        .and_then(|id| variables.iter().find(|variable| variable.id == *id));
+        let declared = bound_variable(node.bindings(), field, variables);
         let prior_path = declared
             .filter(|_| prior_text_picker::excel_read_path(entry, field))
             .and_then(|variable| {
@@ -221,13 +214,10 @@ impl Studio {
                 .into_any_element(),
             None => heading.into_any_element(),
         };
-        let shown = field_anatomy::held(
-            if scope.is_some() {
-                field_anatomy::unwrap_binding_caption(&value).to_owned()
-            } else {
-                value.clone()
-            },
-            declared.map(|variable| variable.ty),
+        let shown = field_anatomy::binding_chip(
+            value.clone(),
+            declared.filter(|_| scope.is_some()),
+            &names,
             theme,
         )
         .into_any_element();

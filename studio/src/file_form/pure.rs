@@ -127,9 +127,10 @@ impl Row {
             // cover every possible source without a document walk per pair.
             let mut ids = Vec::new();
             for ty in [Scalar::Text, Scalar::Integer, Scalar::Boolean] {
-                for destination in vars
-                    .iter()
-                    .filter(|v| v.ty == ty && v.scope != Scope::Input)
+                for destination in draft
+                    .document()
+                    .destinations()
+                    .filter(|v| v.ty == ty)
                     .take(2)
                 {
                     if let Ok(sources) =
