@@ -97,16 +97,17 @@ impl Studio {
             false => names.join(", "),
         };
         let last = match &self.results {
-            None => { self.last_run_told() }.unwrap_or_else(|| {
-                let never = Msg::Source("Not run yet", "Chưa chạy");
-                locale.label(self.no_run_told().unwrap_or(never)).to_owned()
+            // Without the list of runs nothing can be said, so nothing is.
+            None => self.last_run_told().or_else(|| {
+                let never = say("Not run yet", "Chưa chạy").to_owned();
+                self.no_run_told().is_none().then_some(never)
             }),
-            Some(last) if self.last_run_is_old() => format!(
+            Some(last) if self.last_run_is_old() => Some(format!(
                 "{}. {}",
                 last.heading(locale),
                 say("The steps changed since", "Các bước đã đổi sau đó")
-            ),
-            Some(last) => last.heading(locale),
+            )),
+            Some(last) => Some(last.heading(locale)),
         };
         let row = |label, value: String| step_summary::Row {
             table: None,
@@ -117,7 +118,7 @@ impl Studio {
             icon: None,
             two_lines: false,
         };
-        let rows = vec![
+        let mut rows = vec![
             row(Msg::Source("Steps", "Các bước"), steps.to_string()),
             row(
                 Msg::Source("Files it reads", "Tệp cần đọc"),
@@ -127,11 +128,11 @@ impl Studio {
                 Msg::Source("Asks for", "Hỏi khi chạy"),
                 nothing(asks.collect()),
             ),
-            step_summary::Row {
-                two_lines: true,
-                ..row(Msg::Source("Last run", "Lần chạy cuối"), last)
-            },
         ];
+        rows.extend(last.map(|last| step_summary::Row {
+            two_lines: true,
+            ..row(Msg::Source("Last run", "Lần chạy cuối"), last)
+        }));
         // Run stays on the bar and is not here a second time.
         let (next, press_next) = if steps == 0 {
             let go: Act = |s, w, c| s.execute(palette::Command::Insert, w, c);

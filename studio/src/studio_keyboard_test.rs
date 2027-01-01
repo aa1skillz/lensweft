@@ -1493,7 +1493,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
     press(window, cx, &["x", "enter"]);
     assert_eq!(
         studio.read(cx).picker.as_ref().unwrap().error,
-        Some("Chọn mục dữ liệu đích kiểu Text.")
+        Some("Chọn nơi giữ văn bản.")
     );
     press(window, cx, &["escape"]);
     assert_eq!(draft(studio, cx).workflow_bytes(), before);

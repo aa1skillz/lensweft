@@ -526,24 +526,18 @@ impl Studio {
         reachable.then(|| LibraryRecovery::new(self, cx))?
     }
 
-    /// Why the list is empty. It says the same thing as the step that helps.
+    /// Why the list is empty.
     fn library_nothing_words(&self, cx: &App) -> SharedString {
-        let locale = self.locale;
-        let waiting = locale.label(Msg::Source("can't run yet", "chưa chạy được"));
-        match self.library_catalog_results(cx).as_slice() {
-            [entry] => format!("{} {waiting}", locale.label(entry.title)).into(),
-            hidden @ [_, ..] => {
-                let matches = live_status::library_matches(locale, hidden.len());
-                format!("{matches} {waiting}").into()
-            }
-            [] if self.library_family().is_some() => locale
-                .label(Msg::Source(
+        let family = self.library_family().is_some() && self.library_catalog_results(cx).is_empty();
+        self.locale
+            .label(match family {
+                true => Msg::Source(
                     "No matches in this family",
                     "Không có kết quả trong nhóm này",
-                ))
-                .into(),
-            [] => locale.label(Msg::NoMatchingActions).into(),
-        }
+                ),
+                false => Msg::NoMatchingActions,
+            })
+            .into()
     }
 
     /// No match, why, and the one step that helps.

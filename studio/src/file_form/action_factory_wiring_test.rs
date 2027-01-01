@@ -1299,6 +1299,11 @@ fn with_ready_results(cx: &mut VisualTestContext, open: impl FnOnce(&mut VisualT
     one_field_at_a_time::turn_off();
     open(cx);
     one_field_at_a_time::turn_on();
+    // The form is drawn in the other way from now on.
+    cx.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
 }
 
 #[cfg(debug_assertions)]
@@ -4288,8 +4293,8 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
         assert_eq!(
             s.picker.as_ref().unwrap().error,
             Some(s.locale.label(Msg::Source(
-                "Values: add a Record in Data → Workflow input (Esc to close).",
-                "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a record in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             )))
         );
     });
@@ -7458,7 +7463,7 @@ fn saved_format_template_home_end_edit_the_current_opaque_line(cx: &mut TestAppC
             assert!(editor.focus_handle(app).is_focused(w));
             assert_eq!(editor.read(app).value(), value);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let exact_label = label(row.field, locale);
+            let exact_label = form_label(form.entry, row.field, locale);
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "TextInput" && node["aria"]["label"] == exact_label
             }));
@@ -8404,8 +8409,8 @@ fn assert_bounded_archive_pdf_file_path_retry(
         assert_eq!(
             s.picker.as_ref().unwrap().error,
             Some(s.locale.label(Msg::Source(
-                "Enter a nonblank file path of at most 1,024 bytes.",
-                "Nhập đường dẫn tệp không để trống và tối đa 1.024 byte.",
+                "Enter a file path. A very long one does not work.",
+                "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
             )))
         );
     });
@@ -17244,7 +17249,7 @@ fn factory_date_add_historical_day_route_picker_library_reopen_undo_in_memory(
                 let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 let place =
                     studio.read_with(c, |s, _| s.library_place(s.document.editable().unwrap()));
-                let title = format!("Tính ngày. {place}");
+                let title = format!("Cộng ngày. {place}");
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == title
                 }));
@@ -23624,8 +23629,8 @@ fn file_copy_factory_explicit_fail_round_trips_without_copying(app: &mut TestApp
             assert_eq!(
                 studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|p| p.error)),
                 Some(locale.label(Msg::Source(
-                    "Choose different FilePath bindings for the source and destination.",
-                    "Chọn liên kết FilePath khác nhau cho nguồn và đích.",
+                    "Choose two different files to read from and to save to.",
+                    "Chọn hai tệp khác nhau để đọc và để lưu.",
                 )))
             );
             activate(cx, 1, "file-copy-target-choice");
@@ -26046,8 +26051,7 @@ fn inert_choose_file_preserves_omission_empty_opaque_text_and_exact_filter_refer
     with_ready_results(cx, |cx| open_inert_choose_file(&studio, cx));
     makes_a_value_for(&studio, cx, &unchanged);
     assert!(!cx.did_prompt_for_paths());
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    click(cx, "cancel-insert");
 
     let seed = resource_choice_seed(true);
     let raw = "  opaque/Đo\u{301}t\t*\n  ";
@@ -26197,7 +26201,7 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
         );
     });
     click(cx, "commit-insert");
-    assert_choose_file_picker_alert(&studio, cx, "Choose a FilePath destination");
+    assert_choose_file_picker_alert(&studio, cx, "Choose where to keep the file path");
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     click(cx, "cancel-insert");
@@ -27232,7 +27236,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_makes_a_value(
     click(cx, "library-system.choose_folder");
     says_only_that_it_cannot_run(&studio, cx);
     click(cx, "commit-insert");
-    assert_choose_file_picker_alert(&studio, cx, "Chọn mục dữ liệu FolderPath đích");
+    assert_choose_file_picker_alert(&studio, cx, "Chọn nơi giữ đường dẫn thư mục");
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     assert!(
@@ -28424,7 +28428,7 @@ fn saved_trim_source_home_end_preserves_staged_modes_and_exact_reopen_in_memory(
             assert!(editor.focus_handle(app).is_focused(w));
             assert_eq!(editor.read(app).value(), value);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let exact_label = label(row.field, locale);
+            let exact_label = form_label(form.entry, row.field, locale);
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "TextInput" && node["aria"]["label"] == exact_label
             }));
@@ -30269,8 +30273,8 @@ fn r4_saved_worksheet_refusal_follows_exact_field_and_retires_only_on_repair(
         assert!(cx.debug_bounds("configuration-refusal-0").is_none());
         click(cx, "commit-insert");
         let reason = locale.label(Msg::Source(
-            "Enter a nonblank worksheet name.",
-            "Nhập tên trang tính không để trống.",
+            "Enter the name of a worksheet.",
+            "Nhập tên trang tính.",
         ));
         let check_refusal = |cx: &mut VisualTestContext| {
             for _ in 0..2 {

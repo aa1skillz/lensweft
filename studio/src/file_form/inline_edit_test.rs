@@ -145,6 +145,20 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 }
 
 /// The keyboard is in this field of the chosen step.
+/// A list fades out for a moment.
+fn list_has_closed(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+    }
+    cx.run_until_parked();
+}
+
 fn open_at(studio: &Entity<Studio>, cx: &mut VisualTestContext, slot: usize) -> bool {
     cx.run_until_parked();
     cx.update(|w, app| {
@@ -431,14 +445,27 @@ fn u1_choice_fields_choose_in_place(cx: &mut TestAppContext) {
             let was = value(&studio, cx, 1, "value");
             reach(&studio, cx, 0);
             assert!(open_at(&studio, cx, 0), "{viewport:?}");
-            keys(cx, "enter");
+            let pick = |cx: &mut VisualTestContext| {
+                keys(cx, "enter");
+                keys(
+                    cx,
+                    if was == json!(true) {
+                        "home down enter"
+                    } else {
+                        "home enter"
+                    },
+                );
+                list_has_closed(cx);
+            };
+            pick(cx);
             assert_eq!(value(&studio, cx, 1, "value"), was, "a pick only stages");
             keys(cx, "escape");
             assert!(closed(&studio, cx) && open_at(&studio, cx, 0));
             assert_eq!(depth(&studio, cx), start);
 
             reach(&studio, cx, 0);
-            keys(cx, "enter tab");
+            pick(cx);
+            keys(cx, "tab");
             assert!(closed(&studio, cx));
             assert_ne!(value(&studio, cx, 1, "value"), was);
             assert_eq!(depth(&studio, cx), start + 1);
@@ -468,15 +495,19 @@ fn u1_a_value_switches_to_a_variable_and_a_variable_opens_its_choice(cx: &mut Te
         }
         assert_eq!(snapshot(&studio, cx), start, "{how} writes nothing");
         studio.read_with(cx, |s, app| {
-            let row = &dv21_form(s).rows[0];
-            assert!(
-                row.text_modes.as_ref().unwrap().mode == TextMode::Variable,
-                "{how}"
-            );
+            let form = dv21_form(s);
+            let row = &form.rows[0];
+            assert!(form.list_is_open(0), "{how}");
             assert_ne!(
                 row.literal().map(|input| input.read(app).value()),
                 Some("{")
             );
+        });
+        keys(cx, "down enter");
+        list_has_closed(cx);
+        studio.read_with(cx, |s, _| {
+            let mode = dv21_form(s).rows[0].text_modes.as_ref().unwrap().mode;
+            assert!(mode == TextMode::Variable, "{how}");
         });
         keys(cx, "escape");
     }
@@ -560,7 +591,10 @@ fn named(nodes: &[Value], role: &str, label: &str) -> usize {
 fn u1_inline_fields_have_names_roles_and_reasons(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
-    for (locale, button) in [(Locale::En, "Text"), (Locale::Vi, "Văn bản")] {
+    for (locale, button) in [
+        (Locale::En, "Use data from a step"),
+        (Locale::Vi, "Lấy dữ liệu từ bước trước"),
+    ] {
         mount(&studio, cx, locale, false, SIZES[1], "pad");
         click_row(&studio, cx, 0);
         let tree = nodes(cx);
@@ -572,7 +606,13 @@ fn u1_inline_fields_have_names_roles_and_reasons(cx: &mut TestAppContext) {
         keys(cx, "escape");
         click_row(&studio, cx, 3);
         let tree = nodes(cx);
-        assert!(named(&tree, "Button", locale.label(Msg::Source("Side", "Phía"))) >= 1);
+        assert!(
+            named(
+                &tree,
+                "Button",
+                locale.label(Msg::Source("Add on the", "Thêm vào bên"))
+            ) >= 1
+        );
         keys(cx, "escape");
         click_row(&studio, cx, 1);
         replace(cx, "x");

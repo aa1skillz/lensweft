@@ -207,8 +207,6 @@ pub(super) fn accepts_output(draft: &Draft, field: &Field, id: &Id) -> bool {
         && exact_declaration(field, draft.document().variables(), id).is_some()
 }
 
-pub(super) const TEXT_LABEL: Msg = Msg::Source("File text", "Nội dung tệp");
-
 pub(super) fn text_field_for_entry(entry: &Entry) -> Option<&'static Field> {
     if !std::ptr::eq(entry, &*ENTRY) {
         return None;

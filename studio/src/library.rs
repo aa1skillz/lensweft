@@ -326,11 +326,11 @@ impl LibraryRecovery {
     fn offer<'a>(studio: &Studio, cx: &'a App) -> Option<(EmptyLibraryAction, &'a str)> {
         let query = studio.library_search.value(cx);
         let listed = studio.library_results(cx).len();
-        // Show what fits these words but cannot run yet: also beside other
-        // matches, because the hidden one may be the one that was meant.
+        // What fits these words but cannot run yet stays out of the list. Only
+        // an empty list offers it.
         if studio.library_runs_only()
-            && listed < studio.library_catalog_results(cx).len()
-            && (listed == 0 || !query.trim().is_empty())
+            && listed == 0
+            && !studio.library_catalog_results(cx).is_empty()
         {
             return Some((EmptyLibraryAction::ShowViewOnly, query));
         }
@@ -1246,8 +1246,8 @@ mod tests {
     #[test]
     fn date_format_insertion_offer_uses_existing_calendar_mask_in_both_locales() {
         for (locale, term, title) in [
-            (Locale::En, "Format date", "Format date"),
-            (Locale::Vi, "dinh dang ngay", "Định dạng ngày"),
+            (Locale::En, "Format date", "Turn a date into text"),
+            (Locale::Vi, "dinh dang ngay", "Đổi ngày thành văn bản"),
         ] {
             let filter = Filter {
                 locale,

@@ -179,7 +179,7 @@ fn authored_bindings(action: &Action, direct_review: bool) -> Vec<BindingShape> 
         .filter_map(|field| {
             Some(BindingShape {
                 key: field.key,
-                label: crate::catalog::binding_label(field)?,
+                label: crate::catalog::binding_label(entry.id, field)?,
                 output: field.role == FieldRole::Output,
                 mode: authored_binding_mode(
                     &field.role,
@@ -8769,15 +8769,15 @@ mod search_tests {
                 ],
                 if compact {
                     [
-                        "Đầu vào · Đường dẫn tệp: Giá trị trực tiếp",
+                        "Đầu vào · Tệp: Giá trị trực tiếp",
                         "Đầu vào · Dấu phân cách: Chưa đặt",
-                        "Đầu ra · Bảng kết quả: Mục dữ liệu đích",
+                        "Đầu ra · Kết quả: Mục dữ liệu đích",
                     ]
                 } else {
                     [
-                        "Input · File path: Literal",
+                        "Input · File: Literal",
                         "Input · Separator: Not set",
-                        "Output · Table result: Data item destination",
+                        "Output · Result: Data item destination",
                     ]
                 },
             ),
@@ -8790,15 +8790,15 @@ mod search_tests {
                 ],
                 if compact {
                     [
-                        "Đầu vào · Văn bản gốc: Tham chiếu mục dữ liệu",
+                        "Đầu vào · Trong: Tham chiếu mục dữ liệu",
                         "Đầu vào · Thay bằng: Giá trị trực tiếp",
-                        "Đầu ra · Văn bản kết quả: Mục dữ liệu đích",
+                        "Đầu ra · Kết quả: Mục dữ liệu đích",
                     ]
                 } else {
                     [
-                        "Input · Source text: Data item reference",
+                        "Input · In: Data item reference",
                         "Input · Replace with: Literal",
-                        "Output · Text result: Data item destination",
+                        "Output · Result: Data item destination",
                     ]
                 },
             ),

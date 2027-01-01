@@ -477,7 +477,7 @@ impl Draft {
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
                 .map_or(Msg::Source(action.id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 });
         }
         if self.document().id().as_str() == "intake_review" {
@@ -500,7 +500,7 @@ impl Draft {
             }
             Node::Control { kind, .. } => lensweft_catalog::resolve(kind.catalog_id(), None)
                 .map_or(Msg::Source(kind.catalog_id(), ""), |entry| {
-                    Msg::Source(entry.title.en, entry.title.vi)
+                    crate::catalog::title(entry)
                 }),
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
@@ -2395,8 +2395,8 @@ impl Draft {
             ) => {
                 return locale
                     .label(Msg::Source(
-                        "The insertion point changed. Choose a new + and try again.",
-                        "Vị trí chèn đã thay đổi. Hãy chọn dấu + mới rồi thử lại.",
+                        "That place in the workflow has changed. Choose a + again.",
+                        "Vị trí đó trong quy trình đã thay đổi. Hãy chọn lại dấu +.",
                     ))
                     .to_owned();
             }
@@ -2828,7 +2828,7 @@ fn binding_edit_message(error: DraftEditError) -> &'static str {
 fn edit_message(error: EditError) -> &'static str {
     match error {
         EditError::StaleRevision { .. } | EditError::InvalidScope | EditError::InvalidAnchors => {
-            "The insertion point changed. Choose a new + and try again."
+            "That place in the workflow has changed. Choose a + again."
         }
         EditError::NothingToUndo => "There are no edits to undo.",
         _ => "The editor rejected this action. The draft was kept as-is.",

@@ -1,5 +1,6 @@
 //! Lossless display-unit switching for the exact Wait and saved Request Input literals.
 use super::*;
+use herogpui_components::{Dropdown, MenuItem};
 use lensweft_editor::workflow::{DurationLiteral, RequestInputTimeoutMillis, WaitDurationMillis};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,11 +202,111 @@ impl Visit {
         })
     }
 
-    pub(super) fn controls(&self, row: &Row) -> Option<&[FocusHandle; 4]> {
-        (std::ptr::eq(self.field, row.field) && row.literal().is_some()).then_some(&self.focuses)
+    pub(super) fn controls(&self, row: &Row) -> Option<&[FocusHandle]> {
+        let shown = match one_field::lists() {
+            true => &self.focuses[..1],
+            false => &self.focuses[..],
+        };
+        (std::ptr::eq(self.field, row.field) && row.literal().is_some()).then_some(shown)
+    }
+
+    /// A new wait counts seconds. A saved one shows the largest unit that says
+    /// it in a whole number.
+    pub(super) fn start_plainly(
+        &self,
+        row: &mut Row,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) {
+        let Some(editor) = &row.input else { return };
+        let raw = editor.entity().read(cx).value().to_owned();
+        let units = match raw.is_empty() {
+            true => vec![Unit::Seconds],
+            false => Unit::ALL.into_iter().rev().collect(),
+        };
+        let plain = { units.into_iter() }
+            .find_map(|unit| editor.with_display_unit(self.profile, unit, theme, locale, cx));
+        if plain.is_some() && raw != "0" {
+            row.input = plain;
+        }
+    }
+
+    pub(super) fn list_focus(&self) -> &FocusHandle {
+        &self.focuses[0]
+    }
+
+    /// The unit beside the number. Another unit keeps the number: five seconds
+    /// become five minutes.
+    pub(super) fn unit_list(
+        &self,
+        studio: &Studio,
+        form: &BindingForm,
+        row: &Row,
+        locale: Locale,
+        theme: Theme,
+        cx: &Context<Studio>,
+    ) -> Option<AnyElement> {
+        self.controls(row)?;
+        let active = row.input.as_ref()?.display_unit(self.profile)?;
+        let painted = |unit| {
+            Some(PaintedUnit {
+                unit,
+                pin: Rc::new(DraftPin::current(studio)?),
+                literal: row.literal()?.clone(),
+                focus: self.list_focus().clone(),
+            })
+        };
+        let units: Vec<_> = Unit::ALL.into_iter().filter_map(painted).collect();
+        let items = { units.iter().enumerate() }
+            .map(|(at, unit)| MenuItem::new(at.to_string(), unit.unit.description(locale)))
+            .collect();
+        let chosen = Unit::ALL.iter().position(|unit| *unit == active);
+        let profile = self.profile;
+        let trigger = button(theme, self.list_focus())
+            .debug_selector(move || active.selector(profile).into())
+            .track_focus(self.list_focus())
+            .aria_label(locale.label(Msg::Source("Unit", "Đơn vị")))
+            .w(px(124.))
+            .h(px(metrics::FIELD))
+            .px_2()
+            .bg(rgb(theme.workspace))
+            .border_color(rgb(theme.field_edge))
+            .child(div().flex_1().child(active.description(locale)))
+            .child(field_anatomy::value_mark(true, theme))
+            .on_click(|_, _, _| {});
+        let studio = cx.entity().downgrade();
+        let toggled = studio.clone();
+        let open = form.list_is_open(one_field::UNITS);
+        Some(
+            Dropdown::new("duration-units", trigger, items, open)
+                .selection_mode(herogpui_components::SelectionMode::Single)
+                .indicator_content(move |_, on, _| crate::studio::library::check(theme, on))
+                .selected_keys(chosen.map(|at| at.to_string()))
+                .on_open_change(move |open, window, cx| {
+                    let _ = toggled.update(cx, |studio, cx| {
+                        studio.open_field_list(one_field::UNITS, *open, window, cx);
+                    });
+                })
+                .on_action(move |key, window, cx| {
+                    let unit = { key.parse::<usize>().ok() }.and_then(|key| units.get(key));
+                    let Some(unit) = unit.cloned() else { return };
+                    let studio = studio.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            studio.open_field_list(one_field::UNITS, false, window, cx);
+                            unit.stage(studio, theme, window, cx);
+                        });
+                    });
+                })
+                .into_any_element(),
+        )
     }
 
     pub(super) fn field_label(&self, row: &Row, locale: Locale) -> Option<&'static str> {
+        if one_field::lists() {
+            return None;
+        }
         self.controls(row)?;
         let unit = row.input.as_ref()?.display_unit(self.profile)?;
         match self.profile {
@@ -293,6 +394,7 @@ impl Visit {
     }
 }
 
+#[derive(Clone)]
 struct PaintedUnit {
     unit: Unit,
     pin: Rc<DraftPin>,
@@ -346,8 +448,11 @@ impl PaintedUnit {
             return;
         }
         let locale = studio.locale;
-        let Some(next) = editor.with_display_unit(visit.profile, self.unit, theme, locale, cx)
-        else {
+        let next = match one_field::lists() {
+            true => editor.with_other_unit(self.unit, theme, locale, cx),
+            false => editor.with_display_unit(visit.profile, self.unit, theme, locale, cx),
+        };
+        let Some(next) = next else {
             if let Some(picker) = &mut studio.picker {
                 picker.error = Some(locale.label(LOSSLESS_ONLY));
             }
@@ -364,6 +469,7 @@ impl PaintedUnit {
             return;
         };
         form.rows[0].input = Some(next);
+        form.say_what_to_type(locale, cx);
         *error = None;
         window.focus(&focus, cx);
         form.reveal_focus(window, cx);

@@ -2569,6 +2569,7 @@ impl Studio {
         }
         if self.dismiss_picker_family_menu(window, cx)
             || self.dismiss_table_form_list(window, cx)
+            || self.dismiss_field_list(window, cx)
             || !self.leave_inline_by_tab(backward, window, cx)
         {
             return;
@@ -6586,6 +6587,7 @@ impl Studio {
                 if this.dismiss_library_family_menu(window, cx)
                     || this.dismiss_picker_family_menu(window, cx)
                     || this.dismiss_table_form_list(window, cx)
+                    || this.dismiss_field_list(window, cx)
                     || this.dismiss_picker_action_preview(window, cx)
                 {
                     return;

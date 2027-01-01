@@ -344,7 +344,7 @@ impl FindProjection<'_> {
             .entry((entry.id, entry.version, field_index))
             .or_insert_with(|| {
                 let action = self.locale.label(entry.title);
-                binding_label(field).is_some_and(|label| {
+                binding_label(entry.id, field).is_some_and(|label| {
                     fold_search(action).contains(self.needle)
                         || fold_search(self.locale.label(label)).contains(self.needle)
                 })

@@ -829,7 +829,7 @@ fn saved_map_output_search_and_choice_do_not_alias_distinct_local_ids(cx: &mut T
         s.document.editable().unwrap().editor().history_state()
     });
     let selector = "map-saved-table-destination";
-    let chooser_prefix = format!("{} · {{", locale.label(saved_map_destination::LABEL));
+    let chooser_prefix = format!("{} · {{", locale.label(crate::catalog::words::RESULT));
     let read_choice = |cx: &mut VisualTestContext, expected: &str, scope: Msg| {
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {

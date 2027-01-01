@@ -558,12 +558,12 @@ impl Studio {
                         say("Not run yet. Earlier runs", "Chưa chạy. Lượt chạy trước").into()
                     }
                 },
-                _ => locale
-                    .label(
-                        self.no_run_told()
-                            .unwrap_or(Msg::Source("Not run yet", "Chưa chạy")),
-                    )
-                    .to_owned(),
+                _ if self.no_run_told().is_some() => say(
+                    "What a run gives shows here",
+                    "Kết quả của lượt chạy hiện ở đây",
+                )
+                .to_owned(),
+                _ => say("Not run yet", "Chưa chạy").to_owned(),
             };
             let name = locale.label(RESULTS);
             let line = line

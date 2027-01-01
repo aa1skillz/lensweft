@@ -97,7 +97,7 @@ impl Picker {
             || self.is_composing(cx)
             || self.value(cx).trim().is_empty()
             || !self.search_results(cx).is_empty()
-            || self.hidden_results(cx) > 0
+            || self.hides_all_results(cx)
         {
             return None;
         }
@@ -119,12 +119,14 @@ impl Picker {
         view.families(&shown)
     }
 
-    /// How many matches the list leaves out because they cannot run yet.
-    pub(super) fn hidden_results(&self, cx: &App) -> usize {
-        if self.show_all || !self.searching() || self.is_composing(cx) {
-            return 0;
-        }
-        self.waiting_results(cx).count()
+    /// Nothing that runs fits these words, and something that cannot run yet
+    /// does. It stays out of the list until somebody asks for it.
+    pub(super) fn hides_all_results(&self, cx: &App) -> bool {
+        !self.show_all
+            && self.searching()
+            && !self.is_composing(cx)
+            && self.search_results(cx).is_empty()
+            && self.waiting_results(cx).next().is_some()
     }
 
     /// The matches that can be added and cannot run yet.
@@ -155,54 +157,33 @@ impl Picker {
 }
 
 impl Studio {
-    /// What the list leaves out, and the one press that shows it: at the end
-    /// of the list, or in its place when nothing else matches.
+    /// The same answer as for any other search without a result, with the one
+    /// press that shows what the list leaves out.
     pub(super) fn picker_hidden_results(
         &self,
         picker: &Picker,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let hidden = picker.hidden_results(cx);
-        if hidden == 0 || picker.family_menu_open {
+        if !picker.hides_all_results(cx) || picker.family_menu_open {
             return None;
         }
         let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
         let typed = origin.clone();
         let locale = picker.filter.locale;
-        let alone = picker.search_results(cx).is_empty();
-        let words: SharedString = match (locale, alone) {
-            (_, true) if hidden == 1 => {
-                let entry = picker.waiting_results(cx).next()?;
-                let waiting = Msg::Source("can't run yet", "chưa chạy được");
-                format!("{} {}", locale.label(entry.title), locale.label(waiting))
-            }
-            (Locale::En, true) => format!("{hidden} actions can't run yet"),
-            (Locale::Vi, true) => format!("{hidden} hành động chưa chạy được"),
-            (Locale::En, false) => format!("{hidden} more can't run yet"),
-            (Locale::Vi, false) => format!("Còn {hidden} hành động chưa chạy được"),
-        }
-        .into();
+        let words = locale.label(Msg::NoMatchingActions);
         let label = locale.label(library::SHOW_ANYWAY);
         Some(
             div()
                 .flex()
+                .flex_col()
                 .items_center()
-                .gap_2()
+                .text_center()
                 .min_w_0()
-                .px_1()
-                .py_2()
-                .map(|row| {
-                    if alone {
-                        return row
-                            .flex_col()
-                            .py_6()
-                            .text_center()
-                            .child(Self::picker_nothing(words.clone()));
-                    }
-                    row.text_color(rgb(theme.muted))
-                        .child(div().flex_1().min_w_0().child(words.clone()))
-                })
+                .gap_2()
+                .px_2()
+                .py_6()
+                .child(Self::picker_nothing(words.into()))
                 .child(
                     button(theme, "picker-show-every")
                         .debug_selector(|| "picker-show-every".into())
@@ -371,7 +352,7 @@ impl Studio {
         let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|p| !p.family_menu_open && p.hidden_results(cx) > 0)
+            .filter(|p| !p.family_menu_open && p.hides_all_results(cx))
         else {
             return;
         };
@@ -973,7 +954,7 @@ mod every_action_tests {
                 assert!(input.focus_handle(c).is_focused(w));
                 // What cannot run is not offered, but the list says so.
                 assert!(!p.show_all && !s.library_show_all);
-                assert!(p.hidden_results(c) == 1 && p.search_results(c).is_empty());
+                assert!(p.hides_all_results(c) && p.search_results(c).is_empty());
                 let d = s.document.editable().unwrap();
                 (
                     input.focus_handle(c),

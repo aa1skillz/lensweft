@@ -115,7 +115,7 @@ impl Studio {
                 Some((
                     usage.ordinal,
                     locale.label(usage.entry.title),
-                    locale.label(crate::catalog::binding_label(field)?),
+                    locale.label(crate::catalog::binding_label(usage.entry.id, field)?),
                     locale.label(role),
                 ))
             })

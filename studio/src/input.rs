@@ -239,6 +239,28 @@ impl TextInput {
         self
     }
 
+    /// The value of a field that nobody typed in yet.
+    pub(crate) fn start_with(&mut self, value: &'static str) {
+        self.content = value.into();
+        self.selected_range = value.len()..value.len();
+    }
+
+    /// The same for a field that is there already.
+    pub(crate) fn leave_room(&mut self, room: f32) {
+        self.field = Some(room);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    /// What the field is called, and what an empty one shows.
+    pub(crate) fn say(&mut self, label: &'static str, example: &'static str) {
+        self.label = label;
+        self.placeholder = example.into();
+    }
+
     /// Tell apart inputs that share one visible label.
     pub(crate) fn with_accessible_name(mut self, name: String) -> Self {
         self.accessible_name = Some(name.into());
@@ -1183,30 +1205,39 @@ impl Element for TextElement {
             cx,
         );
         let mut layout = Vec::with_capacity(prepaint.len());
-        for row in prepaint.drain(..) {
-            if focus_handle.is_focused(window)
-                && let Some(selection) = row.selection
-            {
-                window.paint_quad(selection);
+        // What is longer than the field ends before the button in it.
+        let whole = self.input.read(cx).field.is_none();
+        let edge = Bounds::new(
+            point(bounds.left() - px(2.), bounds.top() - px(8.)),
+            size(bounds.size.width + px(4.), bounds.size.height + px(16.)),
+        );
+        let mask = (!whole).then_some(gpui::ContentMask { bounds: edge });
+        window.with_content_mask(mask, |window| {
+            for row in prepaint.drain(..) {
+                if focus_handle.is_focused(window)
+                    && let Some(selection) = row.selection
+                {
+                    window.paint_quad(selection);
+                }
+                row.layout
+                    .line
+                    .paint(
+                        row.layout.bounds.origin,
+                        window.line_height(),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                if focus_handle.is_focused(window)
+                    && let Some(cursor) = row.cursor
+                {
+                    window.paint_quad(cursor);
+                }
+                layout.push(row.layout);
             }
-            row.layout
-                .line
-                .paint(
-                    row.layout.bounds.origin,
-                    window.line_height(),
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .unwrap();
-            if focus_handle.is_focused(window)
-                && let Some(cursor) = row.cursor
-            {
-                window.paint_quad(cursor);
-            }
-            layout.push(row.layout);
-        }
+        });
         self.input.update(cx, |input, _| input.last_layout = layout);
     }
 }

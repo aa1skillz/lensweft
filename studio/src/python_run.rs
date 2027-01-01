@@ -12,8 +12,8 @@ pub(super) const CHANGED: Msg = Msg::Source(
     "Quy trình hoặc trình thông dịch Python đã thay đổi. Hãy chạy lại để xem lượt chạy mới.",
 );
 pub(super) const BAD_STEP: Msg = Msg::Source(
-    "Review the code and bindings in the Python step before running.",
-    "Hãy kiểm tra mã và liên kết dữ liệu của bước Python trước khi chạy.",
+    "Check the code and the values in the Python step before running.",
+    "Hãy kiểm tra mã và các giá trị trong bước Python trước khi chạy.",
 );
 
 pub(super) type LocalHost = Arc<dyn PythonHost + Send + Sync>;

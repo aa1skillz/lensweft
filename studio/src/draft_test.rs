@@ -1057,7 +1057,7 @@ impl Panel {
                             && f.required
                     })?;
                     let l = studio.locale;
-                    let name = l.label(crate::catalog::binding_label(field)?);
+                    let name = l.label(crate::catalog::binding_label(entry.id, field)?);
                     let input = l.label(Msg::Source("Text input", "Đầu vào Text"));
                     let required = l.label(Msg::Required);
                     let action = l.label(entry.title);
@@ -4478,15 +4478,15 @@ mod tests {
                 Locale::En,
                 false,
                 size(px(960.), px(480.)),
-                "Replace text · Source text · Text input · Required",
+                "Replace text · In · Text input · Required",
                 "Replace text · Find · Text input · Required",
             ),
             (
                 Locale::Vi,
                 true,
                 size(px(352.), px(320.)),
-                "Thay thế văn bản · Văn bản gốc · Đầu vào Text · Bắt buộc",
-                "Thay thế văn bản · Tìm chuỗi · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Trong · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Tìm · Đầu vào Text · Bắt buộc",
             ),
         ] {
             // Use the existing inactive-branch sample, in memory only. The
@@ -5626,15 +5626,15 @@ mod tests {
                 Locale::En,
                 false,
                 "Required configuration",
-                "Replace text · Source text · Text input · Required",
+                "Replace text · In · Text input · Required",
                 "Replace text · Find · Text input · Required",
             ),
             (
                 Locale::Vi,
                 true,
                 "Cấu hình bắt buộc",
-                "Thay thế văn bản · Văn bản gốc · Đầu vào Text · Bắt buộc",
-                "Thay thế văn bản · Tìm chuỗi · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Trong · Đầu vào Text · Bắt buộc",
+                "Thay thế văn bản · Tìm · Đầu vào Text · Bắt buộc",
             ),
         ] {
             let authored_id = format!("clean_label_{}", "long_identifier_".repeat(5));

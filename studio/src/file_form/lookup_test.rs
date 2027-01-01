@@ -129,8 +129,8 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         assert_eq!(
             picker.error,
             Some(s.locale.label(Msg::Source(
-                "Table: add a DataTable in Data → Workflow input (Esc to close).",
-                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a table in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bảng ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             )))
         );
     });
@@ -391,12 +391,12 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     }
     let expected = locale.label(match case {
         LookupGuidanceCase::Blank => Msg::Source(
-            "Table: add a DataTable in Data → Workflow input (Esc to close).",
-            "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+            "Add a table in Data first, under Workflow input. Esc closes this form.",
+            "Hãy thêm một bảng ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
         ),
         LookupGuidanceCase::MissingKey => Msg::Source(
-            "Key: add a Record in Data → Workflow input (Esc to close).",
-            "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+            "Add a record in Data first, under Workflow input. Esc closes this form.",
+            "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
         ),
         LookupGuidanceCase::UnselectedEligibleKey => Msg::FormVariable,
     });
@@ -733,8 +733,8 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
                 panic!()
             };
             let message = locale.label(Msg::Source(
-                "Key: add a Record in Data → Workflow input (Esc to close).",
-                "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a record in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             ));
             assert_eq!(picker.error, Some(message));
             assert!(submit.is_focused(w) && submit.is_rendered(w));
@@ -859,7 +859,7 @@ fn lookup_single_record_scope_disambiguates_existing_targets_before_apply(cx: &m
                     };
                     let label = format!(
                         "{} · {{Same record · {expected}}} · {}",
-                        locale.label(binding_label(form.rows[0].field).unwrap()),
+                        locale.label(binding_label(form.entry.id, form.rows[0].field).unwrap()),
                         locale.label(caption)
                     );
                     let tree: serde_json::Value =

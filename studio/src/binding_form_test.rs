@@ -339,7 +339,7 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     // The path row has a second control, its file dialog.
     assert_row(cx, 1, 2, "Enter a worksheet.");
     cx.simulate_keystrokes("s enter");
-    assert_row(cx, 3, 4, "Choose a DataTable destination.");
+    assert_row(cx, 3, 4, "Choose where to keep the table.");
     studio.read_with(cx, |s, _| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("expected the existing Excel destination selector");
@@ -393,7 +393,7 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
             };
             assert_eq!(form.entry.id, id);
             assert!(form.rows.last().unwrap().new_local.is_none());
-            assert_eq!(picker.error, Some("Thiếu mục dữ liệu Text có thể ghi"));
+            assert_eq!(picker.error, Some("Chưa có mục dữ liệu cho văn bản"));
             let input = picker.phase.focus_handle(app);
             assert!(input.is_rendered(w) && input.is_focused(w));
         });
@@ -2608,7 +2608,7 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
                 panic!("selected the authored step");
             };
             let entry = binding_entry(action).unwrap();
-            let label = label(entry.fields().next().unwrap(), locale);
+            let label = form_label(entry, entry.fields().next().unwrap(), locale);
             let scope = locale.label(Msg::BindingFromInput);
             format!("{label} · {{{NAME} · source_b}} · Text · {scope}")
         });
