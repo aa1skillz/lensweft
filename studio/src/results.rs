@@ -889,7 +889,7 @@ impl Results {
             && matches!(&self.report.outputs[at].1, Value::Table(table) if table.rows().is_empty())
         {
             // The two tables are the same. There is one line to read.
-            return (results_differences::height_of(0), 0);
+            return (results_differences::height_of(0, 0), 0);
         }
         let lines = |rows: usize| (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
         let rows = self
@@ -898,9 +898,11 @@ impl Results {
             .filter(|(item, _)| self.shows_item_list() || Some(*item) == self.item)
             .map(|(item, _)| match *item {
                 Item::Output(at) => match &self.report.outputs[at].1 {
-                    Value::Table(table) => match self.comparisons.contains_key(&at) {
-                        true => results_differences::height_of(table.rows().len()),
-                        false => lines(table.rows().len()),
+                    Value::Table(table) => match self.comparisons.get(&at) {
+                        Some(facts) => {
+                            results_differences::height_of(table.rows().len(), facts.pairs.len())
+                        }
+                        None => lines(table.rows().len()),
                     },
                     Value::ListText(texts) => lines(texts.len()),
                     Value::Boolean(_) | Value::Integer(_) | Value::Date(_) => 60.,

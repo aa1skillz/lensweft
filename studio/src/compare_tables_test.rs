@@ -569,7 +569,12 @@ fn compare_tables_full_view_draws_the_head_of_every_column(app: &mut TestAppCont
     wait_for_comparison(cx, counts);
     click(cx, "table-form-apply");
     run_comparison(&studio, cx);
+    let grid = studio.read_with(cx, |s, c| {
+        s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&grid, c));
     keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("result-full-table").is_some());
     let heads = (0..26).filter_map(|at| {
         let name: &'static str = Box::leak(format!("difference-head-{at}").into_boxed_str());
         cx.debug_bounds(name)
@@ -1371,12 +1376,13 @@ fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppCont
     };
 
     // The full view holds the cloth. Each thread says which row it represents.
-    keys(cx, "ctrl-enter");
-    assert!(cx.debug_bounds("difference-cloth").is_some());
     let grid = studio.read_with(cx, |s, c| {
         s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
     });
     cx.update(|w, c| w.focus(&grid, c));
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("result-full-table").is_some());
+    assert!(cx.debug_bounds("difference-cloth").is_some());
     for _ in 0..12 {
         if says(cx, "Difference 1 of 1, invoice 0002, 1 column") {
             break;

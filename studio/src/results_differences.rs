@@ -62,11 +62,15 @@ const CHOSEN_LONGEST: usize = 400;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
+fn row_height(pairs: usize) -> f32 {
+    if pairs == 1 { 32. } else { PAIR }
+}
+
 /// The filters, the table and the room around them.
-pub(super) fn height_of(rows: usize) -> f32 {
+pub(super) fn height_of(rows: usize, pairs: usize) -> f32 {
     match rows {
         0 => 42. + NONE + 14.,
-        rows => 42. + HEAD + rows as f32 * PAIR + 14.,
+        rows => 42. + HEAD + rows as f32 * row_height(pairs) + 14.,
     }
 }
 
@@ -1650,11 +1654,7 @@ impl Differences {
         use gpui_component::FocusableExt as _;
         let table = KitTable::new(&self.table)
             .focus_ring(false)
-            .with_size(px(if grid.facts.pairs.len() == 1 {
-                32.
-            } else {
-                PAIR
-            }))
+            .with_size(px(row_height(grid.facts.pairs.len())))
             .header_row_height(px(HEAD))
             .fixed_cols_border(false)
             .bordered(false)
