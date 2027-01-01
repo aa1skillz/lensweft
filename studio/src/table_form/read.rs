@@ -311,10 +311,7 @@ impl Read {
     pub(super) fn path_menu_labels(&self, locale: Locale) -> Vec<SharedString> {
         self.path_sources
             .iter()
-            .map(|source| {
-                let name = file_form::field_anatomy::bare(&source.name);
-                format!("{name} · {}", locale.label(source.origin)).into()
-            })
+            .map(|source| format!("{} · {}", source.name, locale.label(source.origin)).into())
             .collect()
     }
 }
