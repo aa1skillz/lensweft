@@ -696,10 +696,13 @@ impl Studio {
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
         );
-        page.when(
-            width >= 400. && self.sheet.height.get() >= 130 && !self.run_goes_on(),
-            |page| page.child(self.result_tabs(results, theme, cx)),
-        )
+        page.when(width >= 400. && self.sheet.height.get() >= 130, |page| {
+            if self.run_goes_on() {
+                page.child(div().flex_none().h(px(38.)))
+            } else {
+                page.child(self.result_tabs(results, theme, cx))
+            }
+        })
     }
 
     fn results_and_viewer(
@@ -1046,6 +1049,24 @@ impl Studio {
             Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
             Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
                 Some(rows) => div()
+                    .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, c| {
+                        let key = &e.keystroke;
+                        if key.key == "c"
+                            && key.modifiers
+                                == (Modifiers {
+                                    control: true,
+                                    ..Default::default()
+                                })
+                            && s.results
+                                .as_ref()
+                                .and_then(|r| r.rows.as_ref())
+                                .is_some_and(|rows| rows.focus_handle(c).is_focused(w))
+                            && s.copy_result_range(c)
+                        {
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    }))
                     .debug_selector(|| "result-rows".into())
                     .map(|grid| match short_grid {
                         Some(height) => grid.h(height),

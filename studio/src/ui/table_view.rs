@@ -15,6 +15,10 @@ use std::sync::{
 mod grid;
 #[path = "table_view/model.rs"]
 mod model;
+pub(crate) use model::{
+    Cell as Index, Selection as RangeSelection, Sort as Order, copy as copy_selection,
+    sorted_rows as ordered_indices,
+};
 #[cfg(test)]
 #[path = "table_view/tests.rs"]
 mod tests;

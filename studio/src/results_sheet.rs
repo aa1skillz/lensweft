@@ -109,7 +109,7 @@ impl Studio {
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
             natural(content, items, screen)
-        } else if self.sheet.height.get() as f32 >= LEAST {
+        } else if self.sheet.height.get() as f32 >= 260. {
             // Another page of the same run keeps the height.
             self.sheet.height.get() as f32
         } else {

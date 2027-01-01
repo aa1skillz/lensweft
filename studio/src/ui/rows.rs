@@ -9,7 +9,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Sizable,
-    table::{Column, DataTable as KitTable, TableDelegate, TableState},
+    table::{Column, ColumnSort, DataTable as KitTable, TableDelegate, TableState},
 };
 use lensweft_runtime::{
     csv::DataTable,
@@ -93,6 +93,9 @@ impl Cells {
 }
 
 struct Grid {
+    // Only the current final output has a reader. Preview cells never enter clipboard code.
+    reader: Option<Arc<dyn super::table_view::Source>>,
+    sorting: Option<Task<()>>,
     cells: Cells,
     /// Places in the table, or every row of it.
     rows: Option<Vec<usize>>,
@@ -266,6 +269,8 @@ impl Grid {
                 .map(|(at, looks)| looks || counts.get(at) == Some(&true))
                 .collect(),
             counts,
+            reader: None,
+            sorting: None,
             origins: Vec::new(),
             names,
             cells,
@@ -332,11 +337,53 @@ impl TableDelegate for Grid {
         };
         let column = Column::new(format!("column-{at}"), self.names[at].clone());
         let column = column.width(px(self.widths[at]));
+        let column = if self.reader.is_some() {
+            column.sortable()
+        } else {
+            column
+        };
         if self.numbers[at] {
             column.text_right()
         } else {
             column
         }
+    }
+
+    fn perform_sort(
+        &mut self,
+        column: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        use super::table_view::{Order, ordered_indices};
+        let (Some(source), Some(col)) = (self.reader.clone(), column.checked_sub(1)) else {
+            return;
+        };
+        // Dropping the task detaches the obsolete answer from this grid.
+        self.sorting = None;
+        if sort == ColumnSort::Default {
+            self.rows = None;
+            cx.notify();
+            return;
+        }
+        let order = Order {
+            col,
+            descending: sort == ColumnSort::Descending,
+        };
+        let indices = cx.background_spawn(async move {
+            ordered_indices(source.as_ref(), order, &Default::default())
+        });
+        self.sorting = Some(cx.spawn(async move |this, cx| {
+            let rows = indices.await;
+            let _ = this.update(cx, |table, cx| {
+                table.clear_selection(cx);
+                let grid = table.delegate_mut();
+                grid.rows = Some(rows);
+                grid.sorting = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn render_header(
@@ -467,6 +514,48 @@ impl RowsView {
             two_lines: false,
             locale,
         }
+    }
+
+    pub(crate) fn enable_result(&self, source: Arc<dyn super::table_view::Source>, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().reader = Some(source);
+            table.sortable = true;
+            table.cell_selectable = true;
+            table.row_header = false;
+            table.refresh(cx);
+        });
+    }
+
+    /// Kit owns the selection. Only the existing bounded writer can publish its text.
+    pub(crate) fn copy_range(&self, cx: &App) -> Option<std::io::Result<(String, usize)>> {
+        use super::table_view::{Index, RangeSelection, copy_selection};
+        let table = self.table.read(cx);
+        let grid = table.delegate();
+        let source = grid.reader.as_ref().filter(|reader| reader.allows_copy())?;
+        let (rows, cols) = table.selected_cells()?;
+        let start = cols.start.max(1);
+        if rows.is_empty()
+            || start >= cols.end
+            || rows.end > source.row_count()
+            || cols.end > source.column_count() + 1
+        {
+            return None;
+        }
+        let selection = RangeSelection {
+            anchor: Index {
+                row: rows.start,
+                col: start - 1,
+            },
+            active: Index {
+                row: rows.end - 1,
+                col: cols.end - 2,
+            },
+        };
+        Some(copy_selection(
+            source.as_ref(),
+            grid.rows.as_deref().unwrap_or_default(),
+            selection,
+        ))
     }
 
     /// Says under the name of each column which table it is from.

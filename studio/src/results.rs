@@ -825,6 +825,12 @@ impl Results {
             },
             (_, None) => None,
         };
+        if let Some(at) = self.open_table()
+            && let Some(rows) = &self.rows
+            && let Some(source) = self.table_source(Item::Output(at))
+        {
+            rows.enable_result(Arc::new(source), cx);
+        }
     }
 
     /// What shows the table of this step: the whole result where the run has
@@ -1605,6 +1611,40 @@ impl Studio {
         let format =
             result_export::SaveAs::Workbook(workbook.select(source.1, earlier, self.locale));
         self.save_result(Arc::clone(report), source, format, window, cx);
+    }
+
+    fn copy_result_range(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(results) = self.results.as_ref().filter(|r| {
+            self.in_memory.is_none()
+                && r.page == Page::Results
+                && r.open_table().is_some()
+                && (r.differences.is_none() || self.plain_comparison)
+        }) else {
+            return false;
+        };
+        let Some(copy) = results.rows.as_ref().and_then(|rows| rows.copy_range(cx)) else {
+            return false;
+        };
+        let (message, failed) = match copy {
+            Ok((text, formulas)) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                (
+                    if formulas == 0 {
+                        Msg::TableViewCopied
+                    } else {
+                        Msg::TableViewCopiedFormulas
+                    },
+                    false,
+                )
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                (Msg::TableViewCopyLimit, true)
+            }
+            Err(_) => (Msg::TableViewCopyInvalid, true),
+        };
+        self.set_status(self.locale.label(message), failed);
+        cx.notify();
+        true
     }
 
     fn copy_open_result(&mut self, cx: &mut Context<Self>) {
