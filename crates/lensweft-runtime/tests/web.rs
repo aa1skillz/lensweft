@@ -1,10 +1,14 @@
 //! Web host scripts, plus a loopback TLS fixture on hosted Windows.
+#[path = "../../../test-lab/support/loopback_tls.rs"]
+mod loopback_tls;
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
 #[cfg(windows)]
 #[path = "support/web_tls.rs"]
 mod web_tls;
+#[path = "support/web_tls_server.rs"]
+mod web_tls_server;
 
 use lensweft_editor::workflow::{decode, OpenedWorkflow};
 use lensweft_runtime::runtime_v1::*;
