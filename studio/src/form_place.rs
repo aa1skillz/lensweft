@@ -241,7 +241,7 @@ impl Studio {
                     checked: false,
                 })
             })
-            .to_vec();
+            .into();
         Some(div().key_context(ui::KIT_SURFACE).child(menu::choices(
             "draft-actions",
             (trigger, &picker.form_menu),
