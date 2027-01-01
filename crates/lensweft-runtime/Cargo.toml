@@ -36,4 +36,9 @@ name = "script"
 harness = false
 
 [dev-dependencies]
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography"] }

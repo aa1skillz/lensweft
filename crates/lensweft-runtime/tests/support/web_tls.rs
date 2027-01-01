@@ -1,39 +1,14 @@
 use super::*;
+use crate::{
+    loopback_tls::{windows::TestRoot, Authority},
+    web_tls_server::{WebTls, CASES},
+};
 use std::{
-    io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    io::{self, Write},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc,
     thread,
 };
-
-const CASES: [&str; 13] = [
-    "json",
-    "csv",
-    "missing",
-    "error",
-    "redirect",
-    "login",
-    "broken",
-    "large",
-    "slow",
-    "wrong",
-    "expired",
-    "untrusted",
-    "client",
-];
-
-fn powershell() -> Command {
-    let mut command = Command::new("pwsh");
-    command.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-File",
-        "tests/support/web_tls.ps1",
-    ]);
-    command.stdin(Stdio::null());
-    command
-}
 
 fn wait_until(child: &mut Child, end: Instant) -> io::Result<Option<ExitStatus>> {
     loop {
@@ -54,107 +29,6 @@ fn terminate(child: &mut Child) -> bool {
         wait_until(child, Instant::now() + Duration::from_secs(2)),
         Ok(Some(_))
     )
-}
-
-struct Fixture {
-    child: Child,
-    lines: Receiver<io::Result<String>>,
-    marker: PathBuf,
-    _scratch: tempfile::TempDir,
-    end: Instant,
-}
-
-impl Fixture {
-    fn start() -> Self {
-        let end = Instant::now() + Duration::from_secs(75);
-        let scratch = tempfile::tempdir().expect("fixture start: create trust marker directory");
-        let marker = scratch.path().join("root-thumbprint");
-        let child = powershell()
-            .arg("-TrustMarker")
-            .arg(&marker)
-            .args(["-Cases", &CASES.join(",")])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("fixture start: launch PowerShell");
-        let (send, lines) = mpsc::channel();
-        let mut fixture = Self {
-            child,
-            lines,
-            marker,
-            _scratch: scratch,
-            end,
-        };
-        let stdout = fixture.child.stdout.take().expect("fixture start: stdout");
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                if send.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        assert_eq!(fixture.line("fixture start", 10), "started");
-        assert_eq!(fixture.line("fixture trust", 10), "trusted");
-        fixture
-    }
-
-    fn remaining(&self, seconds: u64) -> Duration {
-        self.end
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(seconds))
-    }
-
-    fn line(&self, phase: &str, seconds: u64) -> String {
-        self.lines
-            .recv_timeout(self.remaining(seconds))
-            .unwrap_or_else(|err| panic!("{phase}: PowerShell stdout {err}"))
-            .unwrap_or_else(|err| panic!("{phase}: PowerShell stdout {err}"))
-    }
-
-    fn finish(&mut self) {
-        let end = Instant::now() + self.remaining(10);
-        let status = wait_until(&mut self.child, end)
-            .expect("fixture trust cleanup: read exit status")
-            .expect("fixture trust cleanup: timed out");
-        assert!(status.success(), "fixture trust cleanup: {status}");
-        assert!(
-            !self.marker.exists(),
-            "fixture trust cleanup: marker remains"
-        );
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // Kill and reap before using the marker so a late add cannot race removal.
-        if !terminate(&mut self.child) {
-            let _ = writeln!(io::stderr(), "fixture trust cleanup: server did not exit");
-            return;
-        }
-        if !self.marker.exists() {
-            return;
-        }
-        let cleaned = powershell()
-            .arg("-TrustMarker")
-            .arg(&self.marker)
-            .arg("-Cleanup")
-            .spawn()
-            .is_ok_and(|mut child| {
-                if let Ok(Some(status)) =
-                    wait_until(&mut child, Instant::now() + Duration::from_secs(8))
-                {
-                    status.success()
-                } else {
-                    terminate(&mut child);
-                    false
-                }
-            });
-        if !cleaned || self.marker.exists() {
-            let _ = writeln!(
-                io::stderr(),
-                "fixture trust cleanup: fallback removal failed"
-            );
-        }
-    }
 }
 
 fn run_case(bytes: &[u8], stop: &StopSignal) -> RunReport {
@@ -195,14 +69,26 @@ fn confirmed_windows_get_over_local_tls() {
         Ok("github-hosted")
     );
 
-    let mut fixture = Fixture::start();
+    let end = Instant::now() + Duration::from_secs(75);
+    let started = Instant::now();
+    let ca = Authority::new();
+    let trust = TestRoot::install(&ca.cert).expect("install temporary WinHTTP TLS root");
+    writeln!(
+        io::stderr(),
+        "web TLS fixture trust ready: {} µs",
+        started.elapsed().as_micros()
+    )
+    .expect("write fixture timing");
     for case in CASES {
-        let listening = fixture.line(&format!("{case} listen"), 10);
-        let port: u16 = listening
-            .strip_prefix(&format!("listen {case} "))
-            .and_then(|port| port.parse().ok())
-            .unwrap_or_else(|| panic!("{case} listen: unexpected response {listening:?}"));
-        let host = text(&format!("127.0.0.1:{port}"));
+        let started = Instant::now();
+        let fixture = WebTls::start(case, &ca);
+        writeln!(
+            io::stderr(),
+            "web TLS {case} fixture ready: {} µs",
+            started.elapsed().as_micros()
+        )
+        .expect("write case timing");
+        let host = text(&fixture.address().to_string());
         let step = get(
             "get",
             text(&format!("/{case}")),
@@ -219,7 +105,13 @@ fn confirmed_windows_get_over_local_tls() {
             let _ = send.send(run_case(&bytes, &control));
         });
         let stop_at = if case == "slow" {
-            assert_eq!(fixture.line("slow answer", 10), "waiting");
+            fixture
+                .waiting
+                .recv_timeout(
+                    end.saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(10)),
+                )
+                .expect("slow fixture did not receive the WinHTTP request");
             let now = Instant::now();
             stop.stop();
             Some(now)
@@ -229,11 +121,7 @@ fn confirmed_windows_get_over_local_tls() {
         let deadline = started + Duration::from_secs(u64::from(DEFAULT_WEB_SECONDS) + 2);
         let deadline = stop_at.map_or(deadline, |now| now + Duration::from_secs(1));
         let report = result
-            .recv_timeout(
-                deadline
-                    .min(fixture.end)
-                    .saturating_duration_since(Instant::now()),
-            )
+            .recv_timeout(deadline.min(end).saturating_duration_since(Instant::now()))
             .unwrap_or_else(|err| {
                 stop.stop();
                 panic!("{case} answer: runtime GET did not return within its wait limit ({err})")
@@ -243,11 +131,14 @@ fn confirmed_windows_get_over_local_tls() {
             "{case} TLS/answer completion (runtime {:?})",
             report.terminal
         );
-        assert_eq!(
-            fixture.line(&completion, 12),
-            format!("done {case}"),
-            "{completion}"
-        );
+        fixture
+            .done
+            .recv_timeout(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(12)),
+            )
+            .unwrap_or_else(|err| panic!("{completion}: {err}"))
+            .unwrap_or_else(|err| panic!("{completion}: {err}"));
         match case {
             "slow" => {
                 assert_eq!(report.terminal, Terminal::Stopped, "{case} answer");
@@ -290,7 +181,7 @@ fn confirmed_windows_get_over_local_tls() {
         // Write to the OS stream so successful cases appear in hosted libtest logs.
         writeln!(io::stderr(), "web TLS case {case}: PASS").expect("write case evidence");
     }
-    fixture.finish();
+    drop(trust);
 }
 
 #[test]

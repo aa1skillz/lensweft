@@ -107,7 +107,7 @@ jobs:
       - name: Trusted HTTPS fixture
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./crates/lensweft-browser/src/trusted-edge.ps1 -LiveNote
+        run: cargo test -p lensweft-browser --features live-note --locked -- --ignored --exact fixture::orders::trusted_https --nocapture
       - name: Verify release SHA-256
         run: |
           $exe = 'target/release/live-note.exe'
