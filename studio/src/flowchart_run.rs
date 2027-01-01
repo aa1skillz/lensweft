@@ -44,7 +44,7 @@ impl Studio {
         {
             return None;
         }
-        let width = (self.graph_viewport_with_overview(shell).0 - 420.).min(260.);
+        let width = (self.graph_viewport_with_overview(shell).0 - 510.).min(260.);
         if width < 64. {
             return None;
         }
@@ -57,86 +57,122 @@ impl Studio {
             let id = node.id();
             let mark = if live {
                 match self.running_mark(id) {
-                    Some(RunningMark::Now | RunningMark::Next) => Some((theme.accent, 18.)),
-                    Some(RunningMark::Failed) => Some((theme.danger, 16.)),
-                    Some(RunningMark::Done) => Some((theme.muted, 10.)),
+                    Some(RunningMark::Now | RunningMark::Next) => Some(theme.accent),
+                    Some(RunningMark::Failed) => Some(theme.danger),
+                    Some(RunningMark::Done) => Some(theme.success),
                     None => None,
                 }
             } else {
                 match self.run_terminal_mark(id) {
-                    Some(TerminalMark::Completed) => Some((theme.muted, 10.)),
-                    Some(TerminalMark::Caught) => Some((theme.warning, 14.)),
+                    Some(TerminalMark::Completed) => Some(theme.success),
+                    Some(TerminalMark::Caught) => Some(theme.warning),
                     Some(TerminalMark::NotTaken) | None => None,
-                    Some(_) => Some((theme.danger, 16.)),
+                    Some(_) => Some(theme.danger),
                 }
             };
             seen |= mark.is_some();
-            marks.push(mark.unwrap_or((theme.control_outline, 6.)));
+            marks.push(mark.unwrap_or(theme.control_outline));
             ids.push(id.clone());
         }
         if !seen {
             return None;
         }
+        let elapsed = self.canvas_elapsed();
         let width = width.min(28. * ids.len() as f32);
         let measured = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let place = measured.clone();
         let pin = DraftPin::for_draft(&self.document_session, draft);
         Some(
             div()
-                .id("canvas-run-strip")
-                .debug_selector(|| "canvas-run-strip".into())
                 .absolute()
-                .left(px(12.))
+                .left(px(10.))
                 .bottom_0()
                 .h(px(shell.canvas_bar()))
-                .w(px(width))
-                .occlude()
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
-                    let bounds = measured.get();
-                    if !bounds.contains(&event.position()) {
-                        return;
-                    }
-                    let x = f32::from(event.position().x - bounds.left());
-                    let Some(id) = ids.get((x / width * ids.len() as f32) as usize) else {
-                        return;
-                    };
-                    let focus = s
-                        .canvas_controls
-                        .borrow()
-                        .get(&format!("node-{}", id.as_str()))
-                        .filter(|control| control.drawn)
-                        .map(|control| control.focus.clone());
-                    if let Some(focus) = focus {
-                        s.select_painted_card(
-                            Default::default(),
-                            (id, View::Flowchart, &pin, &focus),
-                            w,
-                            c,
-                        );
-                        s.keep_chosen_step_in_sight(w, c);
-                    }
-                }))
+                .flex()
+                .items_center()
                 .child(
-                    canvas(
-                        move |bounds, _, _| place.set(bounds),
-                        move |bounds, (), w, _| {
-                            let pitch = width / marks.len() as f32;
-                            for (index, (ink, height)) in marks.into_iter().enumerate() {
-                                let at = point(
-                                    bounds.left() + px((index as f32 + 0.5) * pitch),
-                                    bounds.center().y,
-                                );
-                                let rect = Bounds::centered_at(
-                                    at,
-                                    size(px((pitch - 3.).max(pitch * 0.65)), px(height)),
-                                );
-                                w.paint_quad(gpui::fill(rect, rgb(ink)).corner_radii(px(2.)));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .rounded_full()
+                        .bg(rgb(theme.node))
+                        .px(px(8.))
+                        .h(px(24.))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.muted))
+                        .child(
+                            div()
+                                .id("canvas-run-strip")
+                                .debug_selector(|| "canvas-run-strip".into())
+                                .relative()
+                                .h(px(22.))
+                                .w(px(width))
+                                .occlude()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
+                                    let bounds = measured.get();
+                                    if !bounds.contains(&event.position()) {
+                                        return;
+                                    }
+                                    let x = f32::from(event.position().x - bounds.left());
+                                    let Some(id) = ids.get((x / width * ids.len() as f32) as usize)
+                                    else {
+                                        return;
+                                    };
+                                    if !pin.same_steps(s) {
+                                        return;
+                                    }
+                                    if live {
+                                        s.show_running_node(id, w);
+                                        c.notify();
+                                        return;
+                                    }
+                                    let focus = s
+                                        .canvas_controls
+                                        .borrow()
+                                        .get(&format!("node-{}", id.as_str()))
+                                        .filter(|control| control.drawn)
+                                        .map(|control| control.focus.clone());
+                                    if let Some(focus) = focus {
+                                        s.select_painted_card(
+                                            Default::default(),
+                                            (id, View::Flowchart, &pin, &focus),
+                                            w,
+                                            c,
+                                        );
+                                        s.keep_chosen_step_in_sight(w, c);
+                                    }
+                                }))
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| place.set(bounds),
+                                        move |bounds, (), w, _| {
+                                            let pitch = width / marks.len() as f32;
+                                            for (index, ink) in marks.into_iter().enumerate() {
+                                                let at = point(
+                                                    bounds.left()
+                                                        + px((index as f32 + 0.5) * pitch),
+                                                    bounds.center().y,
+                                                );
+                                                let rect = Bounds::centered_at(
+                                                    at,
+                                                    size(
+                                                        px((pitch - 3.).max(pitch * 0.65)),
+                                                        px(6.),
+                                                    ),
+                                                );
+                                                w.paint_quad(
+                                                    gpui::fill(rect, rgb(ink)).corner_radii(px(3.)),
+                                                );
+                                            }
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        )
+                        .children(elapsed),
                 )
                 .into_any_element(),
         )

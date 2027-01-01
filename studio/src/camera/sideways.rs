@@ -380,11 +380,19 @@ impl Studio {
                         .block_mouse_except_scroll()
                         // The steps keep the keyboard while the bar is dragged.
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .child(ui::scrollbar(
-                            "sideways-bar",
-                            gpui_component::scroll::ScrollbarAxis::Horizontal,
-                            &scroll,
-                        )),
+                        .child(
+                            ui::scrollbar(
+                                "sideways-bar",
+                                gpui_component::scroll::ScrollbarAxis::Horizontal,
+                                &scroll,
+                            )
+                            .mode(gpui_component::scroll::ScrollbarMode::Scrolling)
+                            .styles(|s| {
+                                s.thumb(|t| t.width(px(4.)).inset(px(3.)))
+                                    .thumb_hover(|t| t.width(px(5.)).inset(px(2.)))
+                                    .thumb_active(|t| t.width(px(5.)).inset(px(2.)))
+                            }),
+                        ),
                 )
             })
             .child(
