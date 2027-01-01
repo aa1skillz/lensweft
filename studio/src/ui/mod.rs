@@ -1,5 +1,6 @@
-//! Studio owns picker commands and draft state. HeroGPUI edits the search query only.
+//! Shared Studio controls and the Kit theme and keymap.
 pub(crate) mod dialog;
+pub(crate) mod menu;
 pub mod parts;
 pub(crate) mod prompt;
 pub(crate) mod rows;
@@ -8,17 +9,29 @@ use crate::{
     catalog::Locale,
     style::{Icon, Theme, metrics},
 };
+use gpui::prelude::*;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Global, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, KeyContext, Subscription, px, rgb,
+    KeyBindingContextPredicate, KeyContext, RenderOnce, SharedString, Subscription, Window, div,
+    px, rgb,
 };
-use gpui_component::Theme as KitTheme;
-use herogpui_components::{Input, InputState};
-use herogpui_theme::{Theme as HeroTheme, ThemeProvider};
+use gpui_component::{
+    Theme as KitTheme,
+    input::{Input, InputState},
+    scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode},
+};
 
 pub(crate) const KIT_SURFACE: &str = "LensweftKit";
 const LOCAL_TABLE_ESCAPE: &str = "LensweftLocalTableEscape";
-const KIT_WIDGETS: [&str; 3] = ["Input", "DataTable", "Dialog"];
+const KIT_SEARCH: &str = "LensweftSearch";
+const KIT_WIDGETS: [&str; 6] = [
+    "Input",
+    "DataTable",
+    "Dialog",
+    "PopupMenu",
+    "Popover",
+    "PopoverContent",
+];
 
 struct StudioKitStartup(bool);
 impl Global for StudioKitStartup {}
@@ -64,7 +77,24 @@ fn studio_kit_bindings(bindings: &[KeyBinding], cx: &App) -> Option<Vec<KeyBindi
             .join(" ");
         use KeyBindingContextPredicate::{And, Descendant, Identifier, Not};
         let surface = Identifier(KIT_SURFACE.into());
-        let surface = if context.as_str() == "DataTable"
+        let surface = if context.as_str() == "Input"
+            && matches!(
+                source.as_str(),
+                "enter"
+                    | "ctrl-enter"
+                    | "cmd-enter"
+                    | "shift-enter"
+                    | "escape"
+                    | "up"
+                    | "down"
+                    | "pageup"
+                    | "pagedown"
+            ) {
+            And(
+                Box::new(surface),
+                Box::new(Not(Box::new(Identifier(KIT_SEARCH.into())))),
+            )
+        } else if context.as_str() == "DataTable"
             && source == "escape"
             && binding
                 .action()
@@ -102,7 +132,7 @@ fn studio_kit_bindings(bindings: &[KeyBinding], cx: &App) -> Option<Vec<KeyBindi
 /// Install Kit once on the normal app path, before opening a window. Kit's
 /// initializer also installs window-wide debug and context-menu shortcuts.
 /// Keep only the native bindings for the opted-in widgets, nested below their
-/// explicit surface. Workbench and Hero input share some of Kit's names.
+/// explicit surface. Studio search retains its own navigation and submission.
 pub(crate) fn init_studio_kit(cx: &mut App) {
     if cx.has_global::<StudioKitStartup>() {
         return;
@@ -120,6 +150,12 @@ pub(crate) fn init_studio_kit(cx: &mut App) {
     let keymap = cx.key_bindings();
     let original: Vec<_> = keymap.borrow().bindings().cloned().collect();
     gpui_component::init(cx);
+    gpui_component::set_icon_resolver(cx, |path, _| match path {
+        "icons/check.svg" => Some("check.svg".into()),
+        "icons/chevron-down.svg" => Some("chevron-down.svg".into()),
+        "icons/chevron-right.svg" => Some("chevron-right.svg".into()),
+        _ => None,
+    });
     let added: Vec<_> = keymap
         .borrow()
         .bindings()
@@ -150,7 +186,16 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
         colors.foreground = rgb(palette.ink).into();
         colors.border = rgb(palette.border).into();
         colors.ring = rgb(palette.focus).into();
-        colors.primary = rgb(palette.ink).into();
+        colors.primary = rgb(palette.accent).into();
+        colors.primary_hover = rgb(palette.focus).into();
+        colors.primary_active = rgb(palette.focus).into();
+        colors.popover = rgb(palette.workspace).into();
+        colors.popover_foreground = rgb(palette.ink).into();
+        colors.accent = rgb(palette.selection).into();
+        colors.accent_foreground = rgb(palette.ink).into();
+        colors.scrollbar = gpui::transparent_black();
+        colors.scrollbar_thumb = rgb(palette.muted).into();
+        colors.scrollbar_thumb_hover = rgb(palette.ink).into();
         colors.primary_foreground = rgb(palette.accent_on).into();
         colors.table = rgb(palette.workspace).into();
         colors.table_head = rgb(palette.workspace).into();
@@ -176,34 +221,101 @@ pub fn shown_theme(cx: &App) -> Option<Theme> {
 }
 
 pub fn apply_theme(dark: bool, cx: &mut App) {
-    let (base, colors) = if dark {
-        (HeroTheme::dark(), Theme::DARK)
-    } else {
-        (HeroTheme::light(), Theme::LIGHT)
-    };
+    let colors = if dark { Theme::DARK } else { Theme::LIGHT };
     cx.set_global(Shown(colors));
-    let mut theme = HeroTheme::builder("lensweft", base)
-        .background(rgb(colors.workspace).into())
-        .foreground(rgb(colors.ink).into())
-        .accent(rgb(colors.accent).into())
-        .focus(rgb(colors.focus).into())
-        .field(rgb(colors.workspace).into(), rgb(colors.ink).into())
-        .field_border(rgb(colors.field_edge).into())
-        .field_placeholder(rgb(colors.muted).into())
-        .field_radius(px(metrics::CONTROL_RADIUS))
-        .build();
-    // R4 fields are outlined, not raised. Hero ships a zero-width border and a
-    // shadow, which left the border colour above unpainted.
-    theme.layout.field_border_width = px(1.);
-    theme.layout.field_shadow.clear();
-    if cx.has_global::<ThemeProvider>() {
-        herogpui_theme::set_theme(theme, cx);
-    } else {
-        ThemeProvider::init_with(theme, cx);
-    }
     if studio_kit_ready(cx) {
         project_studio_kit_theme(dark, colors, cx);
     }
+}
+
+pub(crate) const SCROLLBAR_GUTTER: f32 = metrics::SPACE_8;
+
+pub(crate) fn scrollbar(
+    id: impl Into<gpui::ElementId>,
+    axis: ScrollbarAxis,
+    scroll: &gpui::ScrollHandle,
+) -> Scrollbar {
+    Scrollbar::new(scroll)
+        .id(id)
+        .axis(axis)
+        .mode(ScrollbarMode::Always)
+        .viewport_from_layout()
+        .styles(|styles| {
+            styles
+                .track(|track| track.width(px(SCROLLBAR_GUTTER)))
+                .track_hover(|track| track.width(px(SCROLLBAR_GUTTER)))
+                .track_active(|track| track.width(px(SCROLLBAR_GUTTER)))
+                .thumb(|thumb| thumb.inset(px(1.)).width(px(SCROLLBAR_GUTTER - 2.)))
+                .thumb_hover(|thumb| thumb.inset(px(1.)).width(px(SCROLLBAR_GUTTER - 2.)))
+                .thumb_active(|thumb| thumb.inset(px(1.)).width(px(SCROLLBAR_GUTTER - 2.)))
+        })
+}
+
+/// A single-line Kit input with Studio sizing and a live translated placeholder.
+#[derive(IntoElement)]
+pub(crate) struct SearchField {
+    pub state: Entity<InputState>,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub icon: Option<Icon>,
+    pub quiet: bool,
+}
+
+impl RenderOnce for SearchField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.state.read(cx).presentation().placeholder().as_str() != self.placeholder {
+            self.state.update(cx, |state, cx| {
+                state.set_placeholder(self.placeholder, window, cx)
+            });
+        }
+        let theme = shown_theme(cx).unwrap_or(Theme::LIGHT);
+        let keyboard = window.last_input_was_keyboard();
+        let focused = self.state.focus_handle(cx).is_focused(window);
+        let state = self.state.clone();
+        let input = Input::new(&self.state)
+            .id(self.id)
+            .accessibility_id(self.id)
+            .aria_label(self.label)
+            .h(px(metrics::BUTTON))
+            .text_size(px(metrics::BODY))
+            .appearance(!self.quiet)
+            .focus_bordered(keyboard)
+            .when_some(self.icon, |input, icon| {
+                input.prefix(icon.glyph(theme.muted))
+            });
+        div()
+            .key_context("LensweftKit LensweftSearch")
+            .capture_key_down(move |event, window, cx| {
+                // A raw Enter can fall through to text insertion even when
+                // the search has no submit action for that key binding.
+                if event.keystroke.key == "enter" && state.read(cx).is_composing() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            .w_full()
+            .when(self.quiet, |frame| {
+                frame
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .bg(rgb(theme.node))
+                    .shadow(if focused && keyboard {
+                        vec![
+                            gpui::BoxShadow::new(px(0.), px(0.), rgb(theme.focus).into())
+                                .spread_radius(px(metrics::FOCUS)),
+                        ]
+                    } else {
+                        theme.floats()
+                    })
+            })
+            .child(input)
+    }
+}
+
+pub(crate) fn search_input(window: &mut Window, cx: &mut Context<InputState>) -> InputState {
+    let mut state = InputState::new(window, cx);
+    state.set_context_menu_enabled(false);
+    state
 }
 
 pub struct ActionSearch {
@@ -212,8 +324,8 @@ pub struct ActionSearch {
 }
 
 impl ActionSearch {
-    pub fn new<T: 'static>(cx: &mut Context<T>) -> Self {
-        let state = cx.new(|cx| InputState::new(cx));
+    pub fn new<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Self {
+        let state = cx.new(|cx| search_input(window, cx));
         let watch = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
@@ -221,72 +333,36 @@ impl ActionSearch {
         }
     }
 
-    /// The search for an action: a field with the glass in front.
-    pub fn field(
-        &self,
-        locale: Locale,
-        theme: Theme,
-        id: &'static str,
-    ) -> impl IntoElement + use<> {
-        self.glass_field(locale.label(Msg::SearchActions), theme, id)
+    pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
+        self.glass_field(locale.label(Msg::SearchActions), id)
     }
 
-    /// A search field with the glass in front.
-    pub(crate) fn glass_field(
-        &self,
-        label: &'static str,
-        theme: Theme,
-        id: &'static str,
-    ) -> impl IntoElement + use<> {
-        self.input(label, id)
-            .start_content(Icon::Search.glyph(theme.muted))
+    pub(crate) fn glass_field(&self, label: &'static str, id: &'static str) -> SearchField {
+        SearchField {
+            icon: Some(Icon::Search),
+            ..self.labeled_field(label, id)
+        }
     }
 
-    /// The same as one more card on a ground of dots. The line comes with the
-    /// keyboard.
-    pub(crate) fn quiet_glass_field(
-        &self,
-        label: &'static str,
-        theme: Theme,
-        id: &'static str,
-        focused: bool,
-    ) -> gpui::Div {
-        use gpui::{ParentElement as _, Styled as _};
-        let ring = gpui::BoxShadow::new(px(0.), px(0.), rgb(theme.focus).into());
-        gpui::div()
-            .rounded(px(metrics::CONTROL_RADIUS))
-            .bg(rgb(theme.node))
-            .shadow(match focused {
-                true => vec![ring.spread_radius(px(2.))],
-                false => theme.floats(),
-            })
-            .child(
-                self.input(label, id)
-                    .is_bare(true)
-                    .start_content(Icon::Search.glyph(theme.muted)),
-            )
+    pub(crate) fn quiet_glass_field(&self, label: &'static str, id: &'static str) -> SearchField {
+        SearchField {
+            quiet: true,
+            ..self.glass_field(label, id)
+        }
     }
 
-    pub(crate) fn labeled_field(
-        &self,
-        label: &'static str,
-        id: &'static str,
-    ) -> impl IntoElement + use<> {
-        self.input(label, id)
+    pub(crate) fn labeled_field(&self, label: &'static str, id: &'static str) -> SearchField {
+        SearchField {
+            state: self.state.clone(),
+            id,
+            label,
+            placeholder: label,
+            icon: None,
+            quiet: false,
+        }
     }
 
-    fn input(&self, label: &'static str, id: &'static str) -> Input {
-        Input::new(&self.state)
-            .accessibility_id(id)
-            .aria_label(label)
-            .placeholder(label)
-            .full_width()
-            .height(px(metrics::BUTTON))
-            .text_size(px(metrics::BODY))
-            .radius(px(metrics::CONTROL_RADIUS))
-    }
-
-    pub fn value<'a>(&self, cx: &'a App) -> &'a str {
+    pub fn value(&self, cx: &App) -> SharedString {
         self.state.read(cx).value()
     }
 
@@ -294,22 +370,38 @@ impl ActionSearch {
         self.state.read(cx).is_composing()
     }
 
-    /// Replace a currently displayed query only for an explicit recovery.
-    /// A stale caller or an unfinished native composition keeps its text.
-    pub(crate) fn replace_if_current(&self, original: &str, value: &str, cx: &mut App) -> bool {
+    #[cfg(test)]
+    pub(crate) fn input_state(&self) -> Entity<InputState> {
+        self.state.clone()
+    }
+
+    /// Replace only the query the caller saw, outside native composition.
+    pub(crate) fn replace_if_current(
+        &self,
+        original: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         if self.is_composing(cx) || self.value(cx) != original {
             return false;
         }
-        self.state.update(cx, |state, cx| {
-            state.set_value(value);
-            cx.notify();
-        });
+        self.state
+            .update(cx, |state, cx| state.set_value(value, window, cx));
         true
     }
 
     #[cfg(test)]
     pub fn selection(&self, cx: &App) -> Option<(usize, usize)> {
-        self.state.read(cx).selection()
+        let state = self.state.read(cx);
+        let range = state.selected_range();
+        (!range.is_empty()).then(|| {
+            let value = state.value();
+            (
+                value[..range.start].chars().count(),
+                value[..range.end].chars().count(),
+            )
+        })
     }
 }
 
@@ -381,7 +473,13 @@ mod tests {
                 };
                 assert!(matches!(child.as_ref(), Identifier(name)
                     if KIT_WIDGETS.contains(&name.as_str())));
-                if parent.as_ref() != &standard {
+                let search_exclusion = And(
+                    Box::new(standard.clone()),
+                    Box::new(Not(Box::new(Identifier(KIT_SEARCH.into())))),
+                );
+                if parent.as_ref() == &search_exclusion {
+                    assert_eq!(child.as_ref(), &Identifier("Input".into()));
+                } else if parent.as_ref() != &standard {
                     assert_eq!(parent.as_ref(), &owned);
                     assert_eq!(child.as_ref(), &Identifier("DataTable".into()));
                     assert!(
@@ -464,7 +562,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn studio_kit_projection_tracks_the_same_theme_as_hero(cx: &mut TestAppContext) {
+    fn studio_kit_projection_tracks_live_studio_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             init_studio_kit(cx);
             assert!(studio_kit_ready(cx));
@@ -475,11 +573,12 @@ mod tests {
             ] {
                 apply_theme(dark, cx);
                 let kit = KitTheme::global(cx);
-                let hero = &ThemeProvider::get(cx).theme().colors;
                 assert_eq!(kit.mode.is_dark(), dark);
-                assert_eq!(kit.colors.background, hero.background);
-                assert_eq!(kit.colors.foreground, hero.foreground);
-                assert_eq!(kit.colors.ring, hero.focus);
+                assert_eq!(
+                    kit.colors.background,
+                    gpui::Hsla::from(rgb(expected.workspace))
+                );
+                assert_eq!(kit.colors.foreground, gpui::Hsla::from(rgb(expected.ink)));
                 assert_eq!(kit.colors.ring, gpui::Hsla::from(rgb(expected.focus)));
                 assert_eq!(kit.colors.table, gpui::Hsla::from(rgb(expected.workspace)));
                 assert_eq!(
@@ -490,7 +589,10 @@ mod tests {
                     kit.colors.table_active,
                     gpui::Hsla::from(rgb(expected.selection))
                 );
-                assert_eq!(kit.colors.table_active_border, hero.focus);
+                assert_eq!(
+                    kit.colors.table_active_border,
+                    gpui::Hsla::from(rgb(expected.focus))
+                );
                 assert_eq!(
                     kit.highlight_theme.style.editor_background,
                     Some(gpui::Hsla::from(rgb(expected.canvas))),
@@ -515,10 +617,7 @@ mod tests {
             apply_theme(true, cx);
             assert_eq!(KitTheme::global(cx).mode, foreign);
             assert_eq!(keymap(cx), original);
-            assert_eq!(
-                ThemeProvider::get(cx).theme().colors.focus,
-                gpui::Hsla::from(rgb(Theme::DARK.focus)),
-            );
+            assert_eq!(shown_theme(cx).unwrap().focus, Theme::DARK.focus,);
         });
     }
 }

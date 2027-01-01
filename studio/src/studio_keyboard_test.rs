@@ -437,11 +437,11 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     );
     let picker = studio.read(cx).picker.as_ref().unwrap();
     assert_eq!(picker.value(cx), "browser/navigation");
-    assert_eq!(picker.filter.results(picker.value(cx)).len(), 4);
+    assert_eq!(picker.filter.results(&picker.value(cx)).len(), 4);
     assert!(picker.available(cx).is_none());
     press(window, cx, &["x", "enter"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert!(picker.filter.results(picker.value(cx)).is_empty());
+    assert!(picker.filter.results(&picker.value(cx)).is_empty());
     press(window, cx, &["escape"]);
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());

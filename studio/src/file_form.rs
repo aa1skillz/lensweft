@@ -10480,7 +10480,7 @@ impl Studio {
         }
         let body = body.children(form.batch_preview(self, locale, theme, cx));
         if batch {
-            shared_field_edit::scroll_body(body, &form.scroll, theme, cx).into_any_element()
+            shared_field_edit::scroll_body(body, &form.scroll, cx).into_any_element()
         } else {
             body.into_any_element()
         }

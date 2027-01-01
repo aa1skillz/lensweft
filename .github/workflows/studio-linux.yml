@@ -62,10 +62,6 @@ jobs:
             sudo apt-get -qq update
             sudo apt-get -q install -y --no-install-recommends "${packages[@]}"
           fi
-          archive=herogpui-components-0.16.0.crate
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-            "https://static.crates.io/crates/herogpui-components/$archive" -o "$RUNNER_TEMP/$archive"
-          python3 -I hero/prepare.py "$RUNNER_TEMP/$archive"
           python3 -I kit/prepare.py --fetch
           rustc -vV
       - name: Enumerate the locked Studio test build

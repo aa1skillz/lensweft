@@ -70,7 +70,6 @@ def prepare(source):
             b'[package]\n', b'[package]\nworkspace = "../.."\n', 1))
         notice = (tree / 'crates/assets/LICENSE-LUCIDE').read_text(encoding='utf-8')
         template = (ROOT.parent / 'about.hbs').read_text(encoding='utf-8')
-        # Hero's earlier Lucide release has the same license body.
         if f'Lucide 1.43.0 (gpui-kit-assets)\n\n{notice}' not in template:
             raise SystemExit('Missing Kit Lucide notice')
         if target.exists() or target.is_symlink():
