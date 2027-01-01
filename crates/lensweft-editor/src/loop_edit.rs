@@ -187,6 +187,47 @@ impl EditorSession {
         self.rename_variable(&item, name)
     }
 
+    /// Everything is proved before the first change.
+    pub(super) fn change_for_each(
+        &mut self,
+        node_id: &Id,
+        source: Id,
+        name: String,
+    ) -> Result<(), EditError> {
+        let next = self.next_revision();
+        let Node::ForEach {
+            items, item, cells, ..
+        } = node_mut(&mut self.document.body, node_id)?
+        else {
+            return Err(EditError::InvalidBinding);
+        };
+        let (before, item, cells) = (items.clone(), item.clone(), cells.clone());
+        let index = { self.document.variables.by_id.get(&item) };
+        let index = *index.ok_or(EditError::InvalidScope)?;
+        let renames = self.document.variables.ordered[index].name != name;
+        if renames {
+            self.validate_variable_name(&name, Some(&item))?;
+        } else if before == source {
+            return Ok(());
+        }
+        let revision = next?;
+        let state = self.last_issued.next()?;
+        let variables = self.document.variables.clone();
+        *for_each_items_mut(&mut self.document.body, node_id)? = source;
+        self.document.variables.ordered[index].name = name;
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::LoopRows {
+                node_id: node_id.clone(),
+                items: before,
+                cells,
+                variables,
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn rename_variable(&mut self, id: &Id, name: String) -> Result<(), EditError> {
         let index = *self
             .document

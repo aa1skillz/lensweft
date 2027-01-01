@@ -210,7 +210,7 @@ impl Studio {
 
     pub(super) fn leave_form(
         &mut self,
-        destination: Destination,
+        mut destination: Destination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -231,7 +231,19 @@ impl Studio {
         }
         // Plain fields keep themselves, and ask nothing.
         if self.shows_step_form() && picker.keeps_itself() {
+            let revision =
+                |studio: &Self| { studio.document.editable() }.map(|d| d.document().revision());
+            let before = revision(self);
             if self.keep_step_form(window, cx) {
+                // Keeping a field moves no step, so a place that was there is
+                // the same one afterwards.
+                let now = revision(self);
+                if let Destination::Action(_, Some(target)) = &mut destination
+                    && Some(target.slot.revision) == before
+                    && let Some(now) = now
+                {
+                    target.slot.revision = now;
+                }
                 self.finish_form_leave(destination, window, cx);
             }
             return;
@@ -312,9 +324,11 @@ impl Studio {
                     return;
                 };
                 let revision = draft.document().revision();
-                let target = target
-                    .and_then(|target| draft.drop_target(*target, revision).ok())
-                    .unwrap_or_else(|| draft.target_after_selection());
+                let target = match target.map(|target| draft.drop_target(*target, revision)) {
+                    None => draft.target_after_selection(),
+                    Some(Ok(target)) => target,
+                    Some(Err(message)) => return self.refuse_drop(message, cx),
+                };
                 // Escape goes back to the action that was chosen in the list.
                 let row = self.library_rows.get(&(entry.id, entry.version));
                 if let Some(row) = row.filter(|row| row.is_rendered(window)) {
