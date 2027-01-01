@@ -45,12 +45,16 @@ pub(crate) enum Stage {
     Scalar,
     Message,
     PdfPages,
+    File,
     Compact,
 }
 
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
-        ("pdf.extract_pages", 1) => Stage::PdfPages,
+        ("pdf.extract_pages" | "pdf.split", 1) => Stage::PdfPages,
+        ("pdf.merge" | "csv.write" | "excel.read_file" | "file.read_text" | "file.exists", 1) => {
+            Stage::File
+        }
         (
             "text.trim"
             | "text.replace"

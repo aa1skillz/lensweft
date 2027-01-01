@@ -6,7 +6,13 @@ use crate::style::Family;
 pub(super) fn profile(id: &str, version: u32) -> Mounted {
     match (id, version) {
         ("date.add", 1) => DATE,
-        ("pdf.extract_pages", 1) => PDF_PAGES,
+        ("pdf.extract_pages", 1) => Mounted(&["path", "pages", "destination", "collision"]),
+        ("pdf.split", 1) => Mounted(&["path", "pages", "folder", "collision"]),
+        ("pdf.merge", 1) => Mounted(&["files", "path", "collision"]),
+        ("csv.write", 1) => Mounted(&["table", "path", "collision"]),
+        ("excel.read_file", 1) => Mounted(&["path", "sheet", "range"]),
+        ("file.read_text", 1) => Mounted(&["path", "encoding"]),
+        ("file.exists", 1) => Mounted(&["path"]),
         ("system.wait", 2) => AMOUNT,
         ("number.compare", 1) => COMPARE,
         ("text.trim" | "text.sanitize_filename", 1) => Mounted(&["text"]),

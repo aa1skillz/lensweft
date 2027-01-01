@@ -1,10 +1,7 @@
 //! The PDF stage edits the existing literal draft and uses the same file picker,
 //! collision binding and output row as the binding form.
 use super::*;
-use crate::ui::{
-    form_controls::file_stage,
-    parts::{Button as PartButton, Density, Parts},
-};
+use crate::ui::parts::{Button as PartButton, Density, Parts};
 use crate::{studio::commands, style::Family};
 use gpui::RenderOnce;
 
@@ -108,76 +105,19 @@ impl RenderOnce for PageEntry {
     }
 }
 
-pub(super) fn render(
-    studio: &Studio,
-    form: &BindingForm,
-    locale: Locale,
-    theme: Theme,
-    window: &Window,
-    cx: &Context<Studio>,
-    errors: Errors<'_>,
-) -> Option<AnyElement> {
-    if !ui::studio_kit_ready(cx) || !form.insertion_rows() {
+pub(super) fn render(ui: &instrument::Instrument<'_, '_>, window: &Window) -> Option<AnyElement> {
+    let (form, locale, theme, cx) = (ui.form, ui.locale, ui.t, ui.cx);
+    if !crate::ui::studio_kit_ready(cx) || !form.insertion_rows() {
         return None;
     }
-    let [source, pages, destination, collision, ..] = form.rows.as_slice() else {
-        return None;
-    };
-    let source = source.literal()?;
-    let pages = pages.literal()?;
-    let destination = destination.literal()?;
+    let (_, row) = ui.row("pages")?;
+    let pages = row.literal()?;
     let parts = Parts::new(theme, Density::Compact);
     let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let file = |at: usize, field: &Entity<TextInput>, label| {
-        let text = field.read(cx);
-        let value = text.value();
-        let focus = text.focus_handle(cx);
-        let focus_edit = focus.clone();
-        let preview = div()
-            .id(("pdf-file", at))
-            .flex_1()
-            .min_w_0()
-            .role(Role::Button)
-            .track_focus(&focus)
-            .aria_label(format!("{label} · {value}"))
-            .tooltip(commands::tip(theme, value))
-            .on_click(move |_, w, c| {
-                w.focus(&focus_edit, c);
-                w.refresh();
-            })
-            .child(file_stage::tile(value, "", theme));
-        let key = form.rows[at].field.key;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(at != 0 || value.is_empty(), |field| {
-                field.child(parts.caption(label))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_else(
-                        value.is_empty() || focus.is_focused(window),
-                        |row| row.child(div().flex_1().min_w_0().child(field.clone())),
-                        |row| row.child(preview),
-                    )
-                    .children(if value.is_empty() {
-                        studio.path_browse_button(form, at, theme, cx)
-                    } else {
-                        studio.path_browse_button_named(
-                            form,
-                            at,
-                            Msg::Source("Change", "Đổi"),
-                            theme,
-                            cx,
-                        )
-                    }),
-            )
-            .children(form.path_browse.note(at, theme))
-            .children(errors.at(key))
+    let destination = if form.entry.id == "pdf.split" {
+        "folder"
+    } else {
+        "destination"
     };
     let text = pages.read(cx);
     let raw = text.value();
@@ -224,46 +164,6 @@ pub(super) fn render(
             }));
         }
     }
-    let policy = say("If it exists", "Nếu tệp đã có");
-    let stop = say("Stop", "Dừng");
-    let decision = if collision.index == 0 {
-        let focus = collision.focus.clone();
-        parts
-            .button(
-                "pdf-extract-collision-policy",
-                PartButton::Quiet,
-                stop,
-                None,
-            )
-            .debug_selector(|| "pdf-extract-collision-policy".into())
-            .track_focus(&collision.focus)
-            .key_context("ActivateChoice")
-            .aria_label(format!("{policy} · {stop}"))
-            .on_action(cx.listener({
-                let focus = focus.clone();
-                move |studio, _: &ActivateChoice, w, c| {
-                    studio.stage_binding_choice(
-                        3,
-                        &focus,
-                        BindingChoiceIntent::Pick(one_field::Picked::Fixed(1)),
-                        w,
-                        c,
-                    );
-                }
-            }))
-            .on_click(cx.listener(move |studio, _, w, c| {
-                studio.stage_binding_choice(
-                    3,
-                    &focus,
-                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(1)),
-                    w,
-                    c,
-                );
-            }))
-            .into_any_element()
-    } else {
-        parts.caption(stop).into_any_element()
-    };
     let count = parsed
         .as_ref()
         .and_then(|result| result.as_ref().ok())
@@ -283,7 +183,13 @@ pub(super) fn render(
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(file(0, source, say("PDF file", "Tệp PDF")))
+            .child(file_stages::path(
+                ui,
+                window,
+                "path",
+                Msg::Source("PDF file", "Tệp PDF"),
+                true,
+            )?)
             .child(
                 div()
                     .flex()
@@ -303,7 +209,7 @@ pub(super) fn render(
                         locale,
                         theme,
                     }))
-                    .children(errors.at("pages").or_else(|| {
+                    .children(ui.errors.at("pages").or_else(|| {
                         matches!(parsed, Some(Err(_))).then(|| {
                             div()
                                 .text_color(rgb(theme.danger))
@@ -316,16 +222,14 @@ pub(super) fn render(
                         })
                     })),
             )
-            .child(file(2, destination, say("Save to", "Lưu vào")))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(parts.caption(policy))
-                    .child(decision),
-            )
-            .children(errors.at("collision"))
+            .child(file_stages::path(
+                ui,
+                window,
+                destination,
+                Msg::Source("Save to", "Lưu vào"),
+                false,
+            )?)
+            .child(file_stages::collision(ui)?)
             .into_any_element(),
     )
 }
@@ -408,8 +312,8 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
     cx.simulate_input("9");
     cx.simulate_keystrokes("enter");
     draw(cx);
-    if cx.debug_bounds("pdf-extract-collision-policy").is_some() {
-        let policy = cx.debug_bounds("pdf-extract-collision-policy").unwrap();
+    if cx.debug_bounds("file-stage-collision-policy").is_some() {
+        let policy = cx.debug_bounds("file-stage-collision-policy").unwrap();
         cx.simulate_click(policy.center(), Modifiers::default());
         draw(cx);
     }

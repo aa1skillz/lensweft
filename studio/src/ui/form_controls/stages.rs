@@ -1,6 +1,8 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "file_stages.rs"]
+mod file_stages;
 #[path = "instrument.rs"]
 mod instrument;
 #[path = "messages.rs"]
@@ -28,7 +30,6 @@ impl Mounted {
     }
 }
 
-const PDF_PAGES: Mounted = Mounted(&["path", "pages", "destination", "collision"]);
 const AMOUNT: Mounted = Mounted(&["duration"]);
 const COMPARE: Mounted = Mounted(&["left", "right", "operator"]);
 const DATE: Mounted = Mounted(&["value", "amount", "unit"]);
@@ -77,14 +78,8 @@ pub(super) fn render(
         return (Some(view), Mounted(&["schema"]));
     }
     let view = match stage_for(form.entry.id, form.entry.version) {
-        Stage::PdfPages => {
-            if let Some(view) =
-                pdf_pages_stage::render(studio, form, locale, theme, window, cx, errors)
-            {
-                return (Some(view), PDF_PAGES);
-            }
-            None
-        }
+        Stage::PdfPages => pdf_pages_stage::render(&ui, window),
+        Stage::File => file_stages::render(&ui, window),
         Stage::Message => messages::render(&ui),
         Stage::TextChange => text_change::render(&ui),
         Stage::Scalar => scalar_stage::render(&ui),
