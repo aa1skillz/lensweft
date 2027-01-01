@@ -1,28 +1,11 @@
 //! Daily orders through the actual runner and the mounted Data panel.
 use super::*;
 
-#[test]
-fn data_panel_after_filtering_orders() {
-    use gpui::PlatformDispatcher as _;
-    let platform = gpui_platform::current_platform(true);
-    let mut head = gpui::HeadlessAppContext::with_platform(
-        platform.text_system(),
-        Arc::new(crate::style::Assets),
-        gpui_platform::current_headless_renderer,
-    );
-    let mut app = TestAppContext::single();
-    app.app = head.app.clone();
-    app.background_executor = head.background_executor.clone();
-    app.foreground_executor = head.foreground_executor.clone();
-    app.dispatcher = head
-        .background_executor
-        .dispatcher()
-        .as_test()
-        .unwrap()
-        .clone();
-    let (studio, cx) = mount(&mut app, (1440., 900.));
-    let window = cx.update(|w, _| w.window_handle());
-    head.simulate_window_scale_factor_change(window, 1.);
+#[gpui::test]
+fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount(app, (1440., 900.));
     let directory = tempfile::tempdir().unwrap();
     let csv = directory.path().join("orders.csv");
     std::fs::write(
@@ -82,7 +65,7 @@ fn data_panel_after_filtering_orders() {
     studio.update_in(cx, |s, w, c| s.show_run_step(&id("keep"), w, c));
     settle(cx);
     click(cx, "data-tab");
-    let capture = |name: &str, cx: &mut VisualTestContext| {
+    let capture = |_name: &str, cx: &mut VisualTestContext| {
         cx.simulate_mouse_move(point(px(30.), px(30.)), None, Default::default());
         for dark in [false, true] {
             studio.update(cx, |s, c| {
@@ -90,11 +73,12 @@ fn data_panel_after_filtering_orders() {
                 c.notify();
             });
             settle(cx);
+            #[cfg(target_os = "linux")]
             if let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") {
                 let suffix = if dark { "dark" } else { "light" };
                 cx.update(|w, _| w.render_to_image())
                     .unwrap()
-                    .save(std::path::PathBuf::from(dir).join(format!("{name}-{suffix}.png")))
+                    .save(std::path::PathBuf::from(dir).join(format!("{_name}-{suffix}.png")))
                     .unwrap();
             }
         }

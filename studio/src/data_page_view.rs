@@ -36,6 +36,18 @@ pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
     (tile.icon, tile.family)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepRole {
+    Input,
+    Output,
+}
+
+struct Sample {
+    name: String,
+    ty: Scalar,
+    value: Option<String>,
+}
+
 impl Reading {
     fn words(self, locale: Locale) -> &'static str {
         match self {
@@ -254,8 +266,8 @@ impl Studio {
             let (step, uses) = (chosen_step?, all_uses.get(id)?);
             let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
             match (of(&uses.writers), of(&uses.readers)) {
-                (true, _) => Some(say(locale, "out", "ra")),
-                (_, true) => Some(say(locale, "in", "vào")),
+                (true, _) => Some(StepRole::Output),
+                (_, true) => Some(StepRole::Input),
                 _ => None,
             }
         };
@@ -322,10 +334,9 @@ impl Studio {
                 let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
                 let detail =
                     on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
-                let preview = (!on
-                    && row.1 == Some(say(locale, "in", "vào"))
-                    && variable.ty == Scalar::DataTable)
-                    .then(|| self.data_samples(&variable.id, theme));
+                let preview =
+                    (!on && row.1 == Some(StepRole::Input) && variable.ty == Scalar::DataTable)
+                        .then(|| self.data_samples(&variable.id, theme));
                 // One child for each name, as the list scrolls to them by number.
                 list = list.child(
                     div()
@@ -462,6 +473,39 @@ impl Studio {
     }
 
     /// A bounded preview of the table the selected step reads. Never reopen its file.
+    fn first_data_row(&self, id: &Id, limit: usize) -> Vec<Sample> {
+        let Some((report, at)) = self.kept_table(id) else {
+            return Vec::new();
+        };
+        let value = |cell: &String| run_results::excerpt(cell, false);
+        if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
+            let cells = table.rows().first().map(|r| r.cells()).unwrap_or_default();
+            return table
+                .columns()
+                .take(limit)
+                .enumerate()
+                .map(|(i, col)| Sample {
+                    name: col.name.to_owned(),
+                    ty: col.ty,
+                    value: cells.get(i).map(value),
+                })
+                .collect();
+        }
+        let Some(Cells::Few { names, rows }) = results::first_cells(&report, id) else {
+            return Vec::new();
+        };
+        names
+            .into_iter()
+            .take(limit)
+            .enumerate()
+            .map(|(i, name)| Sample {
+                name,
+                ty: Scalar::Text,
+                value: rows.first().and_then(|r| r.get(i)).map(value),
+            })
+            .collect()
+    }
+
     fn data_samples(&self, id: &Id, theme: Theme) -> Div {
         let root = div()
             .flex()
@@ -470,10 +514,11 @@ impl Studio {
             .border_l_1()
             .border_color(rgb(theme.border))
             .pl_3();
-        let Some((report, at)) = self.kept_table(id) else {
-            return root;
-        };
-        let sample = |name: &str, ty: Scalar, cell: Option<&String>| {
+        let sample = |Sample {
+                          name,
+                          ty,
+                          value: cell,
+                      }: Sample| {
             let tile = variables::type_tile(ty);
             div()
                 .flex()
@@ -482,7 +527,7 @@ impl Studio {
                 .h(px(30.))
                 .pr_2()
                 .child(tile.icon.glyph(theme.tone(tile.family).ink).size(px(15.)))
-                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .child(div().flex_1().min_w_0().truncate().child(name))
                 .when_some(cell, |row, value| {
                     row.child(
                         div()
@@ -491,36 +536,19 @@ impl Studio {
                             .truncate()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
-                            .child(run_results::readable(value)),
+                            .child(value),
                     )
                 })
         };
         let root = root.when(self.last_run_is_old(), |v| v.opacity(0.65));
-        if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
-            let cells = table.rows().first().map(|r| r.cells()).unwrap_or_default();
-            return root.children(
-                table
-                    .columns()
-                    .take(FEW_COLUMNS)
-                    .enumerate()
-                    .map(|(i, col)| sample(col.name, col.ty, cells.get(i))),
-            );
-        }
-        if let Some(Cells::Few { names, rows }) = results::first_cells(&report, id) {
-            return root.children(
-                names.iter().take(FEW_COLUMNS).enumerate().map(|(i, name)| {
-                    sample(name, Scalar::Text, rows.first().and_then(|r| r.get(i)))
-                }),
-            );
-        }
-        root
+        root.children(self.first_data_row(id, FEW_COLUMNS).into_iter().map(sample))
     }
 
     fn data_item(
         &self,
         page: &Page,
         variable: &Variable,
-        (at, role): (usize, Option<&'static str>),
+        (at, role): (usize, Option<StepRole>),
         order: &Rc<[Id]>,
         theme: Theme,
         cx: &Context<Self>,
@@ -582,10 +610,9 @@ impl Studio {
             .flex_none()
             .px_2()
             .gap_2()
-            .when(
-                role == Some(say(self.locale, "out", "ra")) && !opened,
-                |row| row.opacity(0.68),
-            )
+            .when(role == Some(StepRole::Output) && !opened, |row| {
+                row.opacity(0.68)
+            })
             .child(
                 Parts::new(theme, Density::Compact)
                     .tile(icon, family)
@@ -689,6 +716,9 @@ impl Studio {
         } else {
             self.data_words(page, variable)
         };
+        let count = self
+            .data_rows(&variable.id)
+            .map(|n| results::row_words(n, locale));
         let writes = self.data_rename(page, &variable.id, theme, cx);
         let rename = writes.is_none().then(|| {
             let id = variable.id.clone();
@@ -751,7 +781,14 @@ impl Studio {
                             .text_size(px(metrics::CAPTION))
                             .line_height(px(metrics::CAPTION_LINE))
                             .text_color(rgb(theme.muted))
-                            .child(words),
+                            .when_some(count.clone(), |v, count| {
+                                v.text_size(px(19.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink))
+                                    .child(count)
+                            })
+                            .when(count.is_none(), |v| v.child(words)),
                     )
                     .children(rename)
                     .children(pin),
@@ -999,6 +1036,11 @@ impl Studio {
                 locale.quantity(all)
             ),
         });
+        let samples = page
+            .chosen
+            .as_ref()
+            .map(|id| self.first_data_row(id, shown))
+            .unwrap_or_default();
         div()
             .id("data-column-list")
             .debug_selector(|| "data-column-list".into())
@@ -1009,7 +1051,9 @@ impl Studio {
             .flex_none()
             .min_w_0()
             .child(heading(say(locale, "Columns", "Cột"), theme).pt_2().pb_1())
-            .children((0..shown).map(|at| self.data_column(page, at, shown, theme, cx)))
+            .children(
+                (0..shown).map(|at| self.data_column(page, at, shown, samples.get(at), theme, cx)),
+            )
             .children(more)
             .children(few.or(left_out).map(|words| {
                 Parts::new(theme, Density::Compact)
@@ -1039,6 +1083,7 @@ impl Studio {
         page: &Page,
         at: usize,
         shown: usize,
+        sample: Option<&Sample>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -1095,6 +1140,10 @@ impl Studio {
             true => name.clone(),
             false => format!("{name}. {words}"),
         };
+        let short = match sample.and_then(|s| s.value.as_ref()) {
+            Some(value) if !wrong && !value.is_empty() => value.clone(),
+            _ => short,
+        };
         let row = button_base(theme, ("data-column", at))
             .debug_selector(move || format!("data-column-{at}"))
             .role(Role::ListItem)
@@ -1105,6 +1154,10 @@ impl Studio {
             .track_focus(&page.columns[at].clone().tab_stop(stop))
             .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
             .when(on, |row| row.bg(rgb(theme.selection)))
+            .when_some(sample, |v, sample| {
+                let (icon, family) = type_tile(sample.ty);
+                v.child(icon.glyph(theme.tone(family).ink).size(px(15.)))
+            })
             .h(px(28.))
             .w_full()
             .flex_none()
