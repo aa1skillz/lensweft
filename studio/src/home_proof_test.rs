@@ -419,3 +419,172 @@ fn the_keyboard_stays_on_its_workflow(app: &mut TestAppContext) {
     settle(cx);
     assert_eq!(opened(&studio, cx), (Some(b), true));
 }
+
+#[gpui::test]
+fn recent_refresh_shows_the_saved_change_after_reactivation(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let path = written(dir.path(), "Orders", vec![log("Before")]);
+    let run = ran(&path, HOUR, End::Failed, Some((1, "Before")));
+    at_home(&studio, cx, dir.path(), &[&path], vec![run]);
+    let before = told(&studio, cx, 0);
+    assert!(before.1);
+    studio.update(cx, |s, _| {
+        s.fake_slow_preview = Some((path.clone(), Duration::from_secs(1)));
+    });
+
+    cx.deactivate_window();
+    written(dir.path(), "Orders", vec![log("After"), log("More")]);
+    cx.update(|w, _| w.activate_window());
+    settle(cx);
+    assert_eq!(told(&studio, cx, 0), before);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+
+    let (line, failed, went) = told(&studio, cx, 0);
+    assert!(line.starts_with("Changed since the last run"), "{line}");
+    assert!(!failed && went == Went::Unknown);
+    studio.read_with(cx, |s, _| {
+        let fact = &s.home.as_ref().unwrap().facts[&path];
+        assert_eq!(fact.sketch.steps, 2);
+        assert_eq!(fact.sketch.name_of(1), Some("After"));
+    });
+}
+
+#[gpui::test]
+fn recent_refresh_shows_missing_and_broken_files(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let [gone, broken] =
+        ["Gone", "Broken"].map(|name| written(dir.path(), name, vec![log("Before")]));
+    at_home(&studio, cx, dir.path(), &[&gone, &broken], vec![]);
+    cx.deactivate_window();
+    std::fs::remove_file(&gone).unwrap();
+    std::fs::write(&broken, b"invalid workflow").unwrap();
+    cx.update(|w, _| w.activate_window());
+    settle(cx);
+
+    assert_eq!(told(&studio, cx, 0).0, "File not found");
+    assert_eq!(told(&studio, cx, 1).0, "Can't be opened");
+}
+
+#[gpui::test]
+fn recent_refresh_reuses_the_preview_of_an_unchanged_file(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let path = written(dir.path(), "Orders", vec![log("Before")]);
+    at_home(&studio, cx, dir.path(), &[&path], vec![]);
+    let picture = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            s.home.as_ref().unwrap().facts[&path].sketch.clone()
+        })
+    };
+    let first = picture(cx);
+
+    studio.update_in(cx, |s, w, c| {
+        s.look_at_recents(w, c);
+    });
+    settle(cx);
+    assert!(Arc::ptr_eq(&first, &picture(cx)));
+
+    studio.update_in(cx, |s, w, c| {
+        s.nothing_open = false;
+        s.leave_home(w, c);
+        s.start_at_home(w, c);
+    });
+    assert!(
+        Arc::ptr_eq(&first, &picture(cx)),
+        "the card stays while reopening"
+    );
+    settle(cx);
+    assert!(Arc::ptr_eq(&first, &picture(cx)), "no new sketch was read");
+
+    studio.update_in(cx, |s, w, c| {
+        s.nothing_open = false;
+        s.leave_home(w, c);
+    });
+    written(dir.path(), "Orders", vec![log("After"), log("More")]);
+    studio.update_in(cx, |s, w, c| s.start_at_home(w, c));
+    settle(cx);
+    assert_eq!(picture(cx).steps, 2);
+}
+
+#[gpui::test]
+fn recent_refresh_drops_answers_from_an_older_round_or_visit(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let path = written(dir.path(), "Orders", vec![log("Before")]);
+    at_home(&studio, cx, dir.path(), &[&path], vec![]);
+    written(dir.path(), "Orders", vec![log("After"), log("More")]);
+    let refresh_after = |cx: &mut VisualTestContext, seconds| {
+        studio.update_in(cx, |s, w, c| {
+            s.fake_slow_preview = Some((path.clone(), Duration::from_secs(seconds)));
+            s.look_at_recents(w, c);
+        });
+        settle(cx);
+    };
+    let steps = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            s.home.as_ref().unwrap().facts[&path].sketch.steps
+        })
+    };
+    refresh_after(cx, 1);
+    refresh_after(cx, 2);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    assert_eq!(steps(cx), 1);
+
+    studio.update_in(cx, |s, w, c| {
+        s.nothing_open = false;
+        s.leave_home(w, c);
+        s.fake_slow_preview = Some((path.clone(), Duration::from_secs(3)));
+        s.start_at_home(w, c);
+    });
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    assert_eq!(steps(cx), 1);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    assert_eq!(steps(cx), 2);
+}
+
+#[gpui::test]
+fn recent_refresh_keeps_the_selected_card_focus_and_scroll(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    cx.simulate_resize(gpui::size(px(920.), px(410.)));
+    let files: Vec<_> = (0..workflow_manager::RECENT_LIMIT)
+        .map(|at| written(dir.path(), &format!("Orders-{at}"), vec![log("Before")]))
+        .collect();
+    let refs: Vec<_> = files.iter().map(PathBuf::as_path).collect();
+    at_home(&studio, cx, dir.path(), &refs, vec![]);
+    let path = &files[1];
+    let row = Row::File(path.clone());
+    studio.update_in(cx, |s, w, c| {
+        let home = s.home.as_mut().unwrap();
+        home.give_keys_to(&row, w, c);
+        home.scroll.set_offset(gpui::point(px(0.), px(-24.)));
+        c.notify();
+    });
+    settle(cx);
+    let position = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            let home = studio.read(c).home.as_ref().unwrap();
+            (home.at_row.clone(), home.holder(w), home.scroll.offset())
+        })
+    };
+    let before = position(cx);
+    assert_eq!(before.0.as_ref(), Some(&row));
+    assert_eq!(before.1.as_ref(), Some(&row));
+    assert_eq!(before.2.y, px(-24.));
+
+    cx.deactivate_window();
+    written(dir.path(), "Orders-1", vec![log("After"), log("More")]);
+    cx.update(|w, _| w.activate_window());
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.home.as_ref().unwrap().facts[path].sketch.steps, 2);
+    });
+    assert_eq!(position(cx), before);
+}

@@ -40,7 +40,7 @@ Prepare the pinned UI sources **before** Cargo reads the workspace, then build a
 ```sh
 cd studio
 python3 -I hero/prepare.py "${CARGO_ARCHIVE:?Set CARGO_ARCHIVE to the official herogpui-components-0.16.0.crate}"
-python3 -I kit/prepare.py --fetch                                       # or pass a local mirror holding the pinned commit
+python3 -I kit/prepare.py --fetch                                       # GPUI Kit v1.2.0, or pass a mirror holding the pinned commit
 cargo fetch --locked
 cargo fmt --all -- --check
 cargo test --locked --offline

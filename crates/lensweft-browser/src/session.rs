@@ -307,6 +307,7 @@ impl Session {
         });
         phase(Phase::Attach);
         Self::configure(tx, rx, setup, stop.cancelled.clone(), identity, stop)
+            .map_err(|error| windows::startup_failure("DevTools attachment and setup", error))
     }
 
     fn configure(

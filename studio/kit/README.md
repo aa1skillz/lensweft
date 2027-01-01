@@ -29,10 +29,10 @@ cargo run --locked --offline --bin lensweft-authoring
 ```
 
 The four Apache-2.0 source packages come from
-[Longbridge e4017e99](https://github.com/longbridge/gpui-kit/tree/e4017e99e9bf629be9122f70dd29906b9c702b71).
-The three-file patch removes folder interpolation from literal asset paths and
-enumerates the existing language variants under their original feature guards.
-Recheck variant parity on any pin change. The preparation script materializes
+[Longbridge v1.2.0](https://github.com/longbridge/gpui-kit/tree/418ca9386eed10fc33e1d2bf778fb987180366b5).
+The patch removes `enum-iterator` (0BSD, outside the Studio license allowlist)
+and enumerates the existing language variants under their original feature
+guards. The staging test checks variant parity. The preparation script materializes
 the macro crate's Apache license link, checks the patched file tree, then
 sets the component manifest's workspace path explicitly for Cargo's registry
 override. It checks the separate Lucide 1.43.0 ISC and Feather MIT supplement.
@@ -42,7 +42,8 @@ before moving that directory aside and preparing a fresh copy.
 The component requests `gpui-pre`, `tree-sitter-javascript` and
 `tree-sitter-python`. The latter two select the tree-sitter backend with its
 built-in JSON grammar. The first selects official `gpui =0.3.0` and propagates to base and assets.
-`gpui-pre-macros` is a proc macro. No Kit umbrella or driver is used.
+`gpui-pre-macros` is a proc macro. Kit's optional `bundled` icon data is off.
+Studio supplies its own assets.
 
 ## Inspection contract
 
