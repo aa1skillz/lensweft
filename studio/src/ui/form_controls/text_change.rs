@@ -116,6 +116,7 @@ fn stage(
     let edit = rule.as_ref().map(|[from, to]| (from.value, to.value));
     let delta = known.then(|| change(source.value, edit)).flatten();
     let mut body = div()
+        .debug_selector(|| "text-change-preview".into())
         .flex()
         .flex_col()
         .flex_none()

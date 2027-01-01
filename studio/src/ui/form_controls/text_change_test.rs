@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AppContext, Render, TestAppContext, size};
+use gpui::{TestAppContext, VisualTestContext, size};
 
 #[test]
 fn text_change_bounds_and_offsets() {
@@ -15,109 +15,6 @@ fn text_change_bounds_and_offsets() {
     assert_eq!(change("   ", None).unwrap().1.text, "");
     assert!(change("xx", Some(("x", &"a".repeat(MAX_TEXT_BYTES)))).is_none());
     assert!(change("hello", Some(("", "x"))).is_none());
-}
-
-struct Board;
-
-fn literal(value: &str) -> Part<'_> {
-    Part {
-        value,
-        earlier: false,
-        focus: None,
-    }
-}
-
-impl Render for Board {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = crate::ui::shown_theme(cx).unwrap();
-        let tone = t.tone(Family::Text);
-        let card = |name: &'static str, content: Div, output: &'static str| {
-            div()
-                .w(px(340.))
-                .h(px(338.))
-                .flex_none()
-                .rounded(px(14.))
-                .bg(rgb(t.workspace))
-                .p(px(18.))
-                .flex()
-                .flex_col()
-                .gap(px(18.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .rounded(px(7.))
-                                .bg(rgb(tone.fill))
-                                .text_color(rgb(tone.ink))
-                                .px(px(9.))
-                                .py(px(5.))
-                                .child("T"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
-                        )
-                        .child(div().ml_auto().text_color(rgb(t.muted)).child("•••")),
-                )
-                .child(content)
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(rgb(t.border))
-                        .pt(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_color(rgb(t.muted)).child("Save as"))
-                        .child(
-                            div()
-                                .rounded(px(7.))
-                                .px(px(8.))
-                                .py(px(4.))
-                                .bg(rgb(tone.fill))
-                                .text_color(rgb(tone.ink))
-                                .child(output),
-                        ),
-                )
-        };
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .items_center()
-            .gap(px(20.))
-            .bg(rgb(t.ground))
-            .text_color(rgb(t.ink))
-            .font(crate::style::interface_font())
-            .text_size(px(13.))
-            .child(card(
-                "Replace text",
-                stage(
-                    literal("Order 42 is open"),
-                    Some([literal("open"), literal("closed")]),
-                    "Status",
-                    Locale::En,
-                    t,
-                ),
-                "Status",
-            ))
-            .child(card(
-                "Trim text",
-                stage(
-                    literal("  Minh Tran  "),
-                    None,
-                    "Trimmed text",
-                    Locale::En,
-                    t,
-                ),
-                "Trimmed text",
-            ))
-    }
 }
 
 #[gpui::test]
@@ -140,31 +37,90 @@ fn mounted_text_change(app: &mut TestAppContext) {
             .clone();
         h
     });
-    app.update(crate::ui::init_studio_kit);
-    app.update(|cx| crate::ui::apply_theme(false, cx));
-    let (_, cx) = app.add_window_view(|_, _| Board);
-    cx.simulate_scale_factor_change(1.);
-    cx.simulate_resize(size(px(1366.), px(720.)));
-    for dark in [false, true] {
-        cx.update(|_, cx| crate::ui::apply_theme(dark, cx));
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let settle = |cx: &mut VisualTestContext| {
         for _ in 0..3 {
             cx.run_until_parked();
-            cx.update(|w, cx| {
+            cx.update(|w, c| {
                 w.refresh();
-                w.draw(cx).clear(cx);
-                w.simulate_next_frame(cx);
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
             });
         }
-        assert!(cx.debug_bounds("stage-find").is_some());
-        #[cfg(target_os = "linux")]
-        if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
-            let img = cx.update(|w, _| w.render_to_image()).unwrap();
-            let name = if dark {
-                "text-dark.png"
-            } else {
-                "text-light.png"
+    };
+    for (id, _name, text) in [
+        ("text.replace", "replace", "Order 42 is open"),
+        ("text.trim", "trim", "  Minh Tran  "),
+    ] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_scale_factor_change(1.);
+        cx.simulate_resize(size(px(1366.), px(720.)));
+        let bytes=br#"{"schema_version":1,"workflow_id":"orders","name":"Daily orders","revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},"variables":[],"body":[]}"#;
+        let lensweft_editor::workflow::OpenedWorkflow::Editable(flow) =
+            lensweft_editor::workflow::decode(bytes).unwrap()
+        else {
+            panic!("editable")
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::En;
+            s.apply_theme(false, c);
+            s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        settle(cx);
+        cx.simulate_keystrokes("a");
+        settle(cx);
+        cx.simulate_input(id);
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        studio.update_in(cx, |s, w, c| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("expected binding form")
             };
-            img.save(std::path::PathBuf::from(dir).join(name)).unwrap();
+            assert_eq!(form.entry.id, id);
+            for (key, value) in [("text", text), ("from", "open"), ("to", "closed")] {
+                if let Some(row) = form
+                    .rows
+                    .iter()
+                    .find(|r| r.field.role == FieldRole::Input && r.field.key == key)
+                {
+                    row.shown_input()
+                        .unwrap()
+                        .update(c, |input, c| input.restore_value(value, w, c));
+                }
+            }
+            c.notify();
+        });
+        for dark in [false, true] {
+            studio.update(cx, |s, c| {
+                s.apply_theme(dark, c);
+                c.notify();
+            });
+            settle(cx);
+            assert!(cx.debug_bounds("text-change-preview").is_some(), "{id}");
+            assert_eq!(
+                studio.read_with(cx, |s, _| s
+                    .document
+                    .editable()
+                    .unwrap()
+                    .editor()
+                    .undo_depth()),
+                0
+            );
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+                let img = cx.update(|w, _| w.render_to_image()).unwrap();
+                let theme = if dark { "dark" } else { "light" };
+                img.save(std::path::PathBuf::from(dir).join(format!("text-{_name}-{theme}.png")))
+                    .unwrap();
+            }
         }
     }
 }
