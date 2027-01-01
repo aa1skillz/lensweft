@@ -290,7 +290,10 @@ impl Drop for Look {
     }
 }
 
+const VIRTUAL_AT: usize = 40;
+
 struct Page {
+    long_list: gpui::ListState,
     dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
     structure: Structure,
     folds: HashMap<Id, (Option<Id>, bool)>,
@@ -601,6 +604,7 @@ impl Studio {
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             dragged: None,
+            long_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.)),
             pin,
             run: None,
             locale: self.locale,
@@ -837,7 +841,11 @@ impl Studio {
         }
         let there = page.rows_in_sight(draft, cx);
         if let Some(at) = there.iter().position(|(_, one)| one.id == *id) {
-            page.scroll.scroll_to_item(data_list_row(&there, at));
+            let row = data_list_row(&there, at);
+            if page.long_list.item_count() > row {
+                page.long_list.scroll_to_reveal_item(row);
+            }
+            page.scroll.scroll_to_item(row);
         }
     }
 
@@ -934,12 +942,22 @@ impl Studio {
         let Some(at) = page.column_at.take() else {
             return;
         };
-        let (seen, offset) = (page.scroll.bounds(), page.scroll.offset());
+        let virtualized = page.long_list.item_count() > 0;
+        let seen = if virtualized {
+            page.long_list.viewport_bounds()
+        } else {
+            page.scroll.bounds()
+        };
+        let offset = page.scroll.offset();
         let over = at.bottom() - seen.bottom();
         // Its name comes before what is said about it.
         let up = over.min(at.top() - seen.top());
         if up > px(0.) || at.top() < seen.top() {
-            page.scroll.set_offset(point(offset.x, offset.y - up));
+            if virtualized {
+                page.long_list.scroll_by(up);
+            } else {
+                page.scroll.set_offset(point(offset.x, offset.y - up));
+            }
         }
         if again > 0 {
             cx.on_next_frame(window, move |s, w, cx| s.reveal_column(again - 1, w, cx));

@@ -127,6 +127,12 @@ impl Facts {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Line {
+    Section(Part, usize),
+    Value(usize, (usize, Option<StepRole>)),
+}
+
 impl Studio {
     /// None while the page is closed.
     pub(in crate::studio) fn data_page_view(
@@ -265,8 +271,6 @@ impl Studio {
             .flex_col()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&page.scroll)
             .role(Role::List)
             .aria_label(say(
                 locale,
@@ -292,6 +296,13 @@ impl Studio {
                 _ => None,
             }
         };
+        let variables = draft.document().variables();
+        let indices: HashMap<_, _> = variables
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (&v.id, i))
+            .collect();
+        let mut lines = Vec::new();
         let mut at = 0;
         for group in Part::ORDER {
             let count = { all[at..].iter() }
@@ -301,52 +312,7 @@ impl Studio {
             if count == 0 && port.is_none() && group != Part::Variables {
                 continue;
             }
-            let words = match group {
-                Part::Asked => say(locale, "Asks for", "Cần cung cấp"),
-                Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
-                Part::Variables => say(locale, "In this workflow", "Trong quy trình này"),
-                Part::Outputs => say(locale, "Gives back", "Trả về"),
-                Part::Unused => say(locale, "Not used", "Không dùng đến"),
-            };
-            // A search shows what it found, so there is nothing to close.
-            let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
-            let label = if closes {
-                self.unused_button(page, words, count, open, theme, cx)
-            } else {
-                heading(words, theme)
-            };
-            // The names are what one reads. A heading only parts them, and what
-            // it can add is one small button at its end.
-            let header = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .min_h(px(metrics::ROW_COMPACT))
-                .child(label)
-                .when(group == Part::Variables, |row| {
-                    row.child(self.new_data_button(page, theme, cx))
-                })
-                .children(
-                    port.filter(|_| page.naming.is_none())
-                        .map(|port| self.add_port_button(page, port, theme, cx)),
-                );
-            let section = div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .px_2()
-                .pt_1()
-                .child(header)
-                .when_some(port, |section, port| {
-                    let id = match port {
-                        ports::Port::Input => "data-inputs-section",
-                        ports::Port::Output => "data-outputs-section",
-                    };
-                    section.debug_selector(move || id.into())
-                });
-            list = list.child(section);
+            lines.push(Line::Section(group, count));
             let rows = if group == Part::Unused && !open {
                 0
             } else {
@@ -354,83 +320,30 @@ impl Studio {
             };
             for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
                 let row = (at + offset, role(&variable.id));
-                let item = self.data_item(page, variable, row, &order, theme, cx);
-                let loop_row = page.structure.loops.get(&variable.id);
-                let loop_field = page.structure.parents.contains_key(&variable.id);
-                let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
-                let detail =
-                    on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
-                let preview = (!on
-                    && matches!(row.1, Some(StepRole::Input | StepRole::Match))
-                    && variable.ty == Scalar::DataTable)
-                    .then(|| self.data_samples(&variable.id, theme, &query));
-                // One child for each name, as the list scrolls to them by number.
-                list = list.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .flex_col()
-                        .min_w_0()
-                        .when(loop_field, |group| {
-                            group.ml_5().border_l_1().border_color(rgb(theme.border))
-                        })
-                        .when_some(loop_row, |group, row| {
-                            let label = say(locale, "For each", "Với mỗi");
-                            group.child(
-                                heading(format!("{label} · {}", row.source), theme)
-                                    .pt_2()
-                                    .pl_2()
-                                    .pb_1(),
-                            )
-                        })
-                        .when(on, |group| {
-                            group
-                                .group("chosen-data")
-                                .rounded(px(10.))
-                                .bg(rgb(theme.selection))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(div().flex_1().min_w_0().child(item))
-                                .when(on, |row| {
-                                    let parts = Parts::new(theme, Density::Compact);
-                                    let rename = page.naming.is_none().then(|| {
-                                        let id = variable.id.clone();
-                                        let words = say(locale, "Rename", "Đổi tên");
-                                        let rename = parts
-                                            .button(
-                                                "data-rename",
-                                                Button::Icon,
-                                                words,
-                                                Some(Icon::Edit),
-                                            )
-                                            .debug_selector(|| "data-rename".into())
-                                            .flex_none()
-                                            .track_focus(&page.rename)
-                                            .opacity(0.)
-                                            .group_hover("chosen-data", |s| s.opacity(1.))
-                                            .focus_visible(|s| s.opacity(1.));
-                                        in_memory_run::pressed(rename, cx, move |s, w, c| {
-                                            s.start_data_name(Some(id.clone()), w, c);
-                                        })
-                                    });
-                                    let pin = page
-                                        .naming
-                                        .is_none()
-                                        .then(|| {
-                                            self.selection_pin(lower_panel::Tab::Data, theme, cx)
-                                        })
-                                        .flatten();
-                                    row.children(rename).children(pin)
-                                }),
-                        )
-                        .children(detail)
-                        .children(preview),
-                );
+                lines.push(Line::Value(indices[&variable.id], row));
             }
             at += count;
+        }
+        if lines.len() >= VIRTUAL_AT {
+            if page.long_list.item_count() != lines.len() {
+                page.long_list
+                    .reset_with_uniform_height(lines.len(), px(34.));
+            }
+            let render = cx.processor(move |s, i: usize, _, c| {
+                let Some((page, draft)) = s.data.0.as_deref().zip(s.document.editable()) else {
+                    return div().into_any_element();
+                };
+                s.data_line(page, draft, lines[i], (&order, &query), theme, c)
+                    .into_any_element()
+            });
+            return list.child(gpui::list(page.long_list.clone(), render).size_full());
+        }
+        if page.long_list.item_count() != 0 {
+            page.long_list.reset(0);
+        }
+        list = list.overflow_y_scroll().track_scroll(&page.scroll);
+        for line in lines {
+            list = list.child(self.data_line(page, draft, line, (&order, &query), theme, cx));
         }
         if all.is_empty() {
             let words = match draft.document().variables().is_empty() {
@@ -458,6 +371,145 @@ impl Studio {
             );
         }
         list
+    }
+
+    fn data_line(
+        &self,
+        page: &Page,
+        draft: &Draft,
+        line: Line,
+        (order, query): (&Rc<[Id]>, &str),
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = self.locale;
+        let (index, row) = match line {
+            Line::Value(index, row) => (index, row),
+            Line::Section(group, count) => {
+                let port = group.port();
+                let open = page.shows_unused(cx);
+                let words = match group {
+                    Part::Asked => say(locale, "Asks for", "Cần cung cấp"),
+                    Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
+                    Part::Variables => say(locale, "In this workflow", "Trong quy trình này"),
+                    Part::Outputs => say(locale, "Gives back", "Trả về"),
+                    Part::Unused => say(locale, "Not used", "Không dùng đến"),
+                };
+                // A search shows what it found, so there is nothing to close.
+                let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
+                let label = if closes {
+                    self.unused_button(page, words, count, open, theme, cx)
+                } else {
+                    heading(words, theme)
+                };
+                // The names are what one reads. A heading only parts them, and what
+                // it can add is one small button at its end.
+                let header = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .min_h(px(metrics::ROW_COMPACT))
+                    .child(label)
+                    .when(group == Part::Variables, |row| {
+                        row.child(self.new_data_button(page, theme, cx))
+                    })
+                    .children(
+                        port.filter(|_| page.naming.is_none())
+                            .map(|port| self.add_port_button(page, port, theme, cx)),
+                    );
+                let section = div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .px_2()
+                    .pt_1()
+                    .child(header)
+                    .when_some(port, |section, port| {
+                        let id = match port {
+                            ports::Port::Input => "data-inputs-section",
+                            ports::Port::Output => "data-outputs-section",
+                        };
+                        section.debug_selector(move || id.into())
+                    });
+                return section;
+            }
+        };
+        let Some(variable) = draft
+            .document()
+            .variables()
+            .get(index)
+            .filter(|v| order.get(row.0) == Some(&v.id))
+        else {
+            return div();
+        };
+        let item = self.data_item(page, variable, row, order, theme, cx);
+        let loop_row = page.structure.loops.get(&variable.id);
+        let loop_field = page.structure.parents.contains_key(&variable.id);
+        let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
+        let detail =
+            on.then(|| self.data_detail(page, draft, &uses(draft.document()), variable, theme, cx));
+        let preview = (!on
+            && matches!(row.1, Some(StepRole::Input | StepRole::Match))
+            && variable.ty == Scalar::DataTable)
+            .then(|| self.data_samples(&variable.id, theme, query));
+        // One child for each name, as the list scrolls to them by number.
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .min_w_0()
+            .when(loop_field, |group| {
+                group.ml_5().border_l_1().border_color(rgb(theme.border))
+            })
+            .when_some(loop_row, |group, row| {
+                let label = say(locale, "For each", "Với mỗi");
+                group.child(
+                    heading(format!("{label} · {}", row.source), theme)
+                        .pt_2()
+                        .pl_2()
+                        .pb_1(),
+                )
+            })
+            .when(on, |group| {
+                group
+                    .group("chosen-data")
+                    .rounded(px(10.))
+                    .bg(rgb(theme.selection))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(item))
+                    .when(on, |row| {
+                        let parts = Parts::new(theme, Density::Compact);
+                        let rename = page.naming.is_none().then(|| {
+                            let id = variable.id.clone();
+                            let words = say(locale, "Rename", "Đổi tên");
+                            let rename = parts
+                                .button("data-rename", Button::Icon, words, Some(Icon::Edit))
+                                .debug_selector(|| "data-rename".into())
+                                .flex_none()
+                                .track_focus(&page.rename)
+                                .opacity(0.)
+                                .group_hover("chosen-data", |s| s.opacity(1.))
+                                .focus_visible(|s| s.opacity(1.));
+                            in_memory_run::pressed(rename, cx, move |s, w, c| {
+                                s.start_data_name(Some(id.clone()), w, c);
+                            })
+                        });
+                        let pin = page
+                            .naming
+                            .is_none()
+                            .then(|| self.selection_pin(lower_panel::Tab::Data, theme, cx))
+                            .flatten();
+                        row.children(rename).children(pin)
+                    }),
+            )
+            .children(detail)
+            .children(preview)
     }
 
     /// Opens the group of what no step works with, and closes it.

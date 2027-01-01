@@ -2126,3 +2126,61 @@ fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContex
     keys(cx, "ctrl-z");
     assert_eq!(snapshot(cx), original);
 }
+
+#[gpui::test]
+fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    for count in [60, 1000] {
+        let variables: Vec<_> = (0..count)
+            .map(|i| {
+                json!({
+                    "id":format!("v{i}"), "name":format!("Mã đơn hàng từ chi nhánh Đà Nẵng {i}"),
+                    "type":"Text","scope":"input"
+                })
+            })
+            .collect();
+        let wire = json!({
+            "schema_version":1,"workflow_id":"inputs","name":"Orders","revision":0,
+            "variables":variables,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[]
+        });
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable sample")
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.close_data();
+            s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        });
+        settle(cx);
+        click(cx, "data-tab");
+        let list = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().long_list.clone());
+        assert!(list.item_count() >= count);
+        let last: &'static str = format!("data-item-v{}", count - 1).leak();
+        assert!(cx.debug_bounds("data-item-v0").is_some());
+        assert!(cx.debug_bounds(last).is_none());
+        if let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") {
+            let mut times = vec![];
+            for _ in 0..40 {
+                let started = std::time::Instant::now();
+                list.scroll_by(px(34.));
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                times.push(started.elapsed().as_micros());
+            }
+            times.sort();
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("scroll-{count}.txt")),
+                format!("p95 {} us, mounted GPUI, 40 frames\n{times:?}", times[37]),
+            )
+            .unwrap();
+        }
+        studio.update_in(cx, |s, w, c| {
+            s.choose_data(&id(&format!("v{}", count - 1)), w, c)
+        });
+        settle(cx);
+        assert!(cx.debug_bounds(last).is_some());
+        assert!(cx.debug_bounds("data-item-v0").is_none());
+    }
+}
