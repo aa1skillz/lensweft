@@ -131,6 +131,11 @@ impl Studio {
             self.navigation.direction_margin = [left, top, right, bottom];
             offset = point(x, y);
             self.camera = Camera::Manual(zoom);
+        } else if !matches!(self.camera, Camera::Manual(_)) {
+            // On the first turn, fit the width and leave long branches to pan.
+            // A chosen card or an explicit zoom always takes precedence.
+            self.camera =
+                Camera::Manual((f32::from(view.size.width) / graph.size.0).clamp(0.8, 1.));
         }
         self.scroll.set_offset(offset);
         c.notify();

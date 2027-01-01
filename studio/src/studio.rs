@@ -2525,7 +2525,11 @@ impl Studio {
         match view {
             View::Flowchart if orientation_changed => {
                 self.navigation.direction_margin = Default::default();
+                let key = draft.document().id().as_str().to_owned();
                 draft.orient(orientation);
+                if self.choices.direction(&key).is_some() {
+                    self.choose(|choices| choices.remember_direction(key, orientation));
+                }
             }
             View::Flowchart => draft.select_view(view),
             View::Steps => draft.select_view(View::Steps),
@@ -4339,7 +4343,9 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|named| named.cut_in_the_middle());
         // A wide row names the result in a column of its own.
-        let row_named = named.as_deref().filter(|_| columns > steps_place::Columns::Step);
+        let row_named = named
+            .as_deref()
+            .filter(|_| columns > steps_place::Columns::Step);
         let row_detail = match row_named {
             Some(named) => named.goes_in().unwrap_or_default(),
             None => output_detail.clone(),
