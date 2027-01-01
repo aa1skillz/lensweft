@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 use lensweft_catalog::{self as catalog, FieldType, Kind};
 use serde_json::Value;
 
-use crate::{all_nodes, Control, Id, Node, Scope, Variable, WorkflowDocument};
+use crate::{Control, Id, Node, Scope, Variable, WorkflowDocument};
 
 use super::effects::effects;
 use super::{
@@ -187,7 +187,9 @@ impl SubflowFilePreview {
                 check_name(name)?;
             }
         }
-        for node in all_nodes(document.body()) {
+        let mut pending: Vec<_> = document.body().iter().rev().collect();
+        while let Some(node) = pending.pop() {
+            pending.extend(node.arms().rev().flat_map(|(_, arm)| arm.iter().rev()));
             let label = label(node.id());
             if let Some(label) = label {
                 check_name(label)?;
@@ -310,7 +312,7 @@ fn disclose(
                     .fields
                     .iter()
                     .find(|arg| arg.key == field)
-                    .map(|arg| arg.ty);
+                    .map(|arg| &arg.ty);
                 disclose_binding(field, binding, ty)
             }));
             entry.title.en
@@ -361,7 +363,7 @@ fn disclose(
     Ok(step)
 }
 
-fn disclose_binding(field: &str, binding: &Value, ty: Option<FieldType>) -> ImportValuePreview {
+fn disclose_binding(field: &str, binding: &Value, ty: Option<&FieldType>) -> ImportValuePreview {
     let kind = match (
         field,
         ty,
