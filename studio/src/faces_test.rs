@@ -78,7 +78,6 @@ fn focused(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String
     })
 }
 
-#[cfg(debug_assertions)]
 #[gpui::test]
 fn the_pointer_over_a_panel_leaves_the_canvas_alone(app: &mut TestAppContext) {
     let (studio, cx) = mount(app);
@@ -151,26 +150,32 @@ fn whatever_changes_studio_draws_the_canvas_again(app: &mut TestAppContext) {
 fn folding_hides_cards_and_unfolding_returns_them_without_a_workflow_edit(
     app: &mut TestAppContext,
 ) {
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(include_bytes!("fixtures/order-check.lwflow")).unwrap();
+    wire["layout"]["groups"] = json!([{"id": "prep", "name": "Prepare", "members": ["a", "b"]}]);
     let OpenedWorkflow::Editable(workflow) =
-        decode_for_run(include_bytes!("fixtures/order-check.lwflow")).unwrap()
+        decode_for_run(&wire.to_string().into_bytes()).unwrap()
     else {
         panic!("editable fixture");
     };
     let (studio, cx) = mount_draft(app, Draft::new(workflow));
     let revision = |s: &Studio, _: &App| s.document.editable().unwrap().document().revision();
     let original = studio.read_with(cx, revision);
-    let shown = |s: &Studio, _: &App| s.canvas_controls.borrow().contains_key("node-y");
-    assert!(studio.read_with(cx, shown));
-    let block = Id::new("g").unwrap();
-    for folded in [true, false] {
-        studio.update_in(cx, |s, w, c| s.fold_step(&block, folded, w, c));
-        rest(cx);
-        assert_eq!(studio.read_with(cx, shown), !folded);
-        assert_eq!(studio.read_with(cx, revision), original);
+    for (fold, card) in [
+        (step_blocks::Fold::Step(Id::new("g").unwrap()), "node-y"),
+        (step_blocks::Fold::Block(Id::new("prep").unwrap()), "node-a"),
+    ] {
+        let shown = |s: &Studio, _: &App| s.canvas_controls.borrow().contains_key(card);
+        assert!(studio.read_with(cx, shown));
+        for folded in [true, false] {
+            studio.update_in(cx, |s, w, c| s.fold(&fold, folded, w, c));
+            rest(cx);
+            assert_eq!(studio.read_with(cx, shown), !folded);
+            assert_eq!(studio.read_with(cx, revision), original);
+        }
     }
 }
 
-#[cfg(debug_assertions)]
 #[gpui::test]
 fn typing_and_cancelling_a_new_step_updates_the_ghost_without_a_workflow_edit(
     app: &mut TestAppContext,
@@ -203,6 +208,52 @@ fn typing_and_cancelling_a_new_step_updates_the_ghost_without_a_workflow_edit(
     assert!(cx.debug_bounds("ghost-card").is_none());
     assert!(studio.read_with(cx, |s, _| s.shows_step_form()));
     assert_eq!(studio.read_with(cx, workflow), saved);
+}
+
+#[gpui::test]
+fn a_run_repaints_the_failure_and_replacing_the_draft_clears_it(app: &mut TestAppContext) {
+    let draft = |to: &str| {
+        let literal = |text: &str| {
+            json!({
+                "kind": "literal", "value": {"type": "Text", "value": text}
+            })
+        };
+        let wire = json!({
+            "schema_version": 1, "workflow_id": "replace", "name": "Replace",
+            "revision": 1, "resources": [], "subflows": [], "layout": {"positions": {}},
+            "variables": [{"id": "out", "name": "Out", "type": "Text", "scope": "output"}],
+            "body": [{
+                "id": "last", "kind": "action", "action": "text.replace", "version": 1,
+                "inputs": {"text": literal("aaaa"), "from": literal("a"), "to": literal(to)},
+                "outputs": {"text": "out"}
+            }]
+        });
+        let OpenedWorkflow::Editable(workflow) =
+            decode_for_run(wire.to_string().as_bytes()).unwrap()
+        else {
+            panic!("editable fixture");
+        };
+        Draft::new(workflow)
+    };
+    let (studio, cx) = mount_draft(app, draft(&"x".repeat(4096)));
+    let ended = "flowchart-ended-last";
+    assert!(cx.debug_bounds(ended).is_none());
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..16 {
+        rest(cx);
+        if cx.debug_bounds("run-results-status").is_some() {
+            break;
+        }
+    }
+    assert!(cx.debug_bounds("run-results-show-step").is_some());
+    assert!(cx.debug_bounds(ended).is_some());
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft("x"))), "", w, c);
+        c.notify();
+    });
+    rest(cx);
+    assert!(cx.debug_bounds("flowchart-title-last").is_some());
+    assert!(cx.debug_bounds(ended).is_none());
 }
 
 #[gpui::test]
