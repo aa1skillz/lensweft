@@ -211,8 +211,7 @@ impl Studio {
             );
             whole.push(workbook.icon(Icon::Spreadsheet));
         }
-        let few = matches!(results.item, Some(Item::Rows(_) | Item::Previous(_)));
-        if !few {
+        if matches!(results.item, Some(Item::Output(_))) {
             let copy = match table {
                 true => say("Copy table", "Sao chép bảng"),
                 false => say("Copy", "Sao chép"),
@@ -315,6 +314,11 @@ impl Studio {
         };
         let label = match menu {
             SheetMenu::View => locale.label(Msg::Source("View", "Xem")),
+            SheetMenu::Export
+                if results.export_source().is_none() && self.result_export.active.is_none() =>
+            {
+                locale.label(Msg::Source("Copy", "Sao chép"))
+            }
             SheetMenu::Export => locale.label(Msg::Source("Save", "Lưu")),
         };
         let named = self.last_width >= 1260;

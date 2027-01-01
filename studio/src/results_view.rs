@@ -395,11 +395,17 @@ impl Results {
         self.output_title(at, locale)
     }
 
+    fn unmatched_filter(&self, at: usize) -> bool {
+        self.check
+            .as_ref()
+            .is_some_and(|check| check.output == at && check.counts()[1] == 0)
+    }
+
     pub(super) fn output_title(&self, at: usize, locale: Locale) -> String {
         let (id, value) = &self.report.outputs[at];
         let name = self.name(id);
         match value {
-            Value::Table(t) if t.rows().is_empty() => locale
+            Value::Table(_) if self.unmatched_filter(at) => locale
                 .label(Msg::Source("No rows matched", "Không có hàng nào khớp"))
                 .into(),
             Value::Table(t) => format!("{} {name}", locale.quantity(t.rows().len())),
@@ -709,7 +715,9 @@ impl Studio {
                         (primary
                             && self.in_memory.is_none()
                             && !results.too_large_to_copy
-                            && matches!(results.item, Some(Item::Output(_))))
+                            && results
+                                .open_table()
+                                .is_some_and(|at| !results.unmatched_filter(at)))
                         .then(|| {
                             let identity = results.identity;
                             let item = results.item;
@@ -853,6 +861,7 @@ impl Studio {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                .overflow_hidden()
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
         );
@@ -900,6 +909,12 @@ impl Studio {
             };
             let count = table.rows().len();
             // Include the header and room for the grid's note about visible spaces.
+            if pairs.is_some()
+                && results_differences::height_of(count) + results_sheet::HEAD + 38.
+                    > self.sheet.height.get() as f32
+            {
+                return None;
+            }
             (self.last_height >= 720 && count <= 5 && grid_fits(room)).then(|| match pairs {
                 Some(pairs) => px(pairs.height(cx) + 2. * GRID_BORDER),
                 None => px((count + 1) as f32 * metrics::ROW_COMPACT + 24.),
@@ -919,8 +934,8 @@ impl Studio {
                         "Quy trình này không đưa ra kết quả nào.",
                     ),
                     _ => say(
-                        "The run was stopped before it gave a result.",
-                        "Lượt chạy đã dừng trước khi có kết quả.",
+                        "No results are available for this run.",
+                        "Lượt chạy này không có kết quả.",
                     ),
                 }),
         };
@@ -1204,7 +1219,9 @@ impl Studio {
             }
             _ => caption,
         };
-        let empty = matches!(item,Item::Output(at) if !results.comparisons.contains_key(&at) && matches!(&results.report.outputs[at].1,Value::Table(t) if t.rows().is_empty()));
+        let empty = matches!(item,Item::Output(at) if results.unmatched_filter(at))
+            && self.last_width >= 1000
+            && !self.last_run_is_old();
         let body = match item {
             _ if empty => self.reading(results, theme).into_any_element(),
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
@@ -1417,6 +1434,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let item = results.item.filter(|_| results.page == Page::Results)?;
+        if matches!(item,Item::Output(at) if results.unmatched_filter(at))
+            && self.last_width >= 1000
+            && !self.last_run_is_old()
+        {
+            return None;
+        }
         results
             .table_source(item)
             .filter(|_| self.in_memory.is_none())?;
@@ -1640,8 +1663,8 @@ impl Studio {
             .or_else(|| {
                 (!known && failed.is_none()).then(|| {
                     locale.label(Msg::Source(
-                        "The run was stopped before it gave a result.",
-                        "Lượt chạy đã dừng trước khi có kết quả.",
+                        "No results are available for this run.",
+                        "Lượt chạy này không có kết quả.",
                     ))
                 })
             })
