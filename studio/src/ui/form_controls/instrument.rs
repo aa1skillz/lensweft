@@ -154,7 +154,7 @@ impl Instrument<'_, '_> {
                         t.panel
                     }))
                     .text_color(rgb(if selected.is_some() { tone.ink } else { t.ink }))
-                    .child(div().min_w_0().truncate().child(label))
+                    .child(field_anatomy::held(label, None, t))
                     .child("⌄")
             };
             let list = self.studio.field_list(form, i, trigger, offered, cx);
