@@ -8,7 +8,7 @@ use crate::parts::{Button, Density, Parts};
 pub(super) const ADD: Msg = Msg::Source("Add", "Thêm");
 /// The fields of a step. They keep this width when the place grows for rows or
 /// code, and stay where they are: it grows to the left.
-pub(super) const FIELDS: f32 = 360.;
+pub(super) const FIELDS: f32 = 340.;
 /// Rows or code beside the fields.
 const LEAST_BESIDE: f32 = 400.;
 const SHARE: f32 = 0.46;
@@ -114,7 +114,7 @@ impl Studio {
         let layout = self.presentation().solve_r4(width, height);
         let panel = layout.panel(Side::Right);
         match panel.mode {
-            Mode::Docked => panel.size as f32,
+            Mode::Docked => (panel.size as f32).min(FIELDS),
             _ => FIELDS,
         }
     }

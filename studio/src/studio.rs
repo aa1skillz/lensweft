@@ -6011,7 +6011,7 @@ impl Studio {
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, height, locale, theme, cx))
+                    form.child(self.binding_fields(bindings, height, window, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
@@ -6068,6 +6068,7 @@ impl Studio {
                     .children(self.discard_button(picker, theme, cx))
                     .child(
                         crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .when(hosted, |el| el.border_0())
                             .debug_selector(move || {
                                 let id = if asked { "form-keep" } else { "cancel-insert" };
                                 id.into()

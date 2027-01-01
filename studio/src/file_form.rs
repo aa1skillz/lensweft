@@ -9076,6 +9076,7 @@ impl Studio {
         &self,
         form: &BindingForm,
         field_cap: Pixels,
+        window: &Window,
         locale: Locale,
         theme: Theme,
         cx: &Context<Self>,
@@ -9244,11 +9245,10 @@ impl Studio {
         )));
         let lists = one_field::lists();
         if lists && !batch {
-            body = body.children(stages::render(form, locale, theme, cx));
+            body = body.children(stages::render(form, locale, theme, window, cx));
         }
         for (i, row) in form.rows.iter().enumerate() {
             if form.date_stage.is_some() && i < 3 {
-                body = body.child(div().hidden());
                 continue;
             }
             let offered = match lists {
