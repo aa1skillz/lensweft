@@ -611,6 +611,13 @@ fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) 
         shown.large(0, cx).1.map(|(text, _)| text)
     });
     assert_eq!(values, ["Delivery on Monday", "Delivery on Sunday"]);
+    cx.simulate_resize(size(px(1366.), px(768.)));
+    mounted_frame(cx);
+    let detail = cx.debug_bounds("difference-chosen").unwrap();
+    for side in ["difference-chosen-0-0", "difference-chosen-0-1"] {
+        let note = cx.debug_bounds(side).unwrap();
+        assert_eq!(detail.intersect(&note), note, "{side} needs scrolling");
+    }
     let other = cx.debug_bounds("difference-row-1").unwrap();
     cx.simulate_click(other.center(), Default::default());
     mounted_frame(cx);

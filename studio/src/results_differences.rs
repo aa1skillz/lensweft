@@ -319,7 +319,7 @@ fn large_line(text: &str, mark: &Range<usize>, width: f32, cx: &App) -> Option<u
     ];
     let shaped = WindowTextSystem::new(cx.text_system().clone()).shape_text(
         text.to_owned().into(),
-        px(metrics::HEADING),
+        px(metrics::BODY),
         &runs,
         Some(px(width)),
         None,
@@ -1753,8 +1753,8 @@ impl Differences {
                     .min_w_0()
                     .flex_1()
                     .line_clamp(CHOSEN_LINES)
-                    .text_size(px(metrics::HEADING))
-                    .line_height(px(metrics::HEADING_LINE));
+                    .text_size(px(metrics::BODY))
+                    .line_height(px(metrics::BODY_LINE));
                 let value = match line.text.is_empty() {
                     true => value
                         .italic()
@@ -1768,7 +1768,7 @@ impl Differences {
                     .truncate()
                     .text_ellipsis_middle()
                     .text_size(px(metrics::CAPTION))
-                    .line_height(px(metrics::HEADING_LINE))
+                    .line_height(px(metrics::BODY_LINE))
                     .text_color(rgb(inks[side]))
                     .child(tables[side].clone());
                 div().flex().items_start().child(name).child(value)
@@ -1794,7 +1794,7 @@ impl Differences {
                 .pt(px(6.))
                 .flex()
                 .flex_col()
-                .gap(px(14.))
+                .gap(px(8.))
                 .child(div().flex().gap(px(24.)).children(keys))
                 .children(
                     self.weave
