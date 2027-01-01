@@ -9566,11 +9566,12 @@ impl Studio {
                         .unwrap_or_else(|| locale.label(row.nothing_chosen()))
                         .into()
                 } else if row.choices.is_empty() {
-                    match locale {
-                        Locale::En => "No destination · activate to create one",
-                        Locale::Vi => "Chưa có mục dữ liệu đích · chọn để tạo mục dữ liệu",
-                    }
-                    .into()
+                    locale
+                        .label(Msg::Source(
+                            "Choose where to keep the result",
+                            "Chọn nơi giữ kết quả",
+                        ))
+                        .into()
                 } else {
                     choice
                 };
