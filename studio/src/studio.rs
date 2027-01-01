@@ -5123,7 +5123,7 @@ impl Studio {
                     let block = &folds.blocks[at].0;
                     let place = block.steps.first().and_then(|id| draft.root().locate(id));
                     let Some((sequence, first)) = place else {
-                        return gpui::Empty.into_any_element();
+                        return faces::Place::Draw(gpui::Empty.into_any_element());
                     };
                     let shown = step_blocks::Shown {
                         block,
@@ -5225,33 +5225,35 @@ impl Studio {
                     .bg(rgb(ink(item.source, item.arm).color))
                     .into_any_element(),
             };
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .line_height(px(18. * z))
-                .when(is_end, |terminal| {
-                    terminal.debug_selector(|| "flowchart-end".into())
-                })
-                .when(leaves || matches!(does, Some((_, None))), |step| {
-                    step.opacity(0.4)
-                })
-                .when(ahead, |step| step.opacity(0.55))
-                .children(
-                    holds
-                        .then(|| subflow_card::sheets(z, theme))
-                        .into_iter()
-                        .flatten(),
-                )
-                .child(content)
-                .children(does.and_then(|(family, words)| {
-                    flowchart_card::data_pill(words?, family, z, theme)
-                }))
-                .into_any_element()
+            faces::Place::Draw(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .line_height(px(18. * z))
+                    .when(is_end, |terminal| {
+                        terminal.debug_selector(|| "flowchart-end".into())
+                    })
+                    .when(leaves || matches!(does, Some((_, None))), |step| {
+                        step.opacity(0.4)
+                    })
+                    .when(ahead, |step| step.opacity(0.55))
+                    .children(
+                        holds
+                            .then(|| subflow_card::sheets(z, theme))
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .child(content)
+                    .children(does.and_then(|(family, words)| {
+                        flowchart_card::data_pill(words?, family, z, theme)
+                    }))
+                    .into_any_element(),
+            )
         });
-        let items = items.collect::<Vec<_>>();
+        let items = layout.borrow_owner().stops.mount(items, offset);
         // The same world origin serves every distant Tab stop. Publish their
         // bounds in one prepaint instead of laying out a canvas inside each.
         let locations = (!distant.is_empty()).then(|| {
@@ -5292,7 +5294,7 @@ impl Studio {
         ((x, y), (w, h)): ((f32, f32), (f32, f32)),
         distant: &mut Vec<DistantControl>,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<faces::Place> {
         let (key, node, target) = match kind {
             Kind::Node(node, _) if self.step_name_input(node.id(), cx).is_none() => (
                 format!("node-{}", node.id().as_str()),
@@ -5301,12 +5303,11 @@ impl Studio {
             ),
             Kind::Slot(target) => (target.key(), None, Some(target)),
             Kind::Branch(_) if self.faces.reader.passes(None) => {
-                return Some(gpui::Empty.into_any_element());
+                return Some(faces::Place::Draw(gpui::Empty.into_any_element()));
             }
             _ => return None,
         };
         let mut controls = self.canvas_controls.borrow_mut();
-        let place = div().id(SharedString::from(key.clone()));
         let control = controls
             .entry(key)
             .or_insert_with(|| CanvasControl::new(node, cx.focus_handle().tab_stop(true)));
@@ -5319,16 +5320,7 @@ impl Studio {
             control.bounds.clone(),
             Bounds::new(point(px(x + 1.), px(y + 1.)), size(px(w - 2.), px(h - 2.))),
         ));
-        Some(
-            place
-                .track_focus(&control.focus)
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .into_any_element(),
-        )
+        Some(faces::Place::Stop(control.focus.clone()))
     }
 
     fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {

@@ -46,6 +46,7 @@ self_cell::self_cell!(
 
 pub(in crate::studio) struct Source {
     snapshot: Draft,
+    pub(in crate::studio) stops: faces::StopCache,
     pub(in crate::studio) flows: flowchart_node_output::Flows,
     pub(in crate::studio) conditions: HashMap<Id, bool>,
     pin: DraftPin,
@@ -93,6 +94,7 @@ impl Studio {
         let mut conditions = HashMap::new();
         Self::literal_conditions(draft.root().nodes, &mut conditions);
         let source = Source {
+            stops: Default::default(),
             flows: flowchart_node_output::Flows::new(
                 draft,
                 subflow_steps::all(draft.root().nodes).into_iter(),
