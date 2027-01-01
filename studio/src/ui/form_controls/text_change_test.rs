@@ -220,7 +220,8 @@ fn mounted_wave(app: &mut TestAppContext) {
             else {
                 panic!("{id}")
             };
-            s.stage_entry(entry, target, w, c);
+            s.open_picker(target, w.focused(c), true, w, c);
+            s.choose_entry(entry, w, c);
             c.notify();
         });
         settle(cx);
@@ -279,7 +280,9 @@ fn mounted_wave(app: &mut TestAppContext) {
             image.save(dir.join(format!("wave-{name}.png"))).unwrap();
         }
         let selector = match id {
-            "text.format" | "control.if" | "system.request_input" | "system.log" => continue,
+            "text.format" | "control.if" => continue,
+            "system.log" => "log-add-fields",
+            "system.request_input" => "ask-stage",
             "system.notify" | "system.confirm" => "message-stage",
             _ if id.starts_with("text.") => "text-change-preview",
             _ => "scalar-stage",
