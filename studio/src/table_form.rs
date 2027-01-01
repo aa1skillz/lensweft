@@ -365,6 +365,27 @@ impl Kind {
         }
     }
 
+    fn file_table_stage(&self) -> bool {
+        matches!(
+            self,
+            Self::Read(_)
+                | Self::Filter(_)
+                | Self::Sort(_)
+                | Self::Group(_)
+                | Self::Shape(_)
+                | Self::Join(_)
+        )
+    }
+
+    fn result_label(&self, at: usize, locale: Locale) -> &'static str {
+        let gives = self.gives();
+        locale.label(if self.file_table_stage() && gives.len() == 1 {
+            crate::ui::form_controls::save_as::TITLE
+        } else {
+            gives[at].label
+        })
+    }
+
     /// What a result is.
     fn gives_a(&self) -> Scalar {
         match self {
@@ -731,13 +752,8 @@ impl Studio {
         let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
-            let compact = matches!(&kind, Kind::Read(_) | Kind::Filter(_));
-            let label = locale.label(if compact {
-                crate::ui::form_controls::save_as::TITLE
-            } else {
-                kind.gives()[at].label
-            });
-            ValueField::result(table, name, label, compact, cx)
+            let label = kind.result_label(at, locale);
+            ValueField::result(table, name, label, kind.file_table_stage(), cx)
         });
         let sources = match (kind.one_table(), self.picker.as_ref()) {
             (Some(_), Some(picker)) => self.readable_tables(picker),

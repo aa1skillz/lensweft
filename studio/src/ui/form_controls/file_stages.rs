@@ -1,5 +1,6 @@
 //! File stages place the incumbent bindings and path picker in reading order.
 use super::*;
+use crate::studio::commands;
 use crate::ui::{
     form_controls::file_stage,
     parts::{Button, Density, Parts},

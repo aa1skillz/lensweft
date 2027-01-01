@@ -1,10 +1,35 @@
 //! The ordered paths chosen in Browse. The typed literal owns the saved format.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts, State};
+use crate::ui::{
+    form_controls::file_stage,
+    parts::{Button, Density, Parts, State},
+};
 
 #[derive(Default)]
 pub(super) struct FileRows {
     controls: Vec<[FocusHandle; 3]>,
+}
+
+struct PdfRowDrag {
+    field: usize,
+    origin: FocusHandle,
+}
+
+struct PdfRowGhost {
+    name: SharedString,
+    theme: Theme,
+}
+
+impl Render for PdfRowGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .bg(rgb(self.theme.panel))
+            .text_color(rgb(self.theme.ink))
+            .child(self.name.clone())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,8 +127,14 @@ impl Studio {
             .gap_1()
             .child(self.path_browse_button(form, field, theme, cx)?)
             .children(form.path_browse.note(field, theme));
+        let merge = form.entry.id == "pdf.merge";
         for (index, (path, keys)) in paths.into_iter().zip(&files.controls).enumerate() {
-            let name: SharedString = path.replace(['\n', '\r', '\t'], " ").into();
+            let caption = if merge {
+                file_stage::shorten(path.rsplit(['/', '\\']).next().unwrap_or(&path), 25)
+            } else {
+                path.clone()
+            };
+            let name: SharedString = caption.replace(['\n', '\r', '\t'], " ").into();
             let mut row = div()
                 .id(("chosen-file", index))
                 .debug_selector(move || format!("chosen-file-{index}"))
@@ -113,6 +144,41 @@ impl Studio {
                 .items_center()
                 .min_w_0()
                 .gap_1()
+                .when(merge, |row| {
+                    let origin = keys[Edit::Remove as usize].clone();
+                    let target = origin.clone();
+                    let ghost = name.clone();
+                    row.group("merge-file")
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w(px(21.))
+                                .flex_none()
+                                .text_color(rgb(theme.muted))
+                                .child(locale.quantity(index + 1)),
+                        )
+                        .on_drag(PdfRowDrag { field, origin }, move |_, _, _, c| {
+                            c.new(|_| PdfRowGhost {
+                                name: ghost.clone(),
+                                theme,
+                            })
+                        })
+                        .drag_over::<PdfRowDrag>(move |style, _, _, _| {
+                            style.bg(rgb(theme.selection))
+                        })
+                        .on_drop(cx.listener(move |s, drag: &PdfRowDrag, w, c| {
+                            if drag.field == field && w.is_window_active() {
+                                s.edit_file_rows(
+                                    field,
+                                    Edit::Remove,
+                                    &drag.origin,
+                                    Some(&target),
+                                    w,
+                                    c,
+                                );
+                            }
+                        }))
+                })
                 .child(
                     div()
                         .id(("chosen-file-name", index))
@@ -136,13 +202,19 @@ impl Studio {
                     .action(key, Button::Icon, format!("{label} · {path}"))
                     .debug_selector(move || format!("chosen-file-{id}-{index}"))
                     .flex_none()
+                    .when(merge && !matches!(edit, Edit::Remove), |button| {
+                        button
+                            .opacity(0.)
+                            .group_hover("merge-file", |button| button.opacity(1.))
+                            .focus(|button| button.opacity(1.))
+                    })
                     .child(glyph)
                     .when(enabled, |button| {
                         button
                             .tooltip(super::super::super::commands::tip(theme, label))
                             .track_focus(key)
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                this.edit_file_rows(field, edit, &painted, w, cx);
+                                this.edit_file_rows(field, edit, &painted, None, w, cx);
                             }))
                     });
                 row = row.child(
@@ -163,6 +235,7 @@ impl Studio {
         field: usize,
         edit: Edit,
         painted: &FocusHandle,
+        target: Option<&FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -194,35 +267,53 @@ impl Studio {
         if paths.len() != files.controls.len() || !edit.available(index, paths.len()) {
             return;
         }
-        let focus = match edit {
-            Edit::Remove => {
-                paths.remove(index);
-                files.controls.remove(index);
-                files
-                    .controls
-                    .get(index.min(paths.len().saturating_sub(1)))
-                    .map_or_else(
-                        || browse.focus.clone(),
-                        |keys| keys[Edit::Remove as usize].clone(),
-                    )
+        let focus = if let Some(target) = target {
+            let Some(to) = files
+                .controls
+                .iter()
+                .position(|keys| &keys[Edit::Remove as usize] == target)
+            else {
+                return;
+            };
+            if to == index || form.entry.id != "pdf.merge" {
+                return;
             }
-            Edit::Up | Edit::Down => {
-                let to = if matches!(edit, Edit::Up) {
-                    index - 1
-                } else {
-                    index + 1
-                };
-                paths.swap(index, to);
-                files.controls.swap(index, to);
-                if edit.available(to, paths.len()) {
-                    painted.clone()
-                } else {
-                    let other = if matches!(edit, Edit::Up) {
-                        Edit::Down
+            let path = paths.remove(index);
+            let controls = files.controls.remove(index);
+            paths.insert(to, path);
+            files.controls.insert(to, controls);
+            painted.clone()
+        } else {
+            match edit {
+                Edit::Remove => {
+                    paths.remove(index);
+                    files.controls.remove(index);
+                    files
+                        .controls
+                        .get(index.min(paths.len().saturating_sub(1)))
+                        .map_or_else(
+                            || browse.focus.clone(),
+                            |keys| keys[Edit::Remove as usize].clone(),
+                        )
+                }
+                Edit::Up | Edit::Down => {
+                    let to = if matches!(edit, Edit::Up) {
+                        index - 1
                     } else {
-                        Edit::Up
+                        index + 1
                     };
-                    files.controls[to][other as usize].clone()
+                    paths.swap(index, to);
+                    files.controls.swap(index, to);
+                    if edit.available(to, paths.len()) {
+                        painted.clone()
+                    } else {
+                        let other = if matches!(edit, Edit::Up) {
+                            Edit::Down
+                        } else {
+                            Edit::Up
+                        };
+                        files.controls[to][other as usize].clone()
+                    }
                 }
             }
         };

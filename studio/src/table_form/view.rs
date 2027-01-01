@@ -48,7 +48,7 @@ impl Studio {
         let compact = Self::compact(window);
         let settings_width = self.fields_width(window);
         let (title, place) = self.table_form_heading(picker, form);
-        let side_head = !compact && more && matches!(&form.kind, Kind::Read(_) | Kind::Filter(_));
+        let side_head = !compact && more && form.kind.file_table_stage();
         let mut head = Some(self.head_of_form(
             self.table_form_icon(form, theme),
             (title.clone(), place.clone()),
@@ -505,12 +505,8 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let compact = matches!(&form.kind, Kind::Read(_) | Kind::Filter(_));
-        let label = locale.label(if compact {
-            crate::ui::form_controls::save_as::TITLE
-        } else {
-            form.kind.gives()[at].label
-        });
+        let compact = form.kind.file_table_stage();
+        let label = form.kind.result_label(at, locale);
         let saved = self
             .picker
             .as_ref()
@@ -577,7 +573,7 @@ impl Studio {
                 .flex_none()
                 .child(crate::ui::form_controls::save_as::row(
                     locale,
-                    None,
+                    Some(label.to_owned()),
                     field,
                     parts.theme,
                 ))
@@ -703,7 +699,7 @@ impl Studio {
         let news = known.is_some_and(|table| self.recalled_are_old(&[table]));
         let origin = self.recalled_note(known, locale, parts.theme);
         let (news, mark) = if news { (origin, None) } else { (None, origin) };
-        if matches!(form.kind, Kind::Filter(_)) {
+        if form.kind.file_table_stage() {
             return div()
                 .id("table-form-source")
                 .role(Role::Group)
@@ -883,11 +879,11 @@ impl Studio {
             };
             window.focus(&next, cx);
         });
-        let beside_input = matches!(
-            (&form.kind, place),
-            (Kind::Read(_) | Kind::Filter(_), Open::Result(_))
-                | (Kind::Filter(_), Open::Rule(_, Part::Value(_)))
-        );
+        let beside_input = form.kind.file_table_stage() && matches!(place, Open::Result(_))
+            || matches!(
+                (&form.kind, place),
+                (Kind::Filter(_), Open::Rule(_, Part::Value(_)))
+            );
         let has_choices = !choices.items.is_empty();
         let button = has_choices.then(|| {
             let selector = choices.id.to_string();
@@ -1115,7 +1111,7 @@ impl Studio {
                 studio.cancel_picker(window, cx);
             }
         };
-        let cancel_button = if matches!(&form.kind, Kind::Filter(_) | Kind::Read(_)) && !pending {
+        let cancel_button = if form.kind.file_table_stage() && !pending {
             ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                 .bg(rgb(theme.panel))
                 .border_color(gpui::transparent_black())
