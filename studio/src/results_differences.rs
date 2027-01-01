@@ -338,6 +338,7 @@ fn large_line(text: &str, mark: &Range<usize>, width: f32, cx: &App) -> Option<u
 }
 
 struct Pair {
+    typed: bool,
     /// Its bit in what the engine said of a row.
     at: usize,
     first: usize,
@@ -420,6 +421,7 @@ impl Facts {
             let typed = matches!(pair.compare, JoinCompare::Number { .. });
             let columns = [pair.first, pair.second];
             Pair {
+                typed,
                 at,
                 first: pair.first,
                 second: pair.second,
@@ -527,6 +529,7 @@ enum Shows {
     /// Which line is of which table, or which table alone has the row.
     Table,
     Pair(usize),
+    Delta(usize),
 }
 
 impl Grid {
@@ -563,8 +566,31 @@ impl Grid {
         match column.checked_sub(keys) {
             None => Shows::Key(column),
             Some(0) => Shows::Table,
+            Some(at) if at > self.facts.pairs.len() => Shows::Delta(
+                self.facts
+                    .pairs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.typed)
+                    .nth(at - self.facts.pairs.len() - 1)
+                    .map_or(usize::MAX, |(i, _)| i),
+            ),
             Some(at) => Shows::Pair(at - 1),
         }
+    }
+
+    /// Only plain whole cells whose exact difference fits. Never infer a
+    /// decimal or group separator from the displayed value.
+    fn delta(&self, place: usize, at: usize) -> Option<String> {
+        let fact = self.facts.rows.get(place)?;
+        let pair = self.facts.pairs.get(at)?;
+        if !pair.typed || !matches!(fact.state, RowState::Different | RowState::Same) {
+            return None;
+        }
+        let value = |col| self.cell(place, col).parse::<i128>().ok();
+        let delta = value(pair.second)?.checked_sub(value(pair.first)?)?;
+        let sign = if delta > 0 { "+" } else { "" };
+        Some(format!("{sign}{}", self.locale.grouped(&delta.to_string())))
     }
 
     fn written(&self, text: String, apart: Apart) -> String {
@@ -612,6 +638,9 @@ impl Grid {
             signs: one.signs,
             hidden: one.hidden,
         };
+        if pair.typed && differ {
+            return Drawn::Two(both.map(|one| line(one, None)));
+        }
         if !differ {
             // Equal for the engine, also where the letters are not: 1.0 and 1.
             return if both[0].text == both[1].text {
@@ -655,6 +684,7 @@ impl Grid {
                 let (column, name) = &self.facts.keys[at];
                 format!("{name}: {}", words(clean(self.cell(place, *column))))
             }
+            Shows::Delta(at) => self.delta(place, at).unwrap_or_default(),
             Shows::Table => self.facts.state_words(fact.state, self.locale),
             Shows::Pair(at) => {
                 let Some(pair) = self.facts.pairs.get(at) else {
@@ -715,6 +745,15 @@ impl Grid {
     /// A head: the name, and how many rows differ there.
     fn head(&self, column: usize) -> (SharedString, Option<usize>) {
         match self.shows(column) {
+            Shows::Delta(at) => {
+                let label = self.locale.label(Msg::Source("Change", "Chênh lệch"));
+                let name = if self.facts.pairs.len() > 1 {
+                    format!("{label} · {}", self.facts.pairs[at].name)
+                } else {
+                    label.to_owned()
+                };
+                (name.into(), None)
+            }
             Shows::Key(at) => (self.facts.keys[at].1.clone(), None),
             Shows::Table => {
                 let name = self.locale.label(Msg::Source("Table", "Bảng"));
@@ -729,6 +768,7 @@ impl Grid {
 
     fn is_number(&self, column: usize) -> bool {
         match self.shows(column) {
+            Shows::Delta(_) => true,
             Shows::Pair(at) => self.facts.pairs.get(at).is_some_and(|pair| pair.number),
             _ => false,
         }
@@ -737,7 +777,10 @@ impl Grid {
     fn measure(&self) -> Vec<f32> {
         let letters = |text: &str| text.chars().count() as f32 * LETTER;
         let rows = self.facts.rows.len().min(MEASURED);
-        let columns = 0..self.facts.keys.len() + 1 + self.facts.pairs.len();
+        let columns = 0..self.facts.keys.len()
+            + 1
+            + self.facts.pairs.len()
+            + self.facts.pairs.iter().filter(|p| p.typed).count();
         columns
             .map(|column| {
                 let (name, differ) = self.head(column);
@@ -750,6 +793,7 @@ impl Grid {
                     cells.fold(head, f32::max)
                 };
                 let (width, least) = match self.shows(column) {
+                    Shows::Delta(_) => (head, 112.),
                     Shows::Key(at) => (most(&[self.facts.keys[at].0]), 64.),
                     Shows::Table => {
                         // Only the head has the names: a row has its sign.
@@ -824,7 +868,7 @@ impl TableDelegate for Grid {
         let made = Column::new(format!("difference-{column}"), name).width(px(self.widths[column]));
         // Which row it is, and which line is which, stay in sight.
         let made = match self.shows(column) {
-            Shows::Pair(_) => made,
+            Shows::Delta(_) | Shows::Pair(_) => made,
             _ => made.fixed_left(),
         };
         match self.is_number(column) {
@@ -888,7 +932,7 @@ impl TableDelegate for Grid {
                         .child(Icon::Key.glyph(self.theme().muted).size(px(12.))),
                 )
             }
-            Shows::Pair(_) => head
+            Shows::Delta(_) | Shows::Pair(_) => head
                 .when(self.is_number(column), Styled::justify_end)
                 .when(differ.is_none(), |head| {
                     head.font_weight(FontWeight::NORMAL).text_color(quiet)
@@ -951,6 +995,7 @@ impl TableDelegate for Grid {
                 let text = clean(self.cell(place, self.facts.keys[at].0));
                 cell.child(line().font_weight(FontWeight::MEDIUM).child(text))
             }
+            Shows::Delta(at) => cell.child(line().child(self.delta(place, at).unwrap_or_default())),
             Shows::Table => match state {
                 Some(state) => {
                     let words = self.facts.state_words(state, self.locale);
