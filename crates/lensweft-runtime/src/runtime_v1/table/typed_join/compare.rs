@@ -5,7 +5,8 @@ use super::{
 };
 use crate::runtime_v1::comparison_snapshot::ComparisonSnapshot;
 use crate::runtime_v1::{
-    CompareColumnProblem, CompareSummary, ComparedRows, StepNotes, UnreadCells,
+    CompareColumnKind, CompareColumnPlace, CompareColumnProblem, CompareSide, CompareSummary,
+    ComparedRows, StepNotes, UnreadCells,
 };
 use lensweft_editor::workflow::typed_join::{
     CompareRows, CompareTables, JoinCompare, LABEL_SEPARATOR,
@@ -132,12 +133,15 @@ impl Compare {
     pub(in crate::runtime_v1::table) fn missing_column(
         &self,
         tables: [Option<&DataTable>; 2],
-    ) -> Option<(&str, usize, CompareColumnProblem)> {
-        for pair in &self.pairs {
-            for (side, table) in tables.into_iter().enumerate() {
+    ) -> Option<(&str, CompareColumnPlace, CompareColumnProblem)> {
+        for (index, pair) in self.pairs.iter().enumerate() {
+            for (side, table) in [CompareSide::Left, CompareSide::Right]
+                .into_iter()
+                .zip(tables)
+            {
                 let Some(table) = table else { continue };
-                let name = &pair.names[side];
-                let format = pair.compare.sides()[side];
+                let name = &pair.names[side as usize];
+                let format = pair.compare.sides()[side as usize];
                 if position(table, name, format).is_err() {
                     let mut columns = table.columns.iter().filter(|column| *column == name);
                     let problem = match (columns.next(), columns.next()) {
@@ -145,7 +149,11 @@ impl Compare {
                         (_, Some(_)) => CompareColumnProblem::Ambiguous,
                         _ => CompareColumnProblem::Format(format),
                     };
-                    return Some((name, side, problem));
+                    let (kind, index) = match index.checked_sub(self.step.pairs.len()) {
+                        Some(index) => (CompareColumnKind::Value, index),
+                        None => (CompareColumnKind::Match, index),
+                    };
+                    return Some((name, CompareColumnPlace { kind, side, index }, problem));
                 }
             }
         }

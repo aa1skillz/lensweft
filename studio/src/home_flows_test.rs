@@ -110,7 +110,7 @@ fn drawn(body: Vec<Json>) -> Sketch {
 }
 
 fn body_at(path: &Path) -> Option<u64> {
-    look_at(path, Locale::En).seen.body
+    look_at(path, Locale::En, None).unwrap().seen.body
 }
 
 /// A run of the file in this place, as it is now.
@@ -460,6 +460,124 @@ fn the_reason_names_the_column_when_its_place_is_known() {
     assert_eq!(sketch.column_of(2, 0), Some("Status"));
     assert_eq!(sketch.column_of(3, 0), Some("Shop"));
     assert_eq!(sketch.column_of(1, 0), None);
+}
+
+/// Home reads the name from the file after reopening the list of runs.
+#[gpui::test]
+fn home_names_a_saved_compare_column_only_for_the_workflow_that_ran(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app);
+    let reference = |table, name| {
+        json!({
+            "table_id": table, "provider_id": "p", "schema_id": "s", "schema_revision": "r",
+            "column_id": format!("column_p_0000000000000001:{name}")
+        })
+    };
+    let text = json!({"kind": "text", "ignore_case": false});
+    let pair = |left, right| {
+        json!({
+            "left": reference("left", left), "right": reference("right", right),
+            "compare": {"left": text, "right": text, "ignore_spaces": false}
+        })
+    };
+    let mut price = pair("Price", "Total");
+    // This pair has distinct column identities from the match pair.
+    price["left"]["column_id"] = json!("column_p_0000000000000002:Price");
+    price["right"]["column_id"] = json!("column_p_0000000000000002:Total");
+    price["label"] = json!("Amount");
+    price["left_name"] = json!("Price A");
+    price["right_name"] = json!("Price B");
+    let draft = |id| {
+        let variable =
+            |id, scope| json!({"id": id, "name": id, "type": "DataTable", "scope": scope});
+        json!({
+            "schema_version": 1, "workflow_id": id, "name": id, "revision": 1,
+            "variables": [variable("left", "input"), variable("right", "input"), variable("out", "output")],
+            "resources": [], "subflows": [], "layout": {"positions": {}},
+            "body": [{
+                "id": "compare", "kind": "action", "action": "data.join", "version": 3,
+                "label": "Compare prices",
+                "inputs": {
+                    "left": {"kind": "variable", "id": "left"},
+                    "right": {"kind": "variable", "id": "right"},
+                    "options": {"kind": "literal", "value": {"type": "JSON", "value": {
+                        "pairs": [pair("Order", "Order ID")], "values": [price], "rows": "all",
+                        "status": {"name": "Status", "only_left": "Left", "only_right": "Right", "same": "Same"}
+                    }}}
+                },
+                "outputs": {"table": "out"}
+            }]
+        }).to_string()
+    };
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut rows = Vec::new();
+    let [same, changed, old] = ["same", "changed", "old"].map(|id| {
+        let path = dir.path().join(format!("{id}.lwflow"));
+        let wire = draft(id);
+        std::fs::write(&path, &wire).unwrap();
+        let body = body_at(&path).expect("an editable comparison workflow");
+        let place = place_of(&Id::new(id).unwrap(), &path);
+        let mut row = json!({
+            "workflow": id, "workflow_id": id, "workflow_place": place, "workflow_body": body,
+            "started": now - 1000, "duration": 0, "end": "failed", "step": [1, "Compare prices"],
+            "error": "column", "files": [], "more_files": 0, "folder": false,
+            "rows_read": null, "rows_made": null
+        });
+        if id != "old" {
+            row["compare_column"] = json!([1, 1, 0]);
+        }
+        if id == "changed" {
+            std::fs::write(&path, wire.replace(":Total", ":Renamed")).unwrap();
+            assert_ne!(body_at(&path), Some(body));
+        }
+        rows.push(row);
+        path
+    });
+    let folder = dir.path().join("log");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("run-log.json"),
+        json!({
+            "version": 1, "recording": true, "switched": 0, "cleared": 0, "runs": rows
+        })
+        .to_string(),
+    )
+    .unwrap();
+    at_home(&studio, cx, dir.path(), &[&same, &changed, &old], vec![]);
+    studio.read_with(cx, |s, _| {
+        let cards = s.known(s.home.as_ref().unwrap(), s.home_rows(""));
+        let card = |path: &Path| {
+            cards
+                .iter()
+                .find(|card| card.row == Row::File(path.into()))
+                .unwrap()
+        };
+        let unchanged = card(&same);
+        assert_eq!(
+            unchanged.why(Locale::En).as_deref(),
+            Some("Compare prices needs the column Total.")
+        );
+        assert_eq!(
+            unchanged.why(Locale::Vi).as_deref(),
+            Some("Compare prices cần cột Total.")
+        );
+        let edited = card(&changed);
+        assert!(
+            edited.line.starts_with("Changed since the last run"),
+            "{}",
+            edited.line
+        );
+        assert_eq!(edited.why(Locale::En), None);
+        assert!(
+            card(&old)
+                .why(Locale::En)
+                .unwrap()
+                .starts_with("Compare prices needs a column that")
+        );
+    });
 }
 
 fn numbers(beads: &[Bead]) -> Vec<(u32, u32)> {

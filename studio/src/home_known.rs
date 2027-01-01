@@ -135,13 +135,6 @@ impl Known {
         parts.join(", ")
     }
 
-    /// The column that was missing: the one at this place of the step that
-    /// stopped, from 0. Its name comes from the workflow and never from the list
-    /// of runs, so only while the workflow is what ran.
-    pub(super) fn column_at(&self, place: Option<usize>) -> Option<&str> {
-        self.sketch.column_of(self.stopped()?.0, place?)
-    }
-
     /// What was wrong there, with the name of the step.
     pub(super) fn why(&self, locale: Locale) -> Option<String> {
         let run = self.run.as_ref().filter(|_| self.failed())?;
@@ -151,8 +144,14 @@ impl Known {
             let now = self.sketch.name_of(step.number);
             now.unwrap_or(&step.name).to_owned()
         });
-        // The list of runs says no place yet, so the sentence stays general.
-        let column = self.column_at(None);
+        let (error, column) = match error {
+            Error::CompareColumn(place) => (
+                Error::Column,
+                self.stopped()
+                    .and_then(|(step, _)| self.sketch.compare_column_of(step, place)),
+            ),
+            error => (error, None),
+        };
         Some(match name {
             Some(name) => named(&name, error, column, &run.files.names, locale),
             None => run_list::reason(error, locale).to_owned(),
