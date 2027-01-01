@@ -295,7 +295,12 @@ impl Studio {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_color(rgb(theme.muted)).child(title))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-heading-{index}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .relative()
