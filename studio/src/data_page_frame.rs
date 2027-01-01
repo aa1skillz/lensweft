@@ -92,18 +92,36 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     };
     click(cx, "data-tab");
     capture("before-run", cx);
+    click(cx, "data-add-input");
+    cx.simulate_input("Delivery date");
+    settle(cx);
+    capture("add", cx);
+    keys(cx, "escape");
     studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
-    keys(cx, "ctrl-f5");
+    // Headless rendering owns a separate platform from TestAppContext's
+    // native dialog simulator. Use Studio's actual re-open path for this CSV.
+    let file = lensweft_runtime::SelectedFile::hold_up_to(
+        csv.to_str().unwrap().to_owned(),
+        1024 * 1024,
+        Arc::new(StopSignal::default().control()),
+        lensweft_wait::Deadline::after(Duration::from_secs(3)).unwrap(),
+    )
+    .unwrap()
+    .remember()
+    .unwrap();
+    let given = HashMap::from([(id("read"), dropped_run::GivenFile::Known(file))]);
+    studio.update_in(cx, |s, w, c| {
+        s.run_with(in_memory_run::Reach::All, None, Some(&given), w, c)
+    });
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
     click(cx, "runtime-v1-input-minimum");
     cx.simulate_input("500");
     settle(cx);
-    click(cx, "run-file-browse-0");
-    cx.simulate_path_prompt_response(|_| Some(vec![csv]));
-    settle(cx);
+
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
+    assert!(says(cx, "500"));
     click(cx, "runtime-v1-submit");
     for _ in 0..200 {
         if studio.read_with(cx, |s, _| s.last_report().is_some()) {
