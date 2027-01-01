@@ -347,7 +347,7 @@ impl ActionSearch {
     }
 
     pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
-        self.glass_field(locale.label(Msg::SearchActions), id)
+        self.quiet_glass_field(locale.label(Msg::SearchActions), id)
     }
 
     pub(crate) fn glass_field(&self, label: &'static str, id: &'static str) -> SearchField {

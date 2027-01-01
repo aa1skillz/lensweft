@@ -2398,7 +2398,16 @@ impl Studio {
                             )
                         })
                         .when(footer.width(extra + 3) + 156. <= room, |group| {
-                            group.children(self.direction_buttons(height, theme, cx))
+                            group.child(
+                                ui::parts::Parts::new(theme, ui::parts::Density::Compact)
+                                    .segments(
+                                        "canvas-direction",
+                                        self.locale.label(Msg::Source("Direction", "Hướng")),
+                                    )
+                                    .p(px(2.))
+                                    .gap(px(2.))
+                                    .children(self.direction_buttons(height - px(4.), theme, cx)),
+                            )
                         })
                         .children(toggle)
                         .child(
