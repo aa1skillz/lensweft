@@ -327,19 +327,23 @@ impl Studio {
                 .child(save_as::row(
                     locale,
                     Some(title),
-                    save_as::chip(
-                        name,
-                        (family, icon),
-                        ui.0,
-                        0.,
-                        div()
-                            .debug_selector(move || format!("r4-config-local-name-{index}"))
-                            .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                            .child(own.name.clone()),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .child(save_as::chip(
+                            name,
+                            (family, icon),
+                            ui.0,
+                            0.,
+                            div()
+                                .debug_selector(move || format!("r4-config-local-name-{index}"))
+                                .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
+                                .child(own.name.clone()),
+                        ))
+                        .children(self.result_switch(index, form, ui, cx)),
                     ui.0,
-                ))
-                .children(self.result_switch(index, form, ui, cx)),
+                )),
         )
     }
 
