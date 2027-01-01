@@ -7108,6 +7108,7 @@ impl Studio {
                                 variable
                                     .validate_set_variable_text_destination(output)
                                     .is_ok()
+                                    && !prior_text_picker::loop_item(draft, &variable.id)
                             })
                             .map(|variable| (variable.id.clone(), variable_label(variable, &names)))
                             .collect();
