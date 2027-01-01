@@ -264,6 +264,7 @@ impl Studio {
         let focus = form.path_browse.focus(index, row)?;
         let pick = form.path_browse.rows.get(index)?.as_ref()?.pick;
         let locale = self.locale;
+        let browse = title == BROWSE;
         // Short beside the editor; the dialog and the accessible name say which.
         let title = locale.label(title);
         let purpose = locale.label(pick.label());
@@ -284,7 +285,7 @@ impl Studio {
                             form_label(form.entry, row.field, locale)
                         ))
                         .px_2()
-                        .child(pick.icon().glyph(theme.ink))
+                        .when(browse, |button| button.child(pick.icon().glyph(theme.ink)))
                         .child(title)
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                             this.browse_path(index, &keyboard, w, c);

@@ -796,6 +796,7 @@ impl Studio {
         let button = Parts::new(self.theme(), Density::Compact)
             .state(state)
             .button(id, Button::Quiet, words, Some(Icon::Plus))
+            .when(id == "filter-add-rule", |button| button.px_0())
             .debug_selector(move || id.into())
             .track_focus(focus)
             .when(full.is_none(), |button| {
@@ -982,6 +983,13 @@ impl Studio {
         let trigger = field
             .debug_selector(move || selector)
             .track_focus(focus)
+            .when(
+                matches!(
+                    (&form.kind, choices.place),
+                    (Kind::Filter(_), Open::Rule(_, Part::Reading))
+                ),
+                |field| field.h(px(metrics::ROW_COMPACT)),
+            )
             .when(
                 !open
                     && matches!(

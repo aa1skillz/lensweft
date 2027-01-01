@@ -40,7 +40,7 @@ pub(super) fn graph(
     {
         return Some(graph.into_any_element());
     }
-    result.map(|words| headline(words, parts.theme).into_any_element())
+    result.map(|words| headline(words, parts.theme).pt(px(12.)).into_any_element())
 }
 
 fn headline(words: String, theme: Theme) -> Div {
@@ -288,7 +288,7 @@ impl RenderOnce for Distribution {
             .flex()
             .flex_col()
             .gap_2()
-            .child(headline(caption, self.theme).pt_2())
+            .child(headline(caption, self.theme).pt(px(12.)))
             .child(
                 div()
                     .id("filter-threshold")

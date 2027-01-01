@@ -724,6 +724,12 @@ impl TextInput {
         self.stage_number = Some(size);
     }
 
+    /// A stage editor can stand at the same Tab stop as its bound draft.
+    pub(crate) fn at_stage_focus(mut self, focus: FocusHandle) -> Self {
+        self.focus_handle = focus;
+        self
+    }
+
     fn remember_stage_edit(&mut self) {
         if self.stage.is_none() || self.is_composing() {
             return;

@@ -13,6 +13,7 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "data.sort" => Icon::Sort,
         "data.group" => Icon::Group,
         "data.join" => Icon::Combine,
+        "pdf.extract_pages" => Icon::CopyFile,
         "text.trim" => Icon::Trim,
         "text.replace" => Icon::Replace,
         "text.regex" => Icon::Regex,

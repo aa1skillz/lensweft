@@ -570,7 +570,18 @@ impl Studio {
 
         let questions = rules::operators(rule.compare, rule.operator);
         let compare = rule.compare;
-        let words = |operator| SharedString::from(operator_words(operator, compare, locale));
+        let is_filter = matches!(&form.kind, Kind::Filter(_));
+        let words = |operator| {
+            SharedString::from(match (is_filter, locale, compare, operator) {
+                (true, Locale::En, CellCompare::Number(_), RuleOperator::Less) => "less than",
+                (true, Locale::En, CellCompare::Number(_), RuleOperator::AtMost) => "at most",
+                (true, Locale::En, CellCompare::Number(_), RuleOperator::Greater) => "more than",
+                (true, Locale::En, CellCompare::Number(_), RuleOperator::AtLeast) => "at least",
+                (true, Locale::En, _, RuleOperator::Between) => "between",
+                (true, Locale::En, _, RuleOperator::OneOf) => "is one of",
+                _ => operator_words(operator, compare, locale),
+            })
+        };
         let operator = Choices {
             place: Open::Rule(key, Part::Operator),
             id: id("operator"),
@@ -611,7 +622,6 @@ impl Studio {
         let several = rule.values.len() > 1;
         let beside = (!several).then(|| values.next()).flatten();
         let below: Vec<_> = values.collect();
-        let is_filter = matches!(&form.kind, Kind::Filter(_));
         let fields = if is_filter {
             div()
                 .flex()

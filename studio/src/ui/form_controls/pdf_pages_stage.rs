@@ -6,6 +6,107 @@ use crate::ui::{
     parts::{Button as PartButton, Density, Parts},
 };
 use crate::{studio::commands, style::Family};
+use gpui::RenderOnce;
+
+#[derive(IntoElement)]
+struct PageEntry {
+    bound: Entity<TextInput>,
+    locale: Locale,
+    theme: Theme,
+}
+
+struct RangeDraft {
+    input: Entity<TextInput>,
+    refused: Option<String>,
+}
+
+impl RenderOnce for PageEntry {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            bound,
+            locale,
+            theme,
+        } = self;
+        let id: SharedString = format!("pdf-page-entry-{:?}-{locale:?}", bound.entity_id()).into();
+        let focus = bound.read(cx).focus_handle(cx);
+        let draft = window.use_keyed_state(id, cx, |_, cx| RangeDraft {
+            input: cx.new(|cx| {
+                let mut input = TextInput::new(
+                    theme,
+                    "7, 9–12",
+                    locale.label(Msg::Source("Add pages", "Thêm trang")),
+                    cx,
+                )
+                .at_stage_focus(focus.clone())
+                .for_a_form(0.);
+                input.stage_ink(crate::input::StageInk::Plain);
+                input
+            }),
+            refused: None,
+        });
+        let input = draft.read(cx).input.clone();
+        let rejected = draft.read(cx).refused.as_deref() == Some(input.read(cx).value().trim());
+        div()
+            .id("pdf-range-entry")
+            .debug_selector(|| "pdf-range-entry".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_key_down(move |event, window, cx| {
+                let key = &event.keystroke;
+                if key.key != "enter"
+                    || key.modifiers != gpui::Modifiers::default()
+                    || key.is_ime_in_progress()
+                    || !focus.is_focused(window)
+                {
+                    return;
+                }
+                let entry = draft.read(cx).input.clone();
+                if entry.read(cx).is_composing() {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                let value = entry.read(cx).value().trim().to_owned();
+                if value.is_empty() {
+                    return;
+                }
+                let before = bound.read(cx).value().trim();
+                let joined = if before.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{before}\n{value}")
+                };
+                if typed_editors::pdf_page_lines(&joined).is_ok() {
+                    bound.update(cx, |input, cx| {
+                        input.replace_stage_value(&joined, window, cx)
+                    });
+                    entry.update(cx, |input, cx| input.restore_value("", window, cx));
+                    draft.update(cx, |draft, cx| {
+                        draft.refused = None;
+                        cx.notify();
+                    });
+                } else {
+                    draft.update(cx, |draft, cx| {
+                        draft.refused = Some(value);
+                        cx.notify();
+                    });
+                }
+            })
+            .child(div().w(px(104.)).child(input))
+            .when(rejected, |entry| {
+                entry.child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.danger))
+                        .child(locale.label(Msg::Source(
+                            "Add distinct pages or ranges.",
+                            "Thêm trang hoặc khoảng trang khác nhau.",
+                        ))),
+                )
+            })
+    }
+}
 
 pub(super) fn render(
     studio: &Studio,
@@ -50,7 +151,9 @@ pub(super) fn render(
             .flex()
             .flex_col()
             .gap_1()
-            .child(parts.caption(label))
+            .when(at != 0 || value.is_empty(), |field| {
+                field.child(parts.caption(label))
+            })
             .child(
                 div()
                     .flex()
@@ -81,7 +184,7 @@ pub(super) fn render(
     let parsed =
         (!text.is_composing() && !raw.is_empty()).then(|| typed_editors::pdf_page_lines(raw));
     let tone = theme.tone(Family::File);
-    let mut chips = div().flex().flex_wrap().gap_1();
+    let mut chips = div().flex().flex_wrap().items_center().gap_1();
     if let Some(Ok(list)) = &parsed {
         for (at, &page) in list.pages().iter().take(12).enumerate() {
             let field = pages.clone();
@@ -167,7 +270,8 @@ pub(super) fn render(
         .map(|list| {
             let count = locale.quantity(list.pages().len());
             match locale {
-                Locale::En => format!("{count} selected"),
+                Locale::En if list.pages().len() == 1 => format!("{count} page"),
+                Locale::En => format!("{count} pages"),
                 Locale::Vi => format!("Đã chọn {count} trang"),
             }
         });
@@ -178,7 +282,7 @@ pub(super) fn render(
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(18.))
             .child(file(0, source, say("PDF file", "Tệp PDF")))
             .child(
                 div()
@@ -190,11 +294,15 @@ pub(super) fn render(
                             .text_size(px(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(tone.ink))
+                            .py(px(4.))
                             .child(count)
                     }))
                     .child(parts.caption(say("Pages in this order", "Thứ tự trang")))
-                    .child(chips)
-                    .child(pages.clone())
+                    .child(chips.child(PageEntry {
+                        bound: pages.clone(),
+                        locale,
+                        theme,
+                    }))
                     .children(errors.at("pages").or_else(|| {
                         matches!(parsed, Some(Err(_))).then(|| {
                             div()
@@ -280,7 +388,6 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         assert_eq!(form.entry.id, "pdf.extract_pages");
         for (row, words) in [
             (0, r"C:\Orders\Purchase orders 2026.pdf"),
-            (1, "2, 4–6, 9"),
             (2, r"C:\Orders\Selected pages.pdf"),
         ] {
             form.rows[row]
@@ -288,16 +395,22 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
                 .unwrap()
                 .update(c, |text, c| text.restore_value(words, w, c));
         }
-        if form.rows[3].index == 0 {
-            w.focus(&form.rows[3].focus, c);
-            form.reveal_focus(w, c);
-        }
+        w.focus(&form.rows[1].literal().unwrap().focus_handle(c), c);
+        form.reveal_focus(w, c);
         c.notify();
     });
     draw(cx);
     assert!(cx.debug_bounds("pdf-pages-stage").is_some());
+    assert!(cx.debug_bounds("pdf-range-entry").is_some());
+    cx.simulate_input("2, 4–6");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.simulate_input("9");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
     if cx.debug_bounds("pdf-extract-collision-policy").is_some() {
-        cx.simulate_keystrokes("space");
+        let policy = cx.debug_bounds("pdf-extract-collision-policy").unwrap();
+        cx.simulate_click(policy.center(), Modifiers::default());
         draw(cx);
     }
     studio.read_with(cx, |s, cx| {
