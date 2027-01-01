@@ -4,8 +4,13 @@ use super::*;
 #[gpui::test]
 fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
-    let _renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
     let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+        cx.simulate_resize(size(px(1440.), px(900.)));
+    }
     let directory = tempfile::tempdir().unwrap();
     let csv = directory.path().join("orders.csv");
     std::fs::write(
@@ -82,6 +87,8 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
             }
         }
     };
+    assert!(cx.debug_bounds("data-item-orders").is_some());
+    assert!(cx.debug_bounds("data-detail").is_none());
     capture("panel", cx);
     look_at(cx, "data-item-orders");
     capture("chosen", cx);

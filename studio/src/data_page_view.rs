@@ -514,11 +514,7 @@ impl Studio {
             .border_l_1()
             .border_color(rgb(theme.border))
             .pl_3();
-        let sample = |Sample {
-                          name,
-                          ty,
-                          value: cell,
-                      }: Sample| {
+        let sample = |Sample { name, ty, value }: Sample| {
             let tile = variables::type_tile(ty);
             div()
                 .flex()
@@ -528,11 +524,13 @@ impl Studio {
                 .pr_2()
                 .child(tile.icon.glyph(theme.tone(tile.family).ink).size(px(15.)))
                 .child(div().flex_1().min_w_0().truncate().child(name))
-                .when_some(cell, |row, value| {
+                .when_some(value, |row, value| {
                     row.child(
                         div()
                             .min_w_0()
-                            .max_w(relative(0.45))
+                            .w(px(80.))
+                            .max_w(relative(0.48))
+                            .when(crate::ui::rows::is_number(&value), |v| v.text_right())
                             .truncate()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(theme.muted))
@@ -1041,6 +1039,11 @@ impl Studio {
             .as_ref()
             .map(|id| self.first_data_row(id, shown))
             .unwrap_or_default();
+        let title = match (locale, width) {
+            (Locale::En, 1) => "1 column".to_owned(),
+            (Locale::En, _) => format!("{} columns", locale.quantity(width)),
+            (Locale::Vi, _) => format!("{} cột", locale.quantity(width)),
+        };
         div()
             .id("data-column-list")
             .debug_selector(|| "data-column-list".into())
@@ -1050,7 +1053,7 @@ impl Studio {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .child(heading(say(locale, "Columns", "Cột"), theme).pt_2().pb_1())
+            .child(heading(title, theme).pt_2().pb_1())
             .children(
                 (0..shown).map(|at| self.data_column(page, at, shown, samples.get(at), theme, cx)),
             )
@@ -1140,10 +1143,10 @@ impl Studio {
             true => name.clone(),
             false => format!("{name}. {words}"),
         };
-        let short = match sample.and_then(|s| s.value.as_ref()) {
-            Some(value) if !wrong && !value.is_empty() => value.clone(),
-            _ => short,
-        };
+        let cell = sample
+            .and_then(|s| s.value.as_ref())
+            .filter(|v| !wrong && !v.is_empty());
+        let short = cell.cloned().unwrap_or(short);
         let row = button_base(theme, ("data-column", at))
             .debug_selector(move || format!("data-column-{at}"))
             .role(Role::ListItem)
@@ -1175,6 +1178,11 @@ impl Studio {
                 div()
                     .flex_none()
                     .max_w(relative(0.6))
+                    .when_some(cell, |v, value| {
+                        v.w(px(80.))
+                            .max_w(relative(0.48))
+                            .when(crate::ui::rows::is_number(value), |v| v.text_right())
+                    })
                     .truncate()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(if wrong { theme.danger } else { theme.muted }))
@@ -1233,7 +1241,7 @@ impl Studio {
         let mut around = div().flex().flex_col().min_w_0();
         let mut parts = [
             (
-                say(locale, "Comes from", "Đến từ"),
+                say(locale, "From", "Từ"),
                 uses.map(|uses| &uses.writers),
                 "data-from",
             ),
@@ -1272,9 +1280,10 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
                         .child(
                             div()
+                                .w(px(54.))
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(words),
@@ -1320,12 +1329,19 @@ impl Studio {
             .min_h(px(ITEM))
             .w_full()
             .flex_none()
-            .px(px(8.))
-            .ml(px(-8.))
-            .gap_2()
+            .px_1()
+            .ml(px(-4.))
+            .gap_1()
             .hover(move |row| row.bg(rgb(theme.hover)))
             .child(tile)
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(rgb(theme.accent))
+                    .child(name),
+            )
             .child(
                 div()
                     .flex_none()
