@@ -14,7 +14,10 @@ pub(super) fn profile(id: &str, version: u32) -> Mounted {
         ("system.confirm", 2) => Mounted(&["message"]),
         ("system.notify", 1) => Mounted(&["title", "message"]),
         ("system.log", 1) => Mounted(&["message"]),
-        _ => Mounted::default(),
+        _ => lensweft_editor::scalar_ops::ScalarOperation::from_identity(id, version)
+            .filter(|op| *op != lensweft_editor::scalar_ops::ScalarOperation::Compare)
+            .map(|op| Mounted(op.input_keys()))
+            .unwrap_or_default(),
     }
 }
 

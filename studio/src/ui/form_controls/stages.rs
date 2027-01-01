@@ -65,7 +65,7 @@ pub(super) fn render(
     };
     let view = match stage_for(form.entry.id, form.entry.version) {
         Stage::TextChange => text_change::render(&ui),
-        Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
+        Stage::Scalar => scalar_stage::render(&ui),
         Stage::Date => {
             let Some(date) = &form.date_stage else {
                 return (None, Mounted::default());

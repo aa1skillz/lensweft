@@ -57,7 +57,8 @@ pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
         ) => Stage::TextChange,
         (
             "boolean.and" | "boolean.or" | "boolean.not" | "number.add" | "number.subtract"
-            | "number.multiply" | "number.divide" | "number.remainder",
+            | "number.multiply" | "number.divide" | "number.remainder" | "number.min"
+            | "number.max" | "number.abs" | "number.negate" | "number.clamp",
             1,
         ) => Stage::Scalar,
         ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
