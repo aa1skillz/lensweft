@@ -53,6 +53,7 @@ impl Studio {
         let mut ids = Vec::with_capacity(steps.len());
         let mut seen = false;
         let live = self.run_goes_on();
+        let stop = self.canvas_stop_id();
         for node in steps {
             let id = node.id();
             let mark = if live {
@@ -62,6 +63,8 @@ impl Studio {
                     Some(RunningMark::Done) => Some(theme.success),
                     None => None,
                 }
+            } else if stop == Some(id) {
+                Some(theme.muted)
             } else {
                 match self.run_terminal_mark(id) {
                     Some(TerminalMark::Completed) => Some(theme.success),

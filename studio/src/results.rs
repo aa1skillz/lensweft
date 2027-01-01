@@ -1676,29 +1676,17 @@ impl Studio {
     }
 }
 
-#[cfg(test)]
-mod table_preview_tests {
-    use super::*;
-    #[test]
-    fn step_preview_names_the_retained_extent_and_text_limit_in_both_languages() {
-        let en = preview_limits(Locale::En, 5, 100_000, 20, 40);
-        let vi = preview_limits(Locale::Vi, 5, 100_000, 20, 40);
-        assert!(
-            en.contains("Step preview")
-                && en.contains("First 5 of 100,000 rows")
-                && en.contains("20 of 40 columns")
-        );
-        assert!(
-            vi.contains("Xem trước bước")
-                && vi.contains("5 hàng đầu trong 100.000 hàng")
-                && vi.contains("20 cột đầu trong 40 cột")
-        );
-        assert!(en.contains("100 characters") && vi.contains("100 ký tự"));
-        assert!(en.contains('…') && vi.contains('…'));
-    }
-}
-
 impl Studio {
+    pub(super) fn canvas_stop_id(&self) -> Option<&Id> {
+        if self.run_goes_on() {
+            return None;
+        }
+        let report = &self.current_results()?.report;
+        let last = report.events.last()?;
+        (report.terminal == Terminal::WorkflowStopped && last.phase == Phase::Completed)
+            .then_some(&last.node)
+    }
+
     pub(super) fn canvas_elapsed(&self) -> Option<String> {
         if self.run_goes_on() {
             return self.toolbar_run_time();
@@ -1717,11 +1705,7 @@ impl Studio {
         let id = node.id();
         let say = |en, vi| self.locale.label(Msg::Source(en, vi)).to_owned();
         let mark = results.summary.terminal_mark(id);
-        let stop = report.terminal == Terminal::WorkflowStopped
-            && report
-                .events
-                .last()
-                .is_some_and(|e| &e.node == id && e.phase == Phase::Completed);
+        let stop = self.canvas_stop_id() == Some(id);
         let skipped = matches!(mark, Some(TerminalMark::NotTaken))
             || (report.terminal == Terminal::WorkflowStopped
                 && results.until.is_none()
@@ -1794,5 +1778,27 @@ impl Studio {
         if let Some(results) = self.results.as_mut().filter(|r| r.identity == identity) {
             results.card_times = times;
         }
+    }
+}
+
+#[cfg(test)]
+mod table_preview_tests {
+    use super::*;
+    #[test]
+    fn step_preview_names_the_retained_extent_and_text_limit_in_both_languages() {
+        let en = preview_limits(Locale::En, 5, 100_000, 20, 40);
+        let vi = preview_limits(Locale::Vi, 5, 100_000, 20, 40);
+        assert!(
+            en.contains("Step preview")
+                && en.contains("First 5 of 100,000 rows")
+                && en.contains("20 of 40 columns")
+        );
+        assert!(
+            vi.contains("Xem trước bước")
+                && vi.contains("5 hàng đầu trong 100.000 hàng")
+                && vi.contains("20 cột đầu trong 40 cột")
+        );
+        assert!(en.contains("100 characters") && vi.contains("100 ký tự"));
+        assert!(en.contains('…') && vi.contains('…'));
     }
 }
