@@ -345,13 +345,13 @@ fn only_explicit_text_command_changes_history_and_rejects_stale_target() {
 }
 
 #[test]
-fn hero_shortcut_and_text_remain_independent() {
+fn search_shortcut_and_code_draft_remain_independent() {
     use gpui::{Context, KeyBinding};
-    use herogpui_components::{Input as HeroInput, InputState as HeroState};
+    use gpui_component::input::{Input as SearchInput, InputState as SearchState};
 
     gpui::actions!(authoring, [SearchCommands]);
     struct Host {
-        hero: Entity<HeroState>,
+        search: Entity<SearchState>,
         draft: CodeDraft,
         searches: usize,
     }
@@ -361,7 +361,7 @@ fn hero_shortcut_and_text_remain_independent() {
                 .size_full()
                 .key_context("Studio")
                 .on_action(cx.listener(|this, _: &SearchCommands, _, _| this.searches += 1))
-                .child(HeroInput::new(&self.hero).full_width())
+                .child(SearchInput::new(&self.search))
                 .child(
                     self.draft
                         .view(Locale::En, metrics::ROW_COMPACT, |_, _, _| {
@@ -373,29 +373,28 @@ fn hero_shortcut_and_text_remain_independent() {
     let mut app = TestAppContext::single();
     app.update(|cx| {
         gpui_component::init(cx);
-        herogpui_theme::ThemeProvider::init(cx);
         cx.bind_keys([KeyBinding::new("ctrl-k", SearchCommands, Some("Studio"))]);
     });
     let initial = Source::Code(Language::JavaScript, "one".into());
     let (host, cx) = app.add_window_view(|w, cx| {
-        let hero = cx.new(|cx| HeroState::new(cx));
+        let search = cx.new(|cx| SearchState::new(w, cx));
         let draft = CodeDraft::open(&initial, w, cx).unwrap();
         draft.focus(w, cx);
         Host {
-            hero,
+            search,
             draft,
             searches: 0,
         }
     });
     draw(cx);
     cx.simulate_keystrokes("ctrl-k");
-    cx.update(|w, cx| w.focus(&host.read(cx).hero.focus_handle(cx), cx));
+    cx.update(|w, cx| w.focus(&host.read(cx).search.focus_handle(cx), cx));
     draw(cx);
     cx.simulate_input("abc");
     cx.simulate_keystrokes("backspace ctrl-k");
     host.read_with(cx, |f, cx| {
         assert_eq!(f.searches, 2);
-        assert_eq!(f.hero.read(cx).value(), "ab");
+        assert_eq!(f.search.read(cx).value(), "ab");
         assert_eq!(f.draft.apply(cx), Ok(initial));
     });
 }

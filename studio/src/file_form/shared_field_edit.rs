@@ -1,6 +1,5 @@
 //! One saved, directed field across a pinned selection.
 use super::*;
-use crate::ui::parts::{Density, Parts};
 use lensweft_editor::{
     BrowserLocator, DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS, TargetRef,
     workflow::DraftEditError,
@@ -17,7 +16,6 @@ const NO_SHARED: Msg = Msg::Source(
 pub(super) fn scroll_body(
     fields: Stateful<Div>,
     scroll: &ScrollHandle,
-    theme: Theme,
     cx: &Context<Studio>,
 ) -> Div {
     let overflow = scroll.max_offset().y >= px(1.);
@@ -38,12 +36,13 @@ pub(super) fn scroll_body(
                     .top_0()
                     .bottom_0()
                     .right_0()
-                    .w(px(8.))
+                    .w(px(crate::ui::SCROLLBAR_GUTTER))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .child(
-                        Parts::new(theme, Density::Compact)
-                            .scrollbar("shared-field-thumb".into(), scroll.clone()),
-                    ),
+                    .child(crate::ui::scrollbar(
+                        "shared-field-thumb",
+                        gpui_component::scroll::ScrollbarAxis::Vertical,
+                        scroll,
+                    )),
             )
         })
         .child(

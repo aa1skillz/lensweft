@@ -88,11 +88,11 @@ impl ActionPreview {
             input: input.focus_handle(cx),
             library_search: library_caller.as_ref().map(|_| LibraryFieldsOrigin {
                 search: studio.library_search.focus_handle(cx),
-                query: studio.library_search.value(cx).to_owned(),
+                query: studio.library_search.value(cx).to_string(),
                 show_all: studio.library_show_all,
             }),
             caller: library_caller.unwrap_or_else(|| picker.result_focus(entry).clone()),
-            query: input.value(cx).to_owned(),
+            query: input.value(cx).to_string(),
             group: picker.filter.group,
             show_all: picker.show_all,
             locale: picker.filter.locale,

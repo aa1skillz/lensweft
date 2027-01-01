@@ -217,7 +217,7 @@ impl Settings {
         }
     }
 
-    // Sample only the staged values. Keep the dialog, Kit and Hero on the
+    // Sample only the staged values. Keep the dialog and Kit on the
     // committed appearance until Apply, including the language of Cancel.
     fn appearance_sample(&self) -> gpui::Div {
         let (theme, icon, mode) = if self.dark {
