@@ -265,11 +265,13 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
 }
 
 #[allow(dead_code, reason = "shared runtime test fixtures")]
-#[path = "../../../crates/lensweft-runtime/tests/support/tables.rs"]
-mod tables;
+mod tables {
+    include!("../../../crates/lensweft-runtime/tests/support/tables.rs");
+}
 #[allow(dead_code, reason = "shared runtime test fixtures")]
-#[path = "../../../crates/lensweft-runtime/tests/support/typed.rs"]
-mod typed;
+mod typed {
+    include!("../../../crates/lensweft-runtime/tests/support/typed.rs");
+}
 
 fn table_consumer(action: &str, version: u32) -> Value {
     use tables::*;
