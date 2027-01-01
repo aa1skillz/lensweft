@@ -306,6 +306,23 @@ impl FieldEditor {
         })
     }
 
+    pub(crate) fn number_focus(&self, cx: &App) -> FocusHandle {
+        let Editor::Number { input, .. } = &self.editor else {
+            unreachable!()
+        };
+        input.focus_handle(cx)
+    }
+
+    pub(crate) fn set_number(&mut self, days: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Editor::Number { input, .. } = &self.editor
+            && !input.read(cx).is_composing()
+        {
+            input.update(cx, |input, cx| {
+                input.replace_all(days.to_string(), window, cx)
+            });
+        }
+    }
+
     fn words(&self, en: &'static str, vi: &'static str) -> &'static str {
         match self.field.locale {
             Locale::En => en,
@@ -636,21 +653,23 @@ impl Render for FieldEditor {
                 .when(f.error.is_some(), |this| this.border_color(rgb(t.danger)))
                 .child(self.literal(t, cx)),
         )
-        .child(
-            div()
-                .w(px(32.))
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .when(
-                    self.source.focus_handle(cx).is_focused(window)
-                        && window.last_input_was_keyboard(),
-                    |this| this.border_1().border_color(rgb(t.focus)),
-                )
-                .flex_none()
-                .child(self.select(&self.source, true)),
-        )
+        .when(!f.earlier.is_empty(), |root| {
+            root.child(
+                div()
+                    .w(px(32.))
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .when(
+                        self.source.focus_handle(cx).is_focused(window)
+                            && window.last_input_was_keyboard(),
+                        |this| this.border_1().border_color(rgb(t.focus)),
+                    )
+                    .flex_none()
+                    .child(self.select(&self.source, true)),
+            )
+        })
     }
 }
 
 #[cfg(test)]
 #[path = "gallery.rs"]
-mod gallery;
+pub(crate) mod gallery;

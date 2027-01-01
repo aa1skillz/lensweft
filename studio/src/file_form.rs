@@ -2801,6 +2801,7 @@ pub(super) struct BindingForm {
     saved_local: Option<saved_local_ui::SavedLocal>,
     /// Set while a Properties row, not the dialog, shows this form.
     inline: Option<Box<inline_edit::Visit>>,
+    date_stage: Option<stages::DateStage>,
     typed_data: Vec<gpui::Subscription>,
     /// The field whose list is open.
     open: Option<usize>,
@@ -3315,6 +3316,9 @@ impl BindingForm {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
+        if self.date_stage.as_ref().is_some_and(|s| s.composing(cx)) {
+            return true;
+        }
         if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
             return local.name.read(cx).is_composing();
         }
@@ -3444,6 +3448,11 @@ impl BindingForm {
     /// What takes the keyboard in one row, in its order.
     fn row_controls(&self, index: usize, row: &Row, cx: &App) -> Vec<FocusHandle> {
         let mut controls = Vec::new();
+        if let Some(stage) = &self.date_stage
+            && index == 1
+        {
+            return vec![stage.number_focus(cx)];
+        }
         if let Some(web) = &row.web_connection {
             controls.extend(web.controls(row));
             return controls;
@@ -3660,6 +3669,10 @@ impl BindingForm {
             .filter(|_| self.path_browse.has_file_rows(index))
         {
             window.focus(focus, cx);
+        } else if let Some(stage) = &self.date_stage
+            && index == 1
+        {
+            window.focus(&stage.number_focus(cx), cx);
         } else if let Some(input) = row.literal() {
             window.focus(&input.focus_handle(cx), cx);
         } else if row.has_choices() {
@@ -7677,6 +7690,7 @@ impl Studio {
             reveal_control: Rc::default(),
             saved_local,
             inline: None,
+            date_stage: None,
             typed_data: Vec::new(),
             open: None,
         };
@@ -7707,6 +7721,7 @@ impl Studio {
                 .for_each(|row| row.start_with_usual(cx));
         }
         form.watch_for_data(window, cx);
+        form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
             for input in form.rows.iter().filter_map(|row| row.input.as_ref()) {
                 input.entity().update(cx, |input, _| input.grow_with_text());
@@ -9232,6 +9247,10 @@ impl Studio {
             body = body.children(stages::render(form, locale, theme, cx));
         }
         for (i, row) in form.rows.iter().enumerate() {
+            if form.date_stage.is_some() && i < 3 {
+                body = body.child(div().hidden());
+                continue;
+            }
             let offered = match lists {
                 true => self.offered(form, i, locale),
                 false => Vec::new(),

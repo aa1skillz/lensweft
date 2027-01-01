@@ -5,34 +5,274 @@ use crate::ui::form_controls::{Stage, stage_for};
 
 pub(super) fn render(
     form: &BindingForm,
-    _locale: Locale,
+    locale: Locale,
     theme: Theme,
     cx: &Context<Studio>,
 ) -> Option<AnyElement> {
     match stage_for(form.entry.id, form.entry.version) {
-        Stage::Date if form.entry.id == "date.add" => {
-            let literal = |key: &str| {
-                form.rows
-                    .iter()
-                    .find(|row| row.field.key == key && row.field.role == FieldRole::Input)?
-                    .literal()
-                    .map(|input| input.read(cx).value())
-            };
-            let day = lensweft_editor::Date::from_wire(literal("value")?)?;
-            let amount = literal("amount")?.parse().ok()?;
-            if literal("unit")? != "day" {
-                return None;
-            }
-            let result = day.checked_add_days(amount)?;
-            Some(
-                div()
-                    .flex_none()
-                    .text_size(px(22.))
-                    .text_color(rgb(theme.ink))
-                    .child(format!("{day} → {result}"))
-                    .into_any_element(),
-            )
-        }
+        Stage::Date => Some(form.date_stage.as_ref()?.view(locale, theme, cx)),
         _ => None,
     }
+}
+use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
+use gpui_component::{
+    Sizable,
+    calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher},
+};
+use kit_jiff::civil::{self, Weekday};
+
+pub(super) struct DateStage {
+    calendar: Entity<CalendarState>,
+    number: Entity<FieldEditor>,
+    day: Entity<TextInput>,
+    amount: Entity<TextInput>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+impl DateStage {
+    pub(super) fn mount(
+        form: &BindingForm,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        if !one_field::lists()
+            || !ui::studio_kit_ready(cx)
+            || form.batch.is_some()
+            || stage_for(form.entry.id, form.entry.version) != Stage::Date
+            || form.entry.id != "date.add"
+        {
+            return None;
+        }
+        let [date, count, unit, ..] = form.rows.as_slice() else {
+            return None;
+        };
+        if date.field.key != "value"
+            || count.field.key != "amount"
+            || !unit.goes_without_saying(cx)
+            || !date.choices.is_empty()
+            || !count.choices.is_empty()
+        {
+            return None;
+        }
+        let day = date.literal()?.clone();
+        let amount = count.literal()?.clone();
+        let initial = day.read(cx).value().parse().ok();
+        let calendar = cx.new(|cx| {
+            let mut state = CalendarState::new(window, cx)
+                .disabled_matcher(Matcher::custom(|d| d.year() < 1))
+                .year_range((1, 10_000));
+            state.set_date(Date::Single(initial), window, cx);
+            state
+        });
+        let literal = Literal::Number {
+            value: amount.read(cx).value().parse().ok(),
+            unit: locale.label(Msg::Source("days", "ngày")).into(),
+        };
+        let spec = Spec {
+            id: "date-add-amount".into(),
+            label: form_label(form.entry, count.field, locale).into(),
+            example: "".into(),
+            locale,
+            disabled: false,
+            error: None,
+            earlier: vec![],
+            selected: None,
+        };
+        let number = cx.new(|cx| FieldEditor::new(spec, literal, window, cx));
+        let target = day.clone();
+        let selected = cx.subscribe_in(
+            &calendar,
+            window,
+            move |_, _, event: &CalendarEvent, window, cx| {
+                if let CalendarEvent::Selected(Date::Single(Some(date))) = event {
+                    target.update(cx, |text, cx| {
+                        text.restore_value(&date.to_string(), window, cx)
+                    });
+                    cx.notify();
+                }
+            },
+        );
+        let state = calendar.clone();
+        let typed = cx.observe_in(&day, window, move |_, input, window, cx| {
+            let date = input.read(cx).value().parse().ok();
+            if state.read(cx).date().start() != date {
+                state.update(cx, |state, cx| {
+                    state.set_date(Date::Single(date), window, cx)
+                });
+            }
+            cx.notify();
+        });
+        let target = amount.clone();
+        let changed = cx.observe_in(&number, window, move |_, number, window, cx| {
+            if let Some(FieldDraft::Number(text)) = number.read(cx).draft(cx)
+                && target.read(cx).value() != text.as_ref()
+            {
+                target.update(cx, |input, cx| input.restore_value(&text, window, cx));
+                cx.notify();
+            }
+        });
+        Some(Self {
+            calendar,
+            number,
+            day,
+            amount,
+            _subscriptions: vec![selected, typed, changed],
+        })
+    }
+
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.number.read(cx).draft(cx).is_none()
+    }
+
+    pub(super) fn number_focus(&self, cx: &App) -> FocusHandle {
+        self.number.read(cx).number_focus(cx)
+    }
+
+    fn view(&self, locale: Locale, theme: Theme, cx: &Context<Studio>) -> AnyElement {
+        let day = lensweft_editor::Date::from_wire(self.day.read(cx).value());
+        let result = day.and_then(|date| {
+            let amount = self.amount.read(cx).value().parse().ok()?;
+            date.checked_add_days(amount)
+        });
+        let format = |day: lensweft_editor::Date| {
+            let (y, m, d) = day.components();
+            civil::date(y as i16, m as i8, d as i8)
+                .strftime("%d/%m/%Y")
+                .to_string()
+        };
+        div()
+            .id("date-add-stage")
+            .key_context(ui::KIT_SURFACE)
+            .debug_selector(|| "date-add-stage".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().w(px(122.)).child(self.day.clone()))
+                    .child(div().text_color(rgb(theme.muted)).child("→"))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.run))
+                            .child(result.map(format).unwrap_or_else(|| "—".to_owned())),
+                    ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    Calendar::new(&self.calendar)
+                        .small()
+                        .first_day_of_week(Weekday::Monday)
+                        .border_0()
+                        .p_0(),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().w(px(150.)).child(self.number.clone()))
+                    .children([7, 30, 90].map(|days| {
+                        let number = self.number.clone();
+                        button(theme, ("date-offset", days as usize))
+                            .px_2()
+                            .aria_label(format!(
+                                "{} {days}",
+                                locale.label(Msg::Source("Days to add", "Số ngày thêm"))
+                            ))
+                            .child(format!("+{days}"))
+                            .on_click(move |_, window, cx| {
+                                number.update(cx, |editor, cx| editor.set_number(days, window, cx))
+                            })
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[gpui::test]
+fn mounted_date_stage(app: &mut gpui::TestAppContext) {
+    use crate::ui::form_controls::field::gallery::{draw, renderer};
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let _renderer = renderer(app);
+    app.update(|cx| {
+        ui::init_studio_kit(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
+    let (studio, cx) =
+        app.add_window_view(|window, cx| Studio::with_preferences(window, cx, Err(())));
+    cx.simulate_scale_factor_change(1.);
+    cx.simulate_resize(gpui::size(px(1366.), px(720.)));
+    let Ok(OpenedWorkflow::Editable(flow)) =
+        decode(include_bytes!("../../fixtures/order-check.lwflow"))
+    else {
+        panic!()
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.home = None;
+        s.locale = Locale::En;
+        s.replace_document(
+            Document::Editable(Box::new(Draft::new(flow))),
+            "Order check",
+            w,
+            c,
+        );
+        w.activate_window();
+        c.notify();
+    });
+    draw(cx);
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new("b").unwrap());
+        let target = draft.target_after_selection();
+        s.stage_entry(
+            crate::catalog::registered_entry("date.add", 1).unwrap(),
+            target,
+            w,
+            c,
+        );
+    });
+    draw(cx);
+    let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    cx.simulate_input("2027-01-15");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("30");
+    draw(cx);
+    for dark in [false, true] {
+        studio.update(cx, |s, c| {
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        draw(cx);
+        if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+            let name = if dark {
+                "date-dark.png"
+            } else {
+                "date-light.png"
+            };
+            cx.update(|w, _| w.render_to_image())
+                .unwrap()
+                .save(std::path::PathBuf::from(dir).join(name))
+                .unwrap();
+        }
+    }
+    assert!(cx.debug_bounds("date-add-stage").is_some());
+    studio.read_with(cx, |s, c| {
+        assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!()
+        };
+        let stage = form.date_stage.as_ref().unwrap();
+        assert_eq!(stage.day.read(c).value(), "2027-01-15");
+        assert_eq!(stage.amount.read(c).value(), "30");
+    });
 }
