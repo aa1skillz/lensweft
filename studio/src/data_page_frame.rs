@@ -125,6 +125,14 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("data-detail").is_none());
     assert!(cx.debug_bounds("data-item-customer").is_none());
     capture("panel", cx);
+    click(cx, "data-find");
+    cx.simulate_input("customer");
+    settle(cx);
+    assert!(cx.debug_bounds("data-item-big").is_some());
+    assert!(cx.debug_bounds("data-item-orders").is_some());
+    assert!(cx.debug_bounds("data-item-receipts").is_none());
+    capture("search", cx);
+    keys(cx, "ctrl-a backspace");
     look_at(cx, "data-item-orders");
     capture("chosen", cx);
     assert!(says(cx, "12 rows"));

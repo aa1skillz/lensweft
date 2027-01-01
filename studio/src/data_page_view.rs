@@ -40,6 +40,7 @@ pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
 enum StepRole {
     Input,
     Output,
+    Match,
 }
 
 struct Sample {
@@ -275,7 +276,11 @@ impl Studio {
         // What the chosen step takes and gives is marked in the list.
         let chosen_step = { draft.selected.as_ref() }.filter(|_| draft.additional_steps.is_empty());
         let all_uses = uses(draft.document());
+        let query = page.find.read(cx).value().trim().to_lowercase();
         let role = |id: &Id| {
+            if page.column_hit(id, &query) {
+                return Some(StepRole::Match);
+            }
             let (step, uses) = (chosen_step?, all_uses.get(id)?);
             let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
             match (of(&uses.writers), of(&uses.readers)) {
@@ -352,9 +357,10 @@ impl Studio {
                 let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
                 let detail =
                     on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
-                let preview =
-                    (!on && row.1 == Some(StepRole::Input) && variable.ty == Scalar::DataTable)
-                        .then(|| self.data_samples(&variable.id, theme));
+                let preview = (!on
+                    && matches!(row.1, Some(StepRole::Input | StepRole::Match))
+                    && variable.ty == Scalar::DataTable)
+                    .then(|| self.data_samples(&variable.id, theme, &query));
                 // One child for each name, as the list scrolls to them by number.
                 list = list.child(
                     div()
@@ -572,7 +578,7 @@ impl Studio {
             .collect()
     }
 
-    fn data_samples(&self, id: &Id, theme: Theme) -> Div {
+    fn data_samples(&self, id: &Id, theme: Theme, query: &str) -> Div {
         let root = div()
             .flex()
             .flex_col()
@@ -605,7 +611,21 @@ impl Studio {
                 })
         };
         let root = root.when(self.last_run_is_old(), |v| v.opacity(0.65));
-        root.children(self.first_data_row(id, FEW_COLUMNS).into_iter().map(sample))
+        let limit = if query.is_empty() {
+            FEW_COLUMNS
+        } else {
+            usize::MAX
+        };
+        let cells = self.first_data_row(id, limit);
+        let hit = |c: &Sample| c.name.to_lowercase().contains(query);
+        let filter = !query.is_empty() && cells.iter().any(hit);
+        root.children(
+            cells
+                .into_iter()
+                .filter(|c| !filter || hit(c))
+                .take(FEW_COLUMNS)
+                .map(sample),
+        )
     }
 
     fn data_item(
@@ -683,11 +703,16 @@ impl Studio {
         let table = variable.ty == Scalar::DataTable;
         let loop_row = page.structure.loops.contains_key(&id);
         let expanded = if loop_row {
-            self.document
-                .editable()
-                .is_some_and(|draft| page.loop_open(&id, draft))
+            !page.find.read(cx).value().trim().is_empty()
+                || self
+                    .document
+                    .editable()
+                    .is_some_and(|draft| page.loop_open(&id, draft))
         } else {
-            opened || (table && role == Some(StepRole::Input) && self.kept_table(&id).is_some())
+            opened
+                || (table
+                    && matches!(role, Some(StepRole::Input | StepRole::Match))
+                    && self.kept_table(&id).is_some())
         };
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())

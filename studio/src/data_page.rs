@@ -436,7 +436,7 @@ fn listed(draft: &Draft) -> Vec<Row<'_>> {
     all
 }
 
-/// The ones whose name has what is typed in the search field.
+/// Search retained column names as well as declarations, without reopening source files.
 fn found<'a>(draft: &'a Draft, page: &Page, cx: &App) -> Vec<Row<'a>> {
     let asked = page.find.read(cx).value().trim().to_lowercase();
     let vars = draft.document().variables();
@@ -452,6 +452,13 @@ fn found<'a>(draft: &'a Draft, page: &Page, cx: &App) -> Vec<Row<'a>> {
                     .is_none_or(|parent| page.loop_open(parent, draft))
             } else {
                 one.name.to_lowercase().contains(&asked)
+                    || page.column_hit(&one.id, &asked)
+                    || page.structure.loops.get(&one.id).is_some_and(|row| {
+                        row.fields.iter().any(|field| {
+                            vars.iter()
+                                .any(|v| &v.id == field && v.name.to_lowercase().contains(&asked))
+                        })
+                    })
             };
             visible.then_some((part, one))
         })

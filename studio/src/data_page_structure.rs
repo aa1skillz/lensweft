@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Structure {
     pub(super) loops: HashMap<Id, LoopRow>,
     pub(super) parents: HashMap<Id, Id>,
+    pub(super) columns: HashMap<Id, Vec<String>>,
     pub(super) order: Vec<(Part, usize)>,
 }
 
@@ -21,6 +22,23 @@ impl Structure {
         let vars = document.variables();
         let by_id: HashMap<_, _> = vars.iter().enumerate().map(|(i, v)| (&v.id, i)).collect();
         let mut shape = Self::default();
+        if let Some(report) = report {
+            for var in vars.iter().filter(|v| v.ty == Scalar::DataTable) {
+                let names = if let Some(names) = results::all_column_names(report, &var.id) {
+                    names.into_iter().map(str::to_lowercase).collect()
+                } else if let Some((_, Value::Table(table))) =
+                    report.outputs.iter().find(|(id, _)| id == &var.id)
+                {
+                    table.columns().map(|c| c.name.to_lowercase()).collect()
+                } else if let Some(Cells::Few { names, .. }) = results::first_cells(report, &var.id)
+                {
+                    names.iter().map(|s| s.to_lowercase()).collect()
+                } else {
+                    continue;
+                };
+                shape.columns.insert(var.id.clone(), names);
+            }
+        }
         let mut stack: Vec<_> = document.body().iter().collect();
         while let Some(node) = stack.pop() {
             stack.extend(node.arms().flat_map(|(_, arm)| arm));
@@ -82,6 +100,15 @@ impl Structure {
 }
 
 impl Page {
+    pub(super) fn column_hit(&self, id: &Id, query: &str) -> bool {
+        !query.is_empty()
+            && self
+                .structure
+                .columns
+                .get(id)
+                .is_some_and(|cols| cols.iter().any(|c| c.contains(query)))
+    }
+
     pub(super) fn loop_open(&self, id: &Id, draft: &Draft) -> bool {
         let Some(row) = self.structure.loops.get(id) else {
             return false;
