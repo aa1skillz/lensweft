@@ -884,7 +884,13 @@ fn compare(
         if !choices.is_empty() {
             let name = row
                 .selected()
-                .map(|(_, s)| s.split(" · ").next().unwrap_or(s).to_owned())
+                .map(|(_, s)| {
+                    field_anatomy::bare(s)
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(s)
+                        .to_owned()
+                })
                 .unwrap_or_else(|| {
                     locale
                         .label(Msg::Source("Earlier result", "Kết quả trước"))
@@ -1164,6 +1170,11 @@ fn mount(
     });
     draw(cx);
     assert!(cx.debug_bounds(selector).is_some(), "saved {id}");
+    assert!(
+        cx.debug_bounds("properties-menu").is_some(),
+        "step menu for {id}"
+    );
+    capture(&format!("saved-{stem}"), cx);
     studio.update_in(cx, |s, w, c| {
         let picker = s.picker.as_ref().unwrap();
         assert!(!picker.changed(c), "{id} clean");
