@@ -71,7 +71,7 @@ const NOT_REACHED: Msg = Msg::Source(
     "The steps before this one did not come to it, so there are no rows to show.",
     "Các bước trước không đi tới bước này, nên không có hàng để xem.",
 );
-const NO_ROWS: Msg = Msg::Source(
+pub(super) const NO_ROWS: Msg = Msg::Source(
     "The rows cannot be shown here. Run the workflow to see what stops it.",
     "Không xem được các hàng ở đây. Hãy chạy quy trình để biết điều gì chặn lại.",
 );

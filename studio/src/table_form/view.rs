@@ -288,7 +288,15 @@ impl Studio {
             .as_ref()
             .filter(|_| !compares || preview.compare_left_out().is_some());
         let body = match (&preview.state, shown) {
-            (preview::State::None(words), _) => note(words.clone()).into_any_element(),
+            (preview::State::None(words), _) => {
+                let no_data = words.as_ref() == locale.label(preview::NO_ROWS);
+                let words = if no_data && effect::preview_kind(&form.kind) {
+                    locale.label(effect::NEED_ROWS).into()
+                } else {
+                    words.clone()
+                };
+                note(words).into_any_element()
+            }
             (preview::State::Files, _) => {
                 let files = preview.files.as_ref();
                 div()
@@ -409,6 +417,9 @@ impl Studio {
                             format!("· {count}")
                         })
                 })),
+            None if effect::preview_kind(&form.kind) => {
+                div().child(effect::title(total.clone(), theme))
+            }
             None => caption(total.clone().into()),
         };
         let notes = shown.notes.iter().cloned();
@@ -968,10 +979,16 @@ impl Studio {
             choices.label.clone(),
             choices.words.clone(),
         );
-        let field = if matches!(
-            (&form.kind, choices.place),
-            (Kind::Read(_), Open::Option(_)) | (Kind::Filter(_), Open::Rule(_, Part::Reading))
-        ) {
+        let sentence_select = effect::preview_kind(&form.kind)
+            && matches!(
+                choices.place,
+                Open::Rule(..) | Open::Pair(..) | Open::Source(_)
+            );
+        let field = if sentence_select
+            || matches!(
+                (&form.kind, choices.place),
+                (Kind::Read(_), Open::Option(_)) | (Kind::Filter(_), Open::Rule(_, Part::Reading))
+            ) {
             parts.quiet_choice_field(id, label, words, open)
         } else if whole {
             parts.whole_choice_field(id, label, words, open)

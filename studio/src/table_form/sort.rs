@@ -12,7 +12,7 @@ use lensweft_editor::workflow::{
 };
 use one_table::{Chosen, ItemField, OneTable};
 use rules::readings;
-use view::{Pick, item_card, problem_line};
+use view::{Pick, problem_line};
 
 /// The blocks of the settings above the first key.
 const BEFORE_KEYS: usize = 2;
@@ -414,15 +414,14 @@ impl Studio {
                 cx,
             )
         });
-        let line = || div().flex().items_center().gap_2();
-        item_card(
-            format!("sort-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .child(line().child(column).child(reading).child(remove))
-        .child(line().child(ways).child(div().flex_1()).children(earlier))
-        .children(problem.map(|problem| problem_line("sort-problem", problem.words, theme)))
+        effect::sentence(format!("sort-{key}"), name)
+            .child(effect::line().child(column).child(reading).child(remove))
+            .child(
+                effect::line()
+                    .child(ways)
+                    .child(div().flex_1())
+                    .children(earlier),
+            )
+            .children(problem.map(|problem| problem_line("sort-problem", problem.words, theme)))
     }
 }

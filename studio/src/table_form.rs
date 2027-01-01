@@ -29,6 +29,8 @@ mod compare_preview;
 mod compose;
 #[path = "table_form/condition.rs"]
 mod condition;
+#[path = "table_form/effect.rs"]
+mod effect;
 #[path = "table_form/filter.rs"]
 mod filter;
 #[path = "table_form/formula.rs"]
