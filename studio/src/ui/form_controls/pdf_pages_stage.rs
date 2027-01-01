@@ -319,7 +319,10 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
     w2_frame(cx, "extract-pdf", |dark, cx| {
-        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        studio.update_in(cx, |s, w, c| {
+            w.focus(&s.focus, c);
+            s.apply_theme(dark, c);
+        });
         draw(cx);
         cx.update(|w, c| {
             let bounds = studio.read(c).form_bounds(w);

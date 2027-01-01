@@ -129,8 +129,7 @@ fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
         write(&studio, cx, 1, 0, "2026-12-01");
         write(&studio, cx, 1, 1, "2026-12-31");
         click(cx, "filter-any");
-        cx.update(|window, app| {
-            let studio = studio.read(app);
+        studio.update_in(cx, |studio, window, app| {
             let form = studio.table_form().unwrap();
             window.focus(&form.filter().unwrap().focus[4], app);
             form.reveal_focus(window, app);
