@@ -100,6 +100,11 @@ fn mounted_w2_text_read(app: &mut TestAppContext) {
     let (studio, cx) = pdf_pages_stage::mount_file(app, "file.read_text");
     pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
+    click(cx, "file-text-encoding");
+    assert!(cx.debug_bounds("dropdown-menu").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("dropdown-menu").is_none());
     frame(&studio, cx, "read-text");
 }
 

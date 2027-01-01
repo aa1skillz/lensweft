@@ -66,7 +66,7 @@ pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
         ("number.subtract", _) => ("difference", "hiệu"),
         ("pdf.extract_pages", _) => ("PDF pages", "các trang PDF"),
         ("pdf.merge", _) => ("merged PDF", "PDF đã ghép"),
-        ("pdf.split", _) => ("PDF parts", "các phần PDF"),
+        ("pdf.split", _) => ("PDF files", "các tệp PDF"),
         ("system.choose_file", _) => ("chosen file", "tệp đã chọn"),
         ("system.choose_folder", _) => ("chosen folder", "thư mục đã chọn"),
         ("system.confirm", _) => ("confirmed", "đã xác nhận"),
@@ -251,6 +251,7 @@ impl Studio {
             FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
             FieldType::DataTable => (Family::Table, Icon::Table),
             FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
+            FieldType::List if form.entry.id == "pdf.split" => (Family::File, Icon::List),
             _ => (Family::Text, Icon::FormatText),
         };
         let tone = ui.0.tone(family);

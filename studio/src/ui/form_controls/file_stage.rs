@@ -15,6 +15,10 @@ pub(crate) fn shorten(value: &str, limit: usize) -> String {
 
 /// These are labels only. A displayed path never grants access or probes a file.
 pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
+    tile_with_icon(path, facts, Icon::File, theme)
+}
+
+pub(crate) fn tile_with_icon(path: &str, facts: &str, icon: Icon, theme: Theme) -> Div {
     let (folder, name) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
     let sub = if facts.is_empty() { folder } else { facts };
     let single_line = |name: &str, limit| shorten(&name.replace(['\r', '\n', '\t'], " "), limit);
@@ -33,7 +37,7 @@ pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
                 .size(px(34.))
                 .rounded_md()
                 .bg(rgb(tone.fill))
-                .child(Icon::File.glyph(tone.ink)),
+                .child(icon.glyph(tone.ink)),
         )
         .child(
             div()

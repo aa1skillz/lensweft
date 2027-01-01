@@ -184,6 +184,13 @@ pub(super) fn render(ui: &instrument::Instrument<'_, '_>, window: &Window) -> Op
         .and_then(|result| result.as_ref().ok())
         .map(|list| {
             let count = locale.quantity(list.pages().len());
+            if destination == "folder" {
+                return match locale {
+                    Locale::En if list.pages().len() == 1 => format!("{count} file"),
+                    Locale::En => format!("{count} files"),
+                    Locale::Vi => format!("{count} tệp"),
+                };
+            }
             match locale {
                 Locale::En if list.pages().len() == 1 => format!("{count} page"),
                 Locale::En => format!("{count} pages"),

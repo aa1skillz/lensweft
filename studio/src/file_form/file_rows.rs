@@ -119,15 +119,19 @@ impl Studio {
         let paths: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
+        let merge = form.entry.id == "pdf.merge";
         let mut list = div()
             .id(("chosen-files", field))
             .role(Role::List)
             .flex()
             .flex_col()
             .gap_1()
-            .child(self.path_browse_button(form, field, theme, cx)?)
+            .children(
+                (!merge)
+                    .then(|| self.path_browse_button(form, field, theme, cx))
+                    .flatten(),
+            )
             .children(form.path_browse.note(field, theme));
-        let merge = form.entry.id == "pdf.merge";
         for (index, (path, keys)) in paths.into_iter().zip(&files.controls).enumerate() {
             let caption = if merge {
                 path.rsplit(['/', '\\']).next().unwrap_or(&path)
@@ -150,6 +154,7 @@ impl Studio {
                     let ghost = file_stage::shorten(&name, 25);
                     row.group("merge-file")
                         .cursor_pointer()
+                        .child(div().flex_none().text_color(rgb(theme.muted)).child("⠿"))
                         .child(
                             div()
                                 .w(px(21.))
@@ -232,6 +237,15 @@ impl Studio {
                 );
             }
             list = list.child(row);
+        }
+        if merge {
+            list = list.child(self.path_browse_button_named(
+                form,
+                field,
+                Msg::Source("Add files", "Thêm tệp"),
+                theme,
+                cx,
+            )?);
         }
         Some(list.into_any_element())
     }

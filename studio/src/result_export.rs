@@ -159,6 +159,24 @@ impl Destination {
             previous,
         })
     }
+
+    fn replacement_detail(&self, version: &FileVersion, locale: Locale) -> String {
+        let changed = jiff::Timestamp::try_from(version.modified)
+            .ok()
+            .map(|time| time.strftime("%Y-%m-%d %H:%M UTC").to_string());
+        let mut detail = self.displayed.display().to_string();
+        if let Some(changed) = changed {
+            let when = label(locale, "Last modified", "Sửa lần cuối");
+            detail.push_str(&format!("\n{when} · {changed}"));
+        }
+        let warning = label(
+            locale,
+            "Replacing this file permanently removes its current contents.",
+            "Thay thế sẽ xóa vĩnh viễn nội dung hiện tại của tệp.",
+        );
+        detail.push_str(&format!("\n\n{warning}"));
+        detail
+    }
 }
 
 // Compare the confirmed file's bytes before replacing it, as workflow Save does.
@@ -611,7 +629,7 @@ impl Studio {
                 let destination = executor
                     .spawn(async move { Destination::inspect(path, &probe_cancel) })
                     .await?;
-                if destination.previous.is_some() {
+                if let Some(previous) = destination.previous.as_ref() {
                     let answer = this
                         .update_in(cx, |s, w, c| {
                             cancel.check()?;
@@ -630,7 +648,7 @@ impl Studio {
                                         "Thay thế tệp CSV này?",
                                     )
                                 },
-                                Some(&destination.displayed.to_string_lossy()),
+                                Some(&destination.replacement_detail(previous, s.locale)),
                                 &[
                                     PromptButton::cancel(s.locale.label(Msg::Cancel)),
                                     PromptButton::new(label(s.locale, "Replace", "Thay thế")),
