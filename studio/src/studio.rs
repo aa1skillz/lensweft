@@ -200,6 +200,9 @@ mod in_memory_run_visit;
 #[path = "json_literal_inspection_test.rs"]
 mod json_literal_inspection_test;
 #[cfg(test)]
+#[path = "keep_before_run_test.rs"]
+mod keep_before_run_test;
+#[cfg(test)]
 #[path = "lab_run.rs"]
 mod lab_run;
 #[path = "live_presentation.rs"]
@@ -1779,6 +1782,10 @@ impl Studio {
                 self.set_notice(refusal, false);
                 cx.notify();
             }
+            return;
+        }
+        // What stands in the form of a step belongs in the file.
+        if !self.leave_inline(window, cx) {
             return;
         }
         let request = if save_as {

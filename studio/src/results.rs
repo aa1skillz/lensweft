@@ -1071,6 +1071,12 @@ fn preview_limits(
 }
 
 impl Results {
+    #[cfg(test)]
+    pub(super) fn logged(&self) -> Vec<String> {
+        let entries = self.report.log.entries.iter();
+        entries.map(|entry| entry.text.clone()).collect()
+    }
+
     /// The step whose table is on the screen, when it is of this run and whole
     /// enough to say what the step gave.
     pub(super) fn shown_step(&self) -> Option<&Id> {

@@ -315,7 +315,9 @@ impl Studio {
         {
             return;
         }
-        if let Some((step, at)) = self.step_form.stay.take()
+        // A list of commands or a menu that just opened keeps the keyboard.
+        let stay = { self.step_form.stay.take() }.filter(|_| !self.blocked_beside_form(cx));
+        if let Some((step, at)) = stay
             && step == shown.step
         {
             place = place.or(Some(at));

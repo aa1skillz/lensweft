@@ -245,29 +245,21 @@ impl LoopForm {
         matches!(self.mode, Mode::Both(_))
     }
 
-    /// The name first: it is the one that can be refused.
+    /// One Apply is one edit: the list and the name, or neither.
     fn apply_both(&self, id: &Id, draft: &mut Draft, cx: &App) -> Result<bool, Msg> {
         let before = draft.document().revision();
-        let workflow = draft.document().id().clone();
-        let name = self.name.as_ref().map(|name| name.read(cx).value().trim());
-        if let Some(name) = name.filter(|name| Some(*name) != self.held.1.as_deref()) {
-            let command = Command::RenameForEachItem {
-                workflow: workflow.clone(),
-                revision: before,
-                node_id: id.clone(),
-                name: name.to_owned(),
-            };
-            Self::dispatch(command, draft)?;
-        }
-        if self.selected != self.held.0 {
-            let command = Command::SetForEachItems {
-                workflow,
-                revision: draft.document().revision(),
-                node_id: id.clone(),
-                items: self.selected.clone().ok_or(CHOOSE)?,
-            };
-            Self::dispatch(command, draft)?;
-        }
+        // A name that nobody touched stays, also with a space at its end.
+        let held = self.held.1.as_deref().unwrap_or_default();
+        let name = { self.name.as_ref() }.map_or(held, |name| name.read(cx).value());
+        let name = if name == held { held } else { name.trim() };
+        let command = Command::ChangeForEach {
+            workflow: draft.document().id().clone(),
+            revision: before,
+            node_id: id.clone(),
+            items: self.selected.clone().ok_or(CHOOSE)?,
+            name: name.to_owned(),
+        };
+        Self::dispatch(command, draft)?;
         Ok(draft.document().revision() != before)
     }
 
