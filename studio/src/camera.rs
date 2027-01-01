@@ -1461,8 +1461,21 @@ impl Studio {
         let anchor = cursor - bounds.origin;
         self.retire_focus_camera_return();
         self.retire_fit_return();
+        let edge = (viewport.0 - graph.0 * new).min(0.);
+        let mut horizontal = (f32::from(anchor.x) - x * new).clamp(edge, 0.);
+        // A short zoom from Fit can leave half a terminal under a panel.
+        // Retain the edge when there is no selected step to anchor instead.
+        if self.document.editable().is_some_and(|d| {
+            d.canvas_direction == Some(Orientation::Horizontal) && d.selected.is_none()
+        }) {
+            if horizontal > -48. {
+                horizontal = 0.;
+            } else if horizontal - edge < 48. {
+                horizontal = edge;
+            }
+        }
         self.scroll.set_offset(point(
-            px((f32::from(anchor.x) - x * new).clamp((viewport.0 - graph.0 * new).min(0.), 0.)),
+            px(horizontal),
             px((f32::from(anchor.y) - y * new).clamp((viewport.1 - graph.1 * new).min(0.), 0.)),
         ));
         self.camera = Camera::Manual(new);
