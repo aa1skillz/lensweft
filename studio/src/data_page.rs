@@ -16,6 +16,8 @@ use lensweft_wait::StopSignal;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[path = "data_page_drop.rs"]
+mod drop_value;
 #[path = "data_lit.rs"]
 mod lit;
 #[path = "data_name.rs"]
@@ -289,6 +291,7 @@ impl Drop for Look {
 }
 
 struct Page {
+    dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
     structure: Structure,
     folds: HashMap<Id, (Option<Id>, bool)>,
     pin: DraftPin,
@@ -597,6 +600,7 @@ impl Studio {
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
+            dragged: None,
             pin,
             run: None,
             locale: self.locale,

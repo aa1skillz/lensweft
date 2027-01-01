@@ -2077,3 +2077,52 @@ fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext
 
 #[path = "data_page_frame.rs"]
 mod frame;
+
+#[gpui::test]
+fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "data-tab");
+    let snapshot = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.editor().undo_depth())
+        })
+    };
+    let original = snapshot(cx);
+    let start = in_sight(cx, "data-item-note");
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        start + point(px(16.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    settle(cx);
+    let target = cx.debug_bounds("data-drop-0").unwrap().center();
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    settle(cx);
+    assert_eq!(snapshot(cx), original);
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), original.1 + 1);
+        let Some(Node::Action {
+            action: Action::Catalog(step),
+            ..
+        }) = draft.selected_node()
+        else {
+            panic!("saved step")
+        };
+        assert_eq!(
+            step.bindings().inputs.get("text"),
+            Some(&Input::Variable(id("note")))
+        );
+    });
+    keys(cx, "ctrl-z");
+    assert_eq!(snapshot(cx), original);
+}

@@ -188,6 +188,9 @@ impl Studio {
     }
 
     fn data_footer(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+        if let Some(fields) = self.data_drop_fields(theme, cx) {
+            return fields.p_2();
+        }
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "Manage data…", "Quản lý dữ liệu…");
@@ -827,6 +830,7 @@ impl Studio {
                 }
                 c.stop_propagation();
             }));
+        let item = self.data_drag_source(item, variable, theme, cx);
         in_memory_run::pressed(item, cx, move |s, w, c| {
             s.choose_data(&click, w, c);
             if loop_row {
