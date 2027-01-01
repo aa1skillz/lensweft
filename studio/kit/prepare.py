@@ -10,10 +10,10 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-REV = 'e4017e99e9bf629be9122f70dd29906b9c702b71'
+REV = '418ca9386eed10fc33e1d2bf778fb987180366b5'
 ORIGIN = 'https://github.com/longbridge/gpui-kit.git'
 CRATES = ['crates/' + name for name in ('assets', 'base', 'component', 'component-macros')]
-EXPECTED = 'd844d796b4af767b816564caeaf6e33a2e5a23175880ba958b4e0959a8b4238b'
+EXPECTED = 'e8d89bfa3108565d3ffc658d992b92e0e2335bda3a52f5daa41228bf09f97a90'
 
 
 def digest(root):

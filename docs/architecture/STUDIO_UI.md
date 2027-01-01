@@ -9,7 +9,7 @@ Studio is a native Rust/GPUI application, not a web shell. Pins live in `studio/
 | Layer | Pin | How it is supplied |
 |---|---|---|
 | `gpui`, `gpui_platform` | `=0.3.0` (crates.io; upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`) | Registry. The Linux build adds X11 for local engineering checks. |
-| GPUI Kit (`gpui-component`) | `=0.13.0` from upstream gpui-kit commit `e4017e99e9bf629be9122f70dd29906b9c702b71` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (verifies the pinned tree and applies the three-file `kit/license.patch`). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
+| GPUI Kit (`gpui-component`) | `=1.2.0` from upstream gpui-kit commit `418ca9386eed10fc33e1d2bf778fb987180366b5` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (verifies the pinned tree and applies `kit/license.patch`). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
 | HeroGPUI (`herogpui-components`, `herogpui-theme`) | `=0.16.0` | The theme uses the registry. The components use a path override into `studio/hero/herogpui-components-0.16.0/` prepared by `hero/prepare.py` from the official crates.io archive plus the tracked `hero/input.patch` (an optional accessibility ID and a read-only composition flag on the text input). See [hero/README.md](../../studio/hero/README.md). |
 | Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | Studio visual tokens ([design rules](#design-rules)), theme-specific focus rings, program icon and artwork. |
 
