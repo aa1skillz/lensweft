@@ -178,7 +178,7 @@ Press **Ctrl+K → Test portable Split draft**. The approved Split adapter runs 
 
 ## Build and inspect
 
-Prepare [HeroGPUI](hero/README.md) and the [pinned inspection components](kit/README.md) before invoking Cargo. From the repository root, run
+Prepare [the pinned GPUI Kit source](kit/README.md) before invoking Cargo. From the repository root, run
 
 ```text
 cd studio

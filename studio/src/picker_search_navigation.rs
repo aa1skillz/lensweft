@@ -1,7 +1,7 @@
 //! Return from a live Picker result to the same native Search input.
 use super::*;
 
-/// Retain the actual Hero entity (including text selection and IME ownership)
+/// Retain the actual search entity (including text selection and IME ownership)
 /// only while a canonical Insert configuration owns this exact Picker visit.
 pub(in crate::studio) struct ConfigurationReturn {
     draft: DraftPin,
@@ -257,7 +257,7 @@ impl Studio {
         if !on_result {
             return;
         }
-        // Keep the same Hero entity and selection. Never clear the filter,
+        // Keep the same search entity and selection. Never clear the filter,
         // mutate the document, change the slot, or activate a result here.
         window.prevent_default();
         cx.stop_propagation();

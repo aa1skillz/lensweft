@@ -750,13 +750,12 @@ impl Studio {
                         .pb_1()
                         // Only the field takes the keys of a query. On the filter
                         // button the shortcuts of Studio work.
-                        .child(div().key_context("LibraryQuery").flex_1().min_w_0().child(
-                            self.library_search.field(
-                                locale,
-                                theme,
-                                "lensweft.action-library.search",
+                        .child(
+                            div().key_context("LibraryQuery").flex_1().min_w_0().child(
+                                self.library_search
+                                    .field(locale, "lensweft.action-library.search"),
                             ),
-                        ))
+                        )
                         .when_some(self.library_clear_control(theme, cx), |row, clear| {
                             row.child(clear)
                         })
