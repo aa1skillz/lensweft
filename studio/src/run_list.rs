@@ -203,7 +203,7 @@ pub(super) fn reason(error: Error, locale: Locale) -> &'static str {
         ),
         Error::File => Msg::Source("A file could not be read.", "Không đọc được một tệp."),
         Error::FileTooLarge => Msg::Source("A file is too large.", "Một tệp quá lớn."),
-        Error::Column => Msg::Source(
+        Error::Column | Error::CompareColumn(_) => Msg::Source(
             "A table does not have a column that the step needs, or has two with one name.",
             "Bảng thiếu một cột mà bước này cần, hoặc có hai cột trùng tên.",
         ),

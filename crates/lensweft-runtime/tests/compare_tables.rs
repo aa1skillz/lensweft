@@ -342,6 +342,36 @@ fn unread_columns_are_counted_once_per_format_without_changing_the_rows() {
 }
 
 #[test]
+fn compare_failure_identifies_the_reference_in_selection_order() {
+    let node = compare(
+        &[pair("k", exact()), pair("shop", exact())],
+        &[value("tax", exact()), value("price", exact())],
+        "all",
+    );
+    let full = "k,shop,tax,price\n1,A,5,9";
+    for (headers, kind) in [
+        ("k,tax,price\n1,5,9", CompareColumnKind::Match),
+        ("k,shop,tax\n1,A,5", CompareColumnKind::Value),
+    ] {
+        for (side, inputs) in [
+            (CompareSide::Left, [headers, full]),
+            (CompareSide::Right, [full, headers]),
+        ] {
+            let report = run(inputs[0], inputs[1], vec![node.clone()]);
+            assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+            assert_eq!(
+                report.compare_column_place(),
+                Some(CompareColumnPlace {
+                    kind,
+                    side,
+                    index: 1
+                })
+            );
+        }
+    }
+}
+
+#[test]
 fn compare_reports_when_a_present_column_cannot_be_read_in_its_format() {
     let mut node = compare(&[pair("id", exact())], &[value("amount", exact())], "all");
     node["inputs"]["left"] = from("counted");
@@ -360,6 +390,14 @@ fn compare_reports_when_a_present_column_cannot_be_read_in_its_format() {
     assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
     assert_eq!(report.rejected_node, Some(id("compare")));
     assert_eq!(report.refused_column.as_deref(), Some("amount"));
+    assert_eq!(
+        report.compare_column_place(),
+        Some(CompareColumnPlace {
+            kind: CompareColumnKind::Value,
+            side: CompareSide::Left,
+            index: 0,
+        })
+    );
     let (table, shared, problem) = report.first_rows.compare_column_problem().unwrap();
     assert_eq!(table.id.as_str(), "counted");
     assert!(!shared);

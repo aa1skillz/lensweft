@@ -4,6 +4,8 @@
 use super::*;
 use crate::style::Family;
 use gpui::{BoxShadow, Hsla, PathBuilder, canvas, fill};
+use lensweft_editor::workflow::typed_join::saved_compare;
+use lensweft_runtime::runtime_v1::{CompareColumnKind, CompareColumnPlace};
 
 /// One step, and the ways that leave it for a time.
 #[derive(Clone, PartialEq)]
@@ -12,7 +14,9 @@ pub(in crate::studio) struct Bead {
     family: Family,
     name: String,
     /// The columns that it names itself, in its own order.
-    columns: Vec<String>,
+    columns: Vec<Option<String>>,
+    /// Compare keeps match then value columns for each side.
+    compare_matches: Option<usize>,
     /// Its place in the workflow, from 1, as in the list of steps.
     pub(in crate::studio) number: u32,
     /// The last step inside it, or itself.
@@ -47,7 +51,21 @@ impl Sketch {
 
     /// The column at this place of a step, from 0.
     pub(in crate::studio) fn column_of(&self, number: u32, place: usize) -> Option<&str> {
-        self.bead(number)?.columns.get(place).map(String::as_str)
+        self.bead(number)?.columns.get(place)?.as_deref()
+    }
+
+    pub(super) fn compare_column_of(&self, number: u32, place: CompareColumnPlace) -> Option<&str> {
+        let bead = self.bead(number)?;
+        let matches = bead.compare_matches?;
+        let per_side = bead.columns.len() / 2;
+        let (start, count) = match place.kind {
+            CompareColumnKind::Match => (0, matches),
+            CompareColumnKind::Value => (matches, per_side - matches),
+        };
+        let offset = start + place.side as usize * per_side;
+        (place.index < count)
+            .then(|| self.column_of(number, offset + place.index))
+            .flatten()
     }
 
     /// The step at this place, from 1.
@@ -69,11 +87,13 @@ impl Sketch {
             let ways = (node.arms())
                 .map(|(_, body)| Self::beads(body, name, steps))
                 .collect();
+            let (columns, compare_matches) = columns_of(node);
             Bead {
                 icon: node_icon(node),
                 family: node_family(node),
                 name: name(node),
-                columns: columns_of(node),
+                columns,
+                compare_matches,
                 number,
                 last: *steps,
                 ways,
@@ -85,16 +105,25 @@ impl Sketch {
     }
 }
 
-fn columns_of(node: &Node) -> Vec<String> {
+fn columns_of(node: &Node) -> (Vec<Option<String>>, Option<usize>) {
     let Node::Action {
         action: Action::Catalog(step),
         ..
     } = node
     else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
+    if let Some(compare) = saved_compare(step) {
+        let columns = compare.references().into_iter().flatten();
+        return (
+            columns
+                .map(|column| column.saved_name().map(str::to_owned))
+                .collect(),
+            Some(compare.pairs.len()),
+        );
+    }
     let names = tabular_authoring::saved::names_of(step).into_iter();
-    names.map(|(_, name)| name).collect()
+    (names.map(|(_, name)| Some(name)).collect(), None)
 }
 
 /// The steps of this body and those inside them, in the order of their numbers.
