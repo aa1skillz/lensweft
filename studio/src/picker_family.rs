@@ -883,7 +883,7 @@ mod tests {
                 assert!(offered(Group::Text) && !offered(Group::System));
             });
             if locale == Locale::En {
-                press(cx, "t");
+                cx.simulate_input("t");
                 press(cx, "enter");
             } else {
                 press(cx, "escape");
