@@ -11,6 +11,8 @@ mod file_rows;
 use file_rows::FileRows;
 #[path = "path_sample.rs"]
 pub(in crate::studio::file_form) mod path_sample;
+#[path = "pdf_intake.rs"]
+mod pdf_intake;
 
 /// What a path field means to its Action, which decides the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,9 @@ pub(super) struct PathBrowse {
     rows: Vec<Option<Browse>>,
     note: Option<(usize, SharedString)>,
     observation: Option<path_sample::Observation>,
+    pub(super) range_open: bool,
+    range_watch: Option<gpui::Subscription>,
+    range_sample: Option<gpui::Task<()>>,
     request: Option<Rc<()>>,
     /// The file that the last dialog gave, and its row.
     chosen: Option<(usize, String)>,
@@ -143,6 +148,9 @@ impl PathBrowse {
                 .collect(),
             note: None,
             observation: None,
+            range_open: false,
+            range_watch: None,
+            range_sample: None,
             request: None,
             chosen: None,
         }
@@ -451,11 +459,13 @@ impl Studio {
                 form.path_browse.observation = None;
                 form.path_browse.chosen =
                     matches!(pick, Pick::Open(_)).then(|| (index, text.clone()));
+                let mut ordered = None;
                 let focus = match browse.files.as_mut().filter(|_| one_field::lists()) {
                     Some(files) => {
                         let paths: Vec<String> = serde_json::from_str(&text)
                             .expect("the file picker stages a validated list");
                         files.resize(paths.len(), cx);
+                        ordered = Some(paths);
                         browse.focus.clone()
                     }
                     None => input.focus_handle(cx),
@@ -467,6 +477,9 @@ impl Studio {
                 }
                 if let Some(picker) = &mut self.picker {
                     picker.error = None;
+                }
+                if let Some(ordered) = ordered {
+                    self.inspect_merge_pdf_files(index, ordered, &chosen, window, cx);
                 }
                 self.start_csv_check(index, None, window, cx);
                 self.sample_chosen_file(window, cx);

@@ -26,10 +26,16 @@ pub(super) fn path(
         Some(Sample::Text { lines, .. }) if hide_label => {
             local_count(ui.locale, *lines, "line", "lines", "dòng")
         }
-        Some(Sample::Sheet { name, table }) if hide_label => format!(
+        Some(Sample::Sheet { name, preview }) if hide_label && preview.table.is_some() => format!(
             "{} · {}",
             readable(name),
-            local_count(ui.locale, table.rows().len(), "row", "rows", "hàng")
+            local_count(
+                ui.locale,
+                preview.table.as_ref()?.rows().len(),
+                "row",
+                "rows",
+                "hàng",
+            )
         ),
         _ => String::new(),
     };
@@ -110,34 +116,18 @@ pub(super) fn collision(ui: &Instrument<'_, '_>) -> Option<Div> {
         .locale
         .label(Msg::Source("If it exists", "Nếu tệp đã có"));
     let stop = ui.locale.label(Msg::Source("Stop", "Dừng"));
-    let decision = if row.index == 0 {
-        let focus = row.focus.clone();
-        let pick = move |studio: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-            studio.stage_binding_choice(
-                at,
-                &focus,
-                BindingChoiceIntent::Pick(one_field::Picked::Fixed(1)),
-                w,
-                c,
-            );
-        };
-        let keyboard = pick.clone();
-        parts
-            .quiet_choice_field("file-stage-collision-policy", policy, stop.into(), false)
-            .debug_selector(|| "file-stage-collision-policy".into())
-            .track_focus(&row.focus)
-            .key_context("ActivateChoice")
-            .aria_label(format!("{policy} · {stop}"))
-            .on_action(ui.cx.listener(move |studio, _: &ActivateChoice, w, c| {
-                keyboard(studio, w, c);
-            }))
-            .on_click(ui.cx.listener(move |studio, _, w, c| {
-                pick(studio, w, c);
-            }))
-            .into_any_element()
-    } else {
-        parts.caption(stop).into_any_element()
-    };
+    let open = ui.form.list_is_open(at);
+    let trigger = parts
+        .quiet_choice_field("file-stage-collision-policy", policy, stop.into(), open)
+        .debug_selector(|| "file-stage-collision-policy".into())
+        .track_focus(&row.focus)
+        .key_context("ActivateChoice")
+        .aria_label(format!("{policy} · {stop}"))
+        .on_action(ui.cx.listener(move |studio, _: &ActivateChoice, w, c| {
+            studio.open_field_list(at, !open, w, c);
+        }));
+    let offered = ui.studio.offered(ui.form, at, ui.locale);
+    let decision = ui.studio.field_list(ui.form, at, trigger, offered, ui.cx);
     Some(
         instrument::line()
             .justify_between()
@@ -159,25 +149,50 @@ fn local_count(locale: Locale, count: usize, one: &str, many: &str, vi: &str) ->
 fn encoding(ui: &Instrument<'_, '_>) -> Option<Div> {
     use lensweft_runtime::file_encoding::FileEncoding;
 
-    let (at, row) = ui.row("encoding")?;
     let current = ui.text("encoding").unwrap_or("");
     let value = if current.is_empty() { "utf-8" } else { current };
+    literal_menu(
+        ui,
+        "encoding",
+        "file-text-encoding",
+        Msg::Source("Encoding", "Bảng mã"),
+        value,
+        value.to_ascii_uppercase().into(),
+        FileEncoding::ALL
+            .into_iter()
+            .map(|encoding| {
+                let key = encoding.id();
+                (key.to_owned(), key.to_ascii_uppercase().into())
+            })
+            .collect(),
+    )
+}
+
+fn literal_menu(
+    ui: &Instrument<'_, '_>,
+    key: &'static str,
+    id: &'static str,
+    label: Msg,
+    value: &str,
+    mut visible: SharedString,
+    choices: Vec<(String, SharedString)>,
+) -> Option<Div> {
+    let (at, row) = ui.row(key)?;
     let input = row.input.as_ref()?.entity().clone();
     let focus = row.focus.clone();
     let picked = row.picked();
     let mut data = Vec::new();
-    let mut items = FileEncoding::ALL
-        .into_iter()
-        .map(|encoding| {
-            let key = encoding.id();
+    let mut items = choices
+        .iter()
+        .enumerate()
+        .map(|(index, (key, label))| {
             Some(Choice {
-                key: key.into(),
-                label: key.to_ascii_uppercase().into(),
+                key: format!("literal-{index}").into(),
+                label: label.clone(),
                 checked: row.selected().is_none() && value == key,
             })
         })
         .collect::<Vec<_>>();
-    let mut visible: SharedString = value.to_ascii_uppercase().into();
     for (choice, label) in ui.studio.offered(ui.form, at, ui.locale) {
         if let one_field::Picked::Data(index) = choice {
             data.push(index);
@@ -191,12 +206,12 @@ fn encoding(ui: &Instrument<'_, '_>) -> Option<Div> {
             }));
         }
     }
-    let label = ui.locale.label(Msg::Source("Encoding", "Bảng mã"));
+    let label = ui.locale.label(label);
     let open = ui.form.list_is_open(at);
     let parts = Parts::new(ui.t, Density::Compact);
     let trigger = parts
-        .quiet_choice_field("file-text-encoding", label, visible, open)
-        .debug_selector(|| "file-text-encoding".into())
+        .quiet_choice_field(id, label, visible, open)
+        .debug_selector(move || id.into())
         .track_focus(&focus)
         .key_context("ActivateChoice")
         .on_action(ui.cx.listener(move |studio, _: &ActivateChoice, w, cx| {
@@ -206,7 +221,7 @@ fn encoding(ui: &Instrument<'_, '_>) -> Option<Div> {
     let toggled = studio.clone();
     let choose_focus = focus.clone();
     let list = menu::choices(
-        "file-text-encodings",
+        format!("{id}-menu"),
         (trigger, &focus),
         gpui::Anchor::TopRight,
         open,
@@ -214,10 +229,15 @@ fn encoding(ui: &Instrument<'_, '_>) -> Option<Div> {
         move |open, w, cx| {
             let _ = toggled.update(cx, |studio, cx| studio.open_field_list(at, *open, w, cx));
         },
-        move |key, w, cx| {
-            let text = FileEncoding::from_id(key).map(FileEncoding::id);
-            let data = key.parse::<usize>().ok().filter(|i| data.contains(i));
+        move |selection, w, cx| {
+            let text = selection
+                .strip_prefix("literal-")
+                .and_then(|at| at.parse::<usize>().ok())
+                .and_then(|at| choices.get(at))
+                .map(|(text, _)| text.clone());
+            let data = selection.parse::<usize>().ok().filter(|i| data.contains(i));
             let Some(choice) = text
+                .as_ref()
                 .map(|_| one_field::Picked::Typed)
                 .or_else(|| data.map(one_field::Picked::Data))
             else {
@@ -253,9 +273,20 @@ fn encoding(ui: &Instrument<'_, '_>) -> Option<Div> {
                         .and_then(|form| form.rows.get(at))
                         .and_then(Row::literal);
                     if current == Some(&input) {
-                        input.update(cx, |input, cx| input.replace_stage_value(text, w, cx));
+                        if key == "range" {
+                            let opened = text == "partial";
+                            if let Some(form) = studio.open_binding_form() {
+                                form.path_browse.range_open = opened;
+                            }
+                            if !opened {
+                                input.update(cx, |input, cx| input.replace_stage_value("", w, cx));
+                            }
+                        } else {
+                            input.update(cx, |input, cx| input.replace_stage_value(&text, w, cx));
+                        }
                         w.focus(&focus, cx);
                         studio.sample_chosen_file(w, cx);
+                        cx.notify();
                     }
                 });
             });
@@ -286,34 +317,180 @@ fn sample(ui: &Instrument<'_, '_>) -> Option<Stateful<Div>> {
                 .iter()
                 .map(|line| div().truncate().child(readable(line))),
         ),
-        Sample::Sheet { table, .. } => {
-            let row = |cells: Vec<&str>| {
-                instrument::line().children(
-                    cells
-                        .into_iter()
-                        .map(|cell| div().flex_1().min_w_0().truncate().child(readable(cell))),
-                )
-            };
-            div()
-                .text_size(px(metrics::CAPTION))
-                .child(
-                    row(table.columns().take(4).map(|c| c.name).collect())
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .children(
-                    table
-                        .rows()
-                        .iter()
-                        .take(3)
-                        .map(|r| row(r.cells().iter().take(4).map(String::as_str).collect())),
-                )
-        }
+        Sample::Sheet { preview, .. } => table_sample(preview.table.as_ref()?, theme),
     };
     Some(
         body.id("file-stage-sample")
             .debug_selector(|| "file-stage-sample".into())
             .role(Role::Status)
             .min_w_0(),
+    )
+}
+
+fn table_sample(table: &lensweft_runtime::csv::DataTable, theme: Theme) -> Div {
+    let number: Vec<_> = table
+        .columns()
+        .take(4)
+        .map(|column| matches!(column.ty, Scalar::Integer | Scalar::Decimal))
+        .collect();
+    let cells = |words: Vec<&str>| {
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .h(px(25.))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .children(words.into_iter().zip(&number).map(|(cell, numeric)| {
+                div()
+                    .flex_basis(px(0.))
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .px_2()
+                    .truncate()
+                    .when(*numeric, Styled::text_right)
+                    .child(readable(cell))
+            }))
+    };
+    div()
+        .text_size(px(metrics::CAPTION))
+        .rounded_md()
+        .overflow_hidden()
+        .child(
+            cells(table.columns().take(4).map(|column| column.name).collect())
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .children(
+            table
+                .rows()
+                .iter()
+                .take(3)
+                .map(|row| cells(row.cells().iter().take(4).map(String::as_str).collect())),
+        )
+}
+
+fn write_source(ui: &Instrument<'_, '_>) -> Option<Div> {
+    let (at, row) = ui.row("table")?;
+    let parts = Parts::new(ui.t, Density::Compact);
+    let title = ui.locale.label(Msg::Source("Rows from", "Lấy hàng từ"));
+    let chosen = row.selected();
+    let value: SharedString = selected_label(ui.studio, row).map_or_else(
+        || {
+            ui.locale
+                .label(Msg::Source("Choose a table", "Chọn bảng"))
+                .into()
+        },
+        SharedString::from,
+    );
+    let tone = ui.t.tone(crate::style::Family::Table);
+    let open = ui.form.list_is_open(at);
+    let trigger = parts
+        .quiet_choice_field("file-write-source", title, value, open)
+        .track_focus(&row.focus)
+        .key_context("ActivateChoice")
+        .on_action(ui.cx.listener(move |studio, _: &ActivateChoice, w, cx| {
+            studio.open_field_list(at, !open, w, cx);
+        }))
+        .debug_selector(move || format!("r4-config-choice-{at}"))
+        .when(chosen.is_some(), |trigger| {
+            trigger.px_2().bg(rgb(tone.fill)).text_color(rgb(tone.ink))
+        });
+    let offered = ui.studio.offered(ui.form, at, ui.locale);
+    let picker = ui.studio.field_list(ui.form, at, trigger, offered, ui.cx);
+    let preview = chosen.and_then(|(id, _)| ui.studio.file_form_table(id));
+    Some(
+        instrument::column()
+            .gap_1()
+            .child(instrument::line().child(parts.caption(title)).child(picker))
+            .children(preview.map(|table| {
+                let rows = ui.locale.quantity(table.rows().len());
+                let cols = ui.locale.quantity(table.columns().len());
+                let words = match ui.locale {
+                    Locale::En => format!("{rows} rows, {cols} columns will be written"),
+                    Locale::Vi => format!("Sẽ ghi {rows} hàng, {cols} cột"),
+                };
+                div()
+                    .mt_1()
+                    .child(parts.caption(words))
+                    .child(table_sample(table, ui.t))
+            }))
+            .children(ui.errors.at("table")),
+    )
+}
+
+fn workbook_choices(ui: &Instrument<'_, '_>) -> Option<Div> {
+    let parts = Parts::new(ui.t, Density::Compact);
+    let say = |en, vi| ui.locale.label(Msg::Source(en, vi));
+    let sheet = Msg::Source("Sheet", "Trang tính");
+    let current = ui.text("sheet").unwrap_or("");
+    let sheet_choice = ui
+        .form
+        .workbook_sheets(ui.cx)
+        .filter(|sheets| !sheets.is_empty())
+        .and_then(|sheets| {
+            literal_menu(
+                ui,
+                "sheet",
+                "file-workbook-sheet",
+                sheet,
+                current,
+                if current.is_empty() {
+                    say("Choose a sheet", "Chọn trang tính").into()
+                } else {
+                    readable(current).into()
+                },
+                sheets
+                    .iter()
+                    .map(|sheet| {
+                        let name = readable(&sheet.name);
+                        let label = sheet.rows.map_or_else(
+                            || name.clone(),
+                            |rows| {
+                                format!(
+                                    "{name} · {}",
+                                    local_count(ui.locale, rows, "row", "rows", "hàng")
+                                )
+                            },
+                        );
+                        (sheet.name.clone(), label.into())
+                    })
+                    .collect(),
+            )
+        })
+        .or_else(|| {
+            Some(
+                instrument::column()
+                    .gap_1()
+                    .child(parts.caption(ui.locale.label(sheet)))
+                    .child(ui.field("sheet")?),
+            )
+        })?;
+    let all = say("All used cells", "Tất cả ô đã dùng");
+    let partial = say("Only some cells", "Chỉ một vùng ô");
+    let (_, row) = ui.row("range")?;
+    let show_range = ui.form.path_browse.range_open
+        || row.selected().is_some()
+        || ui.text("range").is_some_and(|text| !text.is_empty());
+    let range = literal_menu(
+        ui,
+        "range",
+        "file-workbook-range",
+        Msg::Source("Cell range", "Vùng ô"),
+        if show_range { "partial" } else { "all" },
+        (if show_range { partial } else { all }).into(),
+        vec![
+            ("all".into(), all.into()),
+            ("partial".into(), partial.into()),
+        ],
+    )?;
+    Some(
+        instrument::column()
+            .gap_1()
+            .child(sheet_choice)
+            .child(range)
+            .children(ui.errors.at("sheet"))
+            .children(show_range.then(|| ui.field("range")).flatten())
+            .children(ui.errors.at("range")),
     )
 }
 
@@ -334,13 +511,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>, window: &Window) -> Option<AnyElem
                 .child(collision(ui)?)
         }
         "csv.write" => instrument::column()
-            .child(
-                Parts::new(ui.t, Density::Compact).caption(
-                    ui.locale
-                        .label(Msg::Source("Table to save", "Bảng cần lưu")),
-                ),
-            )
-            .child(ui.field("table")?)
+            .child(write_source(ui)?)
             .child(path(
                 ui,
                 window,
@@ -357,15 +528,8 @@ pub(super) fn render(ui: &Instrument<'_, '_>, window: &Window) -> Option<AnyElem
                 Msg::Source("File", "Tệp"),
                 true,
             )?);
-            for (key, title) in [
-                ("sheet", Msg::Source("Sheet", "Trang tính")),
-                ("range", Msg::Source("Cell range", "Vùng ô")),
-            ] {
-                if let Some(field) = ui.field(key) {
-                    view = view
-                        .child(Parts::new(ui.t, Density::Compact).caption(ui.locale.label(title)))
-                        .child(field);
-                }
+            if ui.form.entry.id == "excel.read_file" {
+                view = view.child(workbook_choices(ui)?);
             }
             if ui.form.entry.id == "file.read_text" {
                 view = view.child(encoding(ui)?).children(ui.errors.at("encoding"));

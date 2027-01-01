@@ -2,25 +2,30 @@
 use super::*;
 use lensweft_runtime::{
     ReadError, SelectedFile,
-    csv::DataTable,
     file_encoding::FileEncoding,
     limits::{MAX_TABLE_FILE_BYTES, MAX_TEXT_FILE_BYTES},
-    table_intake::{self, Format, Preview},
+    table_intake::{self, WorkbookPreview, WorkbookSheet},
 };
 use lensweft_wait::{Deadline, StopSignal};
 use std::{sync::Arc, time::Duration};
 
 pub(in crate::studio::file_form) enum Sample {
     Exists,
-    Text { lines: usize, first: Vec<String> },
-    Sheet { name: String, table: DataTable },
+    Text {
+        lines: usize,
+        first: Vec<String>,
+    },
+    Sheet {
+        name: String,
+        preview: WorkbookPreview,
+    },
 }
 
 #[derive(Clone, Eq, PartialEq)]
 enum Options {
     Exists,
     Text(FileEncoding),
-    Sheet(Option<String>),
+    Sheet { name: String, range: Option<String> },
 }
 
 impl Options {
@@ -55,13 +60,12 @@ impl Options {
             }
             "excel.read_file" => {
                 let range = form.rows.iter().find(|row| row.field.key == "range")?;
-                if range.selected().is_some()
-                    || input("range").is_some_and(|s| !s.trim().is_empty())
-                {
+                if range.selected().is_some() {
                     return None;
                 }
-                let sheet = input("sheet")?.trim();
-                Some(Self::Sheet((!sheet.is_empty()).then(|| sheet.to_owned())))
+                let name = input("sheet")?.to_owned();
+                let range = input("range").filter(|s| !s.is_empty()).map(str::to_owned);
+                Some(Self::Sheet { name, range })
             }
             _ => None,
         }
@@ -71,7 +75,7 @@ impl Options {
         let limit = match self {
             Self::Exists => u64::MAX,
             Self::Text(_) => MAX_TEXT_FILE_BYTES as u64,
-            Self::Sheet(_) => MAX_TABLE_FILE_BYTES as u64,
+            Self::Sheet { .. } => MAX_TABLE_FILE_BYTES as u64,
         };
         let control = Arc::new(stop.control());
         let deadline = Deadline::after(Duration::from_secs(5)).expect("fixed budget");
@@ -89,14 +93,16 @@ impl Options {
                         .collect(),
                 })
             }
-            Self::Sheet(chosen) => {
-                match table_intake::excel(&file, chosen.as_deref(), &control, deadline)? {
-                    Preview::Ready(Format::Excel { sheet }, table) => {
-                        Some(Sample::Sheet { name: sheet, table })
-                    }
-                    _ => None,
-                }
-            }
+            Self::Sheet { name, range } => Some(Sample::Sheet {
+                name: name.clone(),
+                preview: table_intake::workbook_preview(
+                    &file,
+                    name,
+                    range.as_deref(),
+                    &control,
+                    deadline,
+                )?,
+            }),
         };
         Ok(result)
     }
@@ -105,7 +111,9 @@ impl Options {
 pub(super) struct Observation {
     token: Rc<()>,
     stop: StopSignal,
+    path: String,
     options: Options,
+    sheets: Vec<WorkbookSheet>,
     sample: Option<Sample>,
 }
 
@@ -123,6 +131,21 @@ impl BindingForm {
             .then_some(observed.sample.as_ref())
             .flatten()
     }
+
+    pub(in crate::studio::file_form) fn workbook_sheets(
+        &self,
+        cx: &App,
+    ) -> Option<&[WorkbookSheet]> {
+        let observed = self.path_browse.observation.as_ref()?;
+        let path = self.path_browse.chosen_file(&self.rows, cx)?;
+        if path != observed.path {
+            return None;
+        }
+        Some(match observed.sample.as_ref() {
+            Some(Sample::Sheet { preview, .. }) => &preview.sheets,
+            _ => &observed.sheets,
+        })
+    }
 }
 
 impl Studio {
@@ -136,12 +159,45 @@ impl Studio {
         let Some(options) = Options::from_form(form, cx) else {
             return;
         };
+        if form
+            .path_browse
+            .observation
+            .as_ref()
+            .is_some_and(|old| old.path == path && old.options == options)
+        {
+            return;
+        }
+        if form.entry.id == "excel.read_file"
+            && form.path_browse.range_watch.is_none()
+            && let Some(range) = form
+                .rows
+                .iter()
+                .find(|row| row.field.key == "range")
+                .and_then(|row| row.input.as_ref())
+                .map(|input| input.entity().clone())
+        {
+            form.path_browse.range_watch =
+                Some(cx.observe_in(&range, window, |studio, _, w, c| {
+                    let timer = c.background_executor().timer(Duration::from_millis(180));
+                    let task = c.spawn_in(w, async move |studio, cx| {
+                        timer.await;
+                        let _ =
+                            studio.update_in(cx, |studio, w, cx| studio.sample_chosen_file(w, cx));
+                    });
+                    if let Some(form) = studio.open_binding_form() {
+                        form.path_browse.range_sample = Some(task);
+                    }
+                }));
+        }
+        let sheets = form.workbook_sheets(cx).unwrap_or_default().to_owned();
         let token = Rc::new(());
         let stop = StopSignal::default();
         form.path_browse.observation = Some(Observation {
             token: token.clone(),
             stop: stop.clone(),
+            path: path.clone(),
             options: options.clone(),
+            sheets,
             sample: None,
         });
         let read = cx.background_spawn(async move { options.read(path, stop) });

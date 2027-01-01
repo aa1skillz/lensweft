@@ -33,6 +33,14 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     draw(cx);
 }
 
+fn confirm_stop(cx: &mut VisualTestContext) {
+    if cx.debug_bounds("file-stage-collision-policy").is_some() {
+        click(cx, "file-stage-collision-policy");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+    }
+}
+
 fn pick(studio: &Entity<Studio>, cx: &mut VisualTestContext, paths: Vec<PathBuf>) {
     click(cx, "path-browse-0");
     if cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some() {
@@ -128,16 +136,29 @@ fn mounted_w2_merge(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
     let (studio, cx) = pdf_pages_stage::mount_file(app, "pdf.merge");
+    let dir = tempfile::tempdir().unwrap();
     let paths = [
-        "/orders/invoice-1002.pdf",
-        "/orders/packing-list.pdf",
-        "/orders/dispatch-note.pdf",
-    ];
-    pick(&studio, cx, paths.map(PathBuf::from).to_vec());
+        ("invoice-1002.pdf", 2),
+        ("packing-list.pdf", 4),
+        ("dispatch-note.pdf", 5),
+    ]
+    .map(|(name, pages)| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, gallery_pdf(pages)).unwrap();
+        path
+    });
+    pick(&studio, cx, paths.to_vec());
     fill(&studio, cx, &[("path", "/orders/dispatch-packet.pdf")]);
-    if cx.debug_bounds("file-stage-collision-policy").is_some() {
-        click(cx, "file-stage-collision-policy");
+    confirm_stop(cx);
+    cx.executor().allow_parking();
+    for _ in 0..20 {
+        if cx.debug_bounds("merge-file-total-3-11").is_some() {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(10));
+        draw(cx);
     }
+    assert!(cx.debug_bounds("merge-file-total-3-11").is_some());
     frame(&studio, cx, "merge-pdf");
     let first = cx.debug_bounds("chosen-file-0").unwrap();
     let last = cx.debug_bounds("chosen-file-2").unwrap();
@@ -163,12 +184,50 @@ fn mounted_w2_merge(app: &mut TestAppContext) {
                 .unwrap()
         })
     };
-    assert_eq!(order(cx), [paths[1], paths[2], paths[0]]);
+    let names = paths.each_ref().map(|path| path.to_str().unwrap());
+    assert_eq!(order(cx), [names[1], names[2], names[0]]);
     click(cx, "chosen-file-up-2");
-    assert_eq!(order(cx), [paths[1], paths[0], paths[2]]);
+    assert_eq!(order(cx), [names[1], names[0], names[2]]);
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert_eq!(order(cx), paths);
+    assert_eq!(order(cx), names);
+}
+
+fn gallery_pdf(count: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    let kids = (3..count + 3)
+        .map(|id| format!("{id} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+    ];
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>";
+    for (index, body) in objects
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::repeat_n(page, count))
+        .enumerate()
+    {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{body}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let size = offsets.len() + 1;
+    writeln!(pdf, "xref\n0 {size}\n0000000000 65535 f ").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    )
+    .unwrap();
+    pdf
 }
 
 #[gpui::test]
@@ -185,9 +244,7 @@ fn mounted_w2_split(app: &mut TestAppContext) {
             ("folder", "/orders/invoice parts"),
         ],
     );
-    if cx.debug_bounds("file-stage-collision-policy").is_some() {
-        click(cx, "file-stage-collision-policy");
-    }
+    confirm_stop(cx);
     assert!(cx.debug_bounds("pdf-range-entry").is_some());
     frame(&studio, cx, "split-pdf");
 }
@@ -228,8 +285,6 @@ fn mounted_w2_csv_write(app: &mut TestAppContext) {
         draw(cx);
     }
     draw(cx);
-    if cx.debug_bounds("file-stage-collision-policy").is_some() {
-        click(cx, "file-stage-collision-policy");
-    }
+    confirm_stop(cx);
     frame(&studio, cx, "write-csv");
 }

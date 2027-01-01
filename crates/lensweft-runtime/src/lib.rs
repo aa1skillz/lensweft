@@ -335,6 +335,17 @@ impl SelectedFile {
         })
     }
 
+    /// Inspect the bytes of an explicitly held selection under its read budget.
+    /// The returned observation is usable only if the selection still matches.
+    pub fn inspect<T>(self, read: impl FnOnce(&[u8]) -> T) -> Result<T, ReadError> {
+        let (control, deadline) = self.own.clone().ok_or(ReadError::Denied)?;
+        let check = || check_budget(&control, deadline);
+        let pinned = self.capture_with(&check)?;
+        let seen = read(&pinned.bytes);
+        pinned.compare(&check)?;
+        Ok(seen)
+    }
+
     /// Capture under the checks of the run that reads the file, which starts
     /// after the user made the selection.
     pub(crate) fn capture_with(self, check: &Check<'_>) -> Result<PinnedFile, ReadError> {

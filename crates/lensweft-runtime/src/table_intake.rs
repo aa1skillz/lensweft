@@ -25,6 +25,61 @@ pub enum Preview {
     Ready(Format, DataTable),
 }
 
+#[derive(Clone)]
+pub struct WorkbookSheet {
+    pub name: String,
+    pub rows: Option<usize>,
+}
+
+pub struct WorkbookPreview {
+    pub sheets: Vec<WorkbookSheet>,
+    pub table: Option<DataTable>,
+}
+
+/// Inspect only an explicitly chosen file. Use the same sheet and range reader as a run.
+pub fn workbook_preview(
+    file: &SelectedFile,
+    sheet: &str,
+    range: Option<&str>,
+    control: &WaitControl,
+    deadline: Deadline,
+) -> Result<WorkbookPreview, ReadError> {
+    let check = || check_budget(control, deadline);
+    let snapshot = file.share()?.capture_with(&check)?;
+    let mut table = None;
+    let area = range.map(workbook::Area::parse);
+    let mut sheets = Vec::new();
+    for entry in workbook::sheet_names(&snapshot.bytes, &check)? {
+        check()?;
+        let whole = workbook::populated_sheet(&snapshot.bytes, &entry.name, None, &check);
+        let rows = match &whole {
+            Ok(Some(data)) => Some(data.rows().len()),
+            Ok(None) => Some(0),
+            Err(error @ ReadError::Wait(_)) => return Err(*error),
+            Err(_) => None,
+        };
+        if entry.name == sheet {
+            table = match area {
+                None => whole.ok().flatten(),
+                Some(Some(area)) => {
+                    match workbook::populated_sheet(&snapshot.bytes, sheet, Some(area), &check) {
+                        Ok(table) => table,
+                        Err(error @ ReadError::Wait(_)) => return Err(error),
+                        Err(_) => None,
+                    }
+                }
+                Some(None) => None,
+            };
+        }
+        sheets.push(WorkbookSheet {
+            name: entry.name,
+            rows,
+        });
+    }
+    snapshot.compare(&check)?;
+    Ok(WorkbookPreview { sheets, table })
+}
+
 pub fn csv(
     file: &SelectedFile,
     delimiter: Option<Delimiter>,

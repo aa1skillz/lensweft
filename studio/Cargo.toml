@@ -30,6 +30,7 @@ lensweft-web = { path = "../crates/lensweft-web" }
 lensweft-flow-layout = { path = "../crates/lensweft-flow-layout" }
 lensweft-reconciliation = { path = "../crates/lensweft-reconciliation" }
 lensweft-runtime = { path = "../crates/lensweft-runtime" }
+lopdf = { version = "=0.48.0", default-features = false }
 lensweft-script = { path = "../crates/lensweft-script" }
 lensweft-wait = { path = "../crates/lensweft-wait" }
 sha2 = "=0.10.9"

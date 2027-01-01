@@ -4,10 +4,39 @@ use crate::ui::{
     form_controls::file_stage,
     parts::{Button, Density, Parts, State},
 };
+use lensweft_wait::{Deadline, StopSignal};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Default)]
 pub(super) struct FileRows {
     controls: Vec<[FocusHandle; 3]>,
+    admitted: HashSet<String>,
+    pages: HashMap<String, usize>,
+    inspection: Option<Inspection>,
+}
+
+struct Inspection {
+    token: Rc<()>,
+    stop: StopSignal,
+}
+
+impl Drop for Inspection {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
+fn counted(locale: Locale, count: usize, singular: &str, plural: &str, vi: &str) -> String {
+    let unit = match locale {
+        Locale::En if count == 1 => singular,
+        Locale::En => plural,
+        Locale::Vi => vi,
+    };
+    format!("{} {unit}", locale.quantity(count))
 }
 
 struct PdfRowDrag {
@@ -103,6 +132,76 @@ impl PathBrowse {
 }
 
 impl Studio {
+    pub(super) fn inspect_merge_pdf_files(
+        &mut self,
+        field: usize,
+        paths: Vec<String>,
+        chosen: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(files) = self
+            .open_binding_form()
+            .filter(|form| form.entry.id == "pdf.merge")
+            .and_then(|form| form.path_browse.rows[field].as_mut())
+            .and_then(|browse| browse.files.as_mut())
+        else {
+            return;
+        };
+        for path in chosen.iter().filter_map(|path| path.to_str()) {
+            files.admitted.insert(path.to_owned());
+            files.pages.remove(path);
+        }
+        let paths: Vec<_> = paths
+            .into_iter()
+            .filter(|path| files.admitted.contains(path) && !files.pages.contains_key(path))
+            .collect();
+        let token = Rc::new(());
+        let stop = StopSignal::default();
+        files.inspection = Some(Inspection {
+            token: token.clone(),
+            stop: stop.clone(),
+        });
+        let read = cx.background_spawn(async move {
+            let control = Arc::new(stop.control());
+            let deadline = Deadline::after(Duration::from_secs(5)).expect("fixed budget");
+            paths
+                .into_iter()
+                .take_while(|_| control.check().is_ok() && !deadline.remaining().is_zero())
+                .filter_map(|path| {
+                    let pages = super::pdf_intake::pages(path.clone(), control.clone(), deadline)
+                        .ok()??;
+                    Some((path, pages))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |studio, cx| {
+            let pages = read.await;
+            let _ = studio.update_in(cx, |studio, _, cx| {
+                let files = studio
+                    .open_binding_form()
+                    .filter(|form| form.entry.id == "pdf.merge")
+                    .and_then(|form| form.path_browse.rows[field].as_mut())
+                    .and_then(|browse| browse.files.as_mut());
+                if let Some(files) = files.filter(|files| {
+                    files
+                        .inspection
+                        .as_ref()
+                        .is_some_and(|job| Rc::ptr_eq(&job.token, &token))
+                }) {
+                    files.inspection = None;
+                    files.pages.extend(
+                        pages
+                            .into_iter()
+                            .filter(|(path, _)| files.admitted.contains(path)),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::studio::file_form) fn file_rows(
         &self,
         form: &BindingForm,
@@ -120,6 +219,11 @@ impl Studio {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let merge = form.entry.id == "pdf.merge";
+        let total_pages = paths
+            .iter()
+            .map(|path| files.pages.get(path).copied())
+            .sum::<Option<usize>>();
+        let file_count = paths.len();
         let mut list = div()
             .id(("chosen-files", field))
             .role(Role::List)
@@ -193,7 +297,13 @@ impl Studio {
                         .when(merge, Styled::text_ellipsis_middle)
                         .tooltip(super::super::super::commands::tip(theme, &path))
                         .child(name),
-                );
+                )
+                .children(files.pages.get(&path).map(|pages| {
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.muted))
+                        .child(counted(locale, *pages, "page", "pages", "trang"))
+                }));
             for (edit, key) in Edit::ALL.into_iter().zip(keys) {
                 let (id, words, glyph) = edit.button();
                 let label = locale.label(words);
@@ -246,6 +356,23 @@ impl Studio {
                 theme,
                 cx,
             )?);
+            if file_count > 0 {
+                let files = counted(locale, file_count, "file", "files", "tệp");
+                let words = total_pages.map_or(files.clone(), |pages| {
+                    format!(
+                        "{files}, {}",
+                        counted(locale, pages, "page", "pages", "trang")
+                    )
+                });
+                list = list.child(
+                    div()
+                        .debug_selector(move || {
+                            format!("merge-file-total-{file_count}-{}", total_pages.unwrap_or(0))
+                        })
+                        .text_color(rgb(theme.muted))
+                        .child(words),
+                );
+            }
         }
         Some(list.into_any_element())
     }
@@ -306,7 +433,9 @@ impl Studio {
         } else {
             match edit {
                 Edit::Remove => {
-                    paths.remove(index);
+                    let removed = paths.remove(index);
+                    files.admitted.remove(&removed);
+                    files.pages.remove(&removed);
                     files.controls.remove(index);
                     files
                         .controls

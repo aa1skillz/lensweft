@@ -363,6 +363,8 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         let policy = cx.debug_bounds("file-stage-collision-policy").unwrap();
         cx.simulate_click(policy.center(), gpui::Modifiers::default());
         draw(cx);
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
     }
     studio.read_with(cx, |s, cx| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {

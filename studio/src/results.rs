@@ -1300,6 +1300,27 @@ impl Studio {
         (whole.is_some() || counted).then_some((report, whole))
     }
 
+    /// A table from the current workflow with one unambiguous producer in its last run.
+    pub(super) fn file_form_table(&self, id: &Id) -> Option<&lensweft_runtime::csv::DataTable> {
+        let results = self.current_results().filter(|results| !results.older)?;
+        let mut produced = results
+            .report
+            .tables
+            .iter()
+            .filter(|table| &table.output == id);
+        if produced.next()?.overwritten_in_loop || produced.next().is_some() {
+            return None;
+        }
+        results
+            .report
+            .outputs
+            .iter()
+            .find_map(|(name, value)| match value {
+                Value::Table(table) if name == id => Some(table),
+                _ => None,
+            })
+    }
+
     pub(super) fn run_has_rows_of(&self, step: &Id) -> bool {
         let results = self.current_results();
         results.is_some_and(|results| results.item_of(step).is_some())
