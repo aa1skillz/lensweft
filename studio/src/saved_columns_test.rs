@@ -129,10 +129,12 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                     ended,
                     runtime_v1::Terminal::Failed(runtime_v1::Failure::MissingColumn)
                 );
-                assert!(cx.debug_bounds("run-results-refused-column").is_some());
+                // The answer names the column once, in the live status heading.
+                assert!(cx.debug_bounds("run-answer").is_some());
+                assert!(cx.debug_bounds("run-results-status").is_some());
                 assert!(says(
                     cx,
-                    locale.label(Msg::Source("Column: Region", "Cột: Region"))
+                    locale.label(Msg::Source("Column Region is missing", "Thiếu cột Region"))
                 ));
                 assert!(
                     !says(cx, "Zone") && !says(cx, "East"),
@@ -247,8 +249,14 @@ fn a_file_without_usable_names_is_refused_without_its_content(app: &mut TestAppC
         cx.simulate_input("Mine");
         settle(cx);
         for (content, error) in [
-            (&b"Secret,Secret\n1,2\n"[..], Some(ReadError::CsvColumnName { column: 2 })),
-            (b"Secret,\xff\n1,2\n", Some(ReadError::InvalidEncoding { byte: 7 })),
+            (
+                &b"Secret,Secret\n1,2\n"[..],
+                Some(ReadError::CsvColumnName { column: 2 }),
+            ),
+            (
+                b"Secret,\xff\n1,2\n",
+                Some(ReadError::InvalidEncoding { byte: 7 }),
+            ),
             (b"\"Secret\nname\",b\n1,2\n", None),
             (b"\"Secret\tname\",b\n1,2\n", None),
         ] {
