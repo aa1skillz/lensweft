@@ -587,10 +587,11 @@ fn the_rule_in_the_head_of_results_is_one_edit_and_compares_again(app: &mut gpui
 #[gpui::test]
 fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let orders = "No,Amount\n1,10\n2,20\n3,30\n5,50\n";
-    let invoices = "No,Amount\n1,10\n2,21\n3,30\n9,90\n";
+    // Short numeric changes fit in the grid. Long notes need the detail beside it.
+    let orders = "No,Note\n1,same\n2,Delivery on Monday\n3,same\n5,Delivery on Friday\n";
+    let invoices = "No,Note\n1,same\n2,Delivery on Sunday\n3,same\n9,Delivery on Monday\n";
     let (studio, cx) = reviewed(app, &folder, [orders, invoices]);
-    pick(&studio, cx, |pick| matches!(pick, Pick::Apply(_)));
+    compare_by_no(&studio, cx);
     wait_for_dropped_run(&studio, cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     mounted_frame(cx);
@@ -598,11 +599,23 @@ fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) 
     let chosen = cx.debug_bounds("difference-chosen").unwrap();
     assert!(table.right() <= chosen.left());
     // Without a choice it is the first row, which differs in one column.
+    assert!(cx.debug_bounds("difference-chosen-key-0-0").is_some());
     assert!(cx.debug_bounds("difference-chosen-0").is_some());
+    let values = studio.read_with(cx, |studio, cx| {
+        let shown = studio.results.as_ref().unwrap().differences().unwrap();
+        assert!(
+            shown
+                .caption(crate::studio::Locale::En, cx)
+                .ends_with("matched by No")
+        );
+        shown.large(0, cx).1.map(|(text, _)| text)
+    });
+    assert_eq!(values, ["Delivery on Monday", "Delivery on Sunday"]);
     let other = cx.debug_bounds("difference-row-1").unwrap();
     cx.simulate_click(other.center(), Default::default());
     mounted_frame(cx);
     assert!(cx.debug_bounds("difference-chosen").is_some());
+    assert!(cx.debug_bounds("difference-chosen-key-1-0").is_some());
     assert!(cx.debug_bounds("difference-chosen-0").is_none());
     cx.simulate_resize(size(px(480.), px(720.)));
     mounted_frame(cx);

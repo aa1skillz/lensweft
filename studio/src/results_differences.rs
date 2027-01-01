@@ -628,7 +628,8 @@ impl Grid {
         let value = |col| self.cell(place, col).parse::<i128>().ok();
         let delta = value(pair.second)?.checked_sub(value(pair.first)?)?;
         let sign = if delta > 0 { "+" } else { "" };
-        Some(format!("{sign}{}", self.locale.grouped(&delta.to_string())))
+        let number = self.locale.grouped(&delta.to_string());
+        Some(format!("{sign}{}", number.replacen('-', "−", 1)))
     }
 
     fn written(&self, text: String, apart: Apart) -> String {
@@ -1714,19 +1715,24 @@ impl Differences {
                 .child(text)
         };
         let keys = facts.keys.iter().map(|(column, name)| {
-            let text = clean(grid.cell(place, *column));
+            let column = *column;
+            let text = clean(grid.cell(place, column));
             let empty = text.trim().is_empty();
-            div().min_w_0().child(small(name.clone())).child(
-                div()
-                    .truncate()
-                    .text_size(px(metrics::HEADING))
-                    .line_height(px(metrics::HEADING_LINE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(match empty {
-                        true => locale.label(EMPTY).to_owned(),
-                        false => text,
-                    }),
-            )
+            div()
+                .debug_selector(move || format!("difference-chosen-key-{place}-{column}"))
+                .min_w_0()
+                .child(small(name.clone()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(metrics::HEADING))
+                        .line_height(px(metrics::HEADING_LINE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(match empty {
+                            true => locale.label(EMPTY).to_owned(),
+                            false => text,
+                        }),
+                )
         });
         let inks = theme.yarn().tables;
         let tables = &facts.tables;

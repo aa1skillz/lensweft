@@ -576,7 +576,7 @@ fn results_compare_keeps_four_numeric_rows_above_the_footer(app: &mut gpui::Test
             assert!(cx.debug_bounds("difference-head-3").is_some());
             assert!(cx.debug_bounds("difference-chosen").is_none());
             let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
-            assert!(words.contains("+100") && words.contains("-90"), "{words}");
+            assert!(words.contains("+100") && words.contains("−90"), "{words}");
         }
     }
 }
