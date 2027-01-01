@@ -1370,7 +1370,9 @@ fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppCont
         settle(cx);
     };
 
-    // The keys go from thread to thread, and each says what it is.
+    // The full view holds the cloth. Each thread says which row it represents.
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("difference-cloth").is_some());
     let grid = studio.read_with(cx, |s, c| {
         s.results.as_ref().unwrap().differences().unwrap().focus_handle(c)
     });
@@ -1389,6 +1391,8 @@ fn compare_tables_cloth_threads_and_open_cards_go_together(app: &mut TestAppCont
     keys(cx, "left left");
     assert!(says(cx, "Difference 1 of 1, invoice 0002, 1 column"));
 
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("result-full-table").is_none());
     // The threads go into Results only from the step whose result is there.
     choose(cx, 2);
     assert_eq!(studio.read_with(cx, |s, _| s.threads_into_results()), Some(2));

@@ -718,7 +718,13 @@ impl Grid {
             true => self.locale.label(EMPTY).to_owned(),
             false => text,
         };
-        match self.shows(column) {
+        // A single pair is drawn in two cells. Announce the complete
+        // comparison on the first one, including invisible differences.
+        let shown = match self.shows(column) {
+            Shows::Side(0) if fact.state == RowState::Different => Shows::Pair(0),
+            shown => shown,
+        };
+        match shown {
             Shows::Key(at) => {
                 let (column, name) = &self.facts.keys[at];
                 format!("{name}: {}", words(clean(self.cell(place, *column))))
