@@ -630,3 +630,34 @@ fn python_source_is_arbitrary_and_grants_nothing() {
     assert_eq!(source.fields[0].ty, FieldType::JSON);
     assert!(!source.fields[1].required);
 }
+
+#[test]
+fn form_choices_are_exact_text_inputs_and_preserve_the_adapter_contract() {
+    let mut identities = HashSet::new();
+    for &(id, version, key, values) in form_choices::FORM_CHOICES {
+        assert!(identities.insert((id, version, key)));
+        assert!(!values.is_empty() && values.iter().all(|value| !value.is_empty()));
+        assert_eq!(form_input_choices(id, version, key), Some(values));
+        let Kind::Action(action) = &resolve(id, Some(version)).unwrap().kind else {
+            panic!("expected an action")
+        };
+        let field = action.fields.iter().find(|field| field.key == key).unwrap();
+        assert_eq!(field.role, Role::Input);
+        assert_eq!(field.ty, FieldType::Text);
+        assert_eq!(
+            field.choices,
+            if key == "collision" {
+                Choices::Unconfirmed
+            } else {
+                Choices::Unspecified
+            }
+        );
+    }
+    assert_eq!(form_input_choices("file.rename", 1, "collision"), None);
+    assert_eq!(form_input_choices("date.add", 2, "unit"), None);
+    assert_eq!(form_input_choices("date.add", 1, "date"), None);
+    assert_eq!(
+        form_input_choices("date.compare", 1, "operator"),
+        Some(NUMBER_COMPARE_OPERATORS)
+    );
+}
