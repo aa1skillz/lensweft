@@ -15,8 +15,7 @@ use serde_json::Value;
 
 use crate::{
     all_nodes, body_at, loop_edit, subflow, Action, Callees, Command, EditError, EditorSession, Id,
-    Input, InsertionSlot, Node, SavedValue, Scope, Signature, Subflow, Variable, WorkflowDocument,
-    MAX_SUBFLOWS,
+    Input, InsertionSlot, Node, SavedValue, Signature, Subflow, WorkflowDocument, MAX_SUBFLOWS,
 };
 
 use super::{
