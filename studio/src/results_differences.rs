@@ -1,5 +1,5 @@
-//! What Compare tables found, read in pairs: a value of the first table over
-//! the one of the second. Which values differ comes from the engine alone. Here
+//! Compare a single pair side by side, or stack each pair in a multi-field
+//! comparison. Which values differ comes from the engine alone. Here
 //! only the letters that make the difference are looked for, and only for the
 //! rows on screen.
 use super::{
@@ -601,9 +601,20 @@ impl Grid {
 
     fn absent(&self, place: usize, side: usize) -> bool {
         matches!(
-            (self.facts.rows[place].state, side),
-            (RowState::OnlyFirst, 1) | (RowState::OnlySecond, 0)
+            (self.facts.rows.get(place).map(|row| row.state), side),
+            (Some(RowState::OnlyFirst), 1) | (Some(RowState::OnlySecond), 0)
         )
+    }
+
+    fn change(&self, place: usize, pair: usize) -> String {
+        match self.facts.rows.get(place).map(|row| row.state) {
+            Some(state @ (RowState::OnlyFirst | RowState::OnlySecond))
+                if self.facts.pairs.len() == 1 =>
+            {
+                self.facts.state_words(state, self.locale)
+            }
+            _ => self.delta(place, pair).unwrap_or_default(),
+        }
     }
 
     /// Only plain whole cells whose exact difference fits. Never infer a
@@ -711,7 +722,7 @@ impl Grid {
                 let (column, name) = &self.facts.keys[at];
                 format!("{name}: {}", words(clean(self.cell(place, *column))))
             }
-            Shows::Delta(at) => self.delta(place, at).unwrap_or_default(),
+            Shows::Delta(at) => self.change(place, at),
             Shows::Side(side) => {
                 let pair = &self.facts.pairs[0];
                 let name = &self.facts.tables[side];
@@ -1027,7 +1038,7 @@ impl TableDelegate for Grid {
                 let text = clean(self.cell(place, self.facts.keys[at].0));
                 cell.child(line().font_weight(FontWeight::MEDIUM).child(text))
             }
-            Shows::Delta(at) => cell.child(line().child(self.delta(place, at).unwrap_or_default())),
+            Shows::Delta(at) => cell.child(line().child(self.change(place, at))),
             Shows::Table => match state {
                 Some(state) => {
                     let words = self.facts.state_words(state, self.locale);

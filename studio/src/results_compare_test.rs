@@ -548,3 +548,35 @@ fn results_missing_column_offers_one_typed_change_and_one_undo(app: &mut gpui::T
     assert_eq!(after, depth);
     assert_eq!(restored.body(), before.body());
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn results_compare_keeps_four_numeric_rows_above_the_footer(app: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let mut node = comparison("all");
+    let number = filter_fixture::number(".", "");
+    node["inputs"]["options"]["value"]["value"]["values"][0]["compare"] =
+        json!({"left":number,"right":number,"ignore_spaces":false});
+    let (draft, report) = fixture(
+        "key,value\nA,1150\nB,980\nC,610\n",
+        "key,value\nA,1250\nB,890\nD,720\n",
+        vec![node],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    for (width, height) in [(1280., 720.), (1366., 768.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for dark in [false, true] {
+            studio.update(cx, |s, c| s.apply_theme(dark, c));
+            draw(cx);
+            let footer = cx.debug_bounds("result-pages").unwrap();
+            let grid = cx.debug_bounds("result-rows").unwrap();
+            let last = cx.debug_bounds("difference-row-3").unwrap();
+            assert!(grid.bottom() <= footer.top(), "{grid:?} {footer:?}");
+            assert!(last.bottom() <= footer.top(), "{last:?} {footer:?}");
+            assert!(cx.debug_bounds("difference-head-3").is_some());
+            assert!(cx.debug_bounds("difference-chosen").is_none());
+            let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+            assert!(words.contains("+100") && words.contains("-90"), "{words}");
+        }
+    }
+}
