@@ -5404,18 +5404,14 @@ impl Studio {
                 })
                 .collect(),
             arrows,
-            #[cfg(test)]
-            graph.segments.len()
-                + graph.arrows.len()
-                + graph.returns.len()
-                + graph.rises.len(),
+            graph.segments.len() + graph.arrows.len() + graph.returns.len() + graph.rises.len(),
         )
     }
 
     fn flowchart_paths(
         segments: Vec<(flowchart_paint::Line, flowchart_paint::Ink)>,
         arrows: Vec<(flowchart_paint::ArrowHead, flowchart_paint::Ink)>,
-        #[cfg(test)] route_count: usize,
+        _route_count: usize,
     ) -> AnyElement {
         canvas(
             |_, _, _| {},
@@ -5426,7 +5422,7 @@ impl Studio {
                 let mask = window.content_mask().bounds;
                 #[cfg(test)]
                 let mut counts = flowchart_paint::PaintCounts {
-                    total: route_count.max(segments.len() + arrows.len()),
+                    total: _route_count.max(segments.len() + arrows.len()),
                     ..Default::default()
                 };
                 for ((from, to), ink) in segments {

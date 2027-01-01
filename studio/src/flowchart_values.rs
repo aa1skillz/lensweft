@@ -22,41 +22,19 @@ pub(super) struct Face {
     call: bool,
 }
 
-// A loop continues on its parent's baseline. Each fork starts separate rows.
+// The lane keeps its baseline. Each card takes only its own content height.
 pub(super) fn heights(draft: &Draft, nodes: &[Node], locale: Locale) -> HashMap<Id, f32> {
-    fn row<'a>(nodes: &'a [Node], rows: &mut Vec<Vec<&'a Node>>, at: usize) {
-        for node in nodes {
-            rows[at].push(node);
-            for (_, body) in node.arms() {
-                let lane = if matches!(node, Node::ForEach { .. }) {
-                    at
-                } else {
-                    rows.push(Vec::new());
-                    rows.len() - 1
-                };
-                row(body, rows, lane);
-            }
-        }
-    }
-    let mut rows = vec![Vec::new()];
-    row(nodes, &mut rows, 0);
-    let mut heights = HashMap::new();
-    for row in rows {
-        let mut tallest = 0_f32;
-        for node in &row {
+    subflow_steps::all(nodes)
+        .into_iter()
+        .map(|node| {
             let named = flowchart_node_output::known(draft, node, locale);
             let face = Face::new(draft, node, named.as_deref(), "", locale);
-            let h = 44. + 20. * face.lines.len().max(1) as f32;
-            heights.insert(node.id().clone(), h);
-            tallest = tallest.max(h);
-        }
-        if draft.direction() == Orientation::Horizontal {
-            for node in row {
-                heights.insert(node.id().clone(), tallest);
-            }
-        }
-    }
-    heights
+            (
+                node.id().clone(),
+                44. + 20. * face.lines.len().max(1) as f32,
+            )
+        })
+        .collect()
 }
 
 impl Face {
