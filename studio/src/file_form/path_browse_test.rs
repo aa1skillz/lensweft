@@ -410,6 +410,18 @@ fn merge_pdf_saves_the_displayed_file_order_as_one_edit(app: &mut TestAppContext
             {"type":"FilePath","value":"/first.pdf"}
         ]}})
     );
+
+    studio.update_in(cx, |s, w, c| s.edit_step(w, c));
+    frame(cx);
+    assert!(cx.debug_bounds("chosen-file-0").is_some());
+    assert!(cx.debug_bounds("chosen-file-1").is_some());
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&text(&studio, cx, 0)).unwrap(),
+        ["/second.pdf", "/first.pdf"]
+    );
+    assert_eq!(snapshot(&studio, cx), (wire, undo));
+    cx.simulate_keystrokes("escape");
+    frame(cx);
     cx.simulate_keystrokes("ctrl-z");
     frame(cx);
     let (mut wire, undo) = snapshot(&studio, cx);

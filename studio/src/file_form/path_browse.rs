@@ -119,12 +119,22 @@ impl PathBrowse {
             rows: rows
                 .iter()
                 .map(|row| {
-                    row.input.as_ref()?;
+                    let input = row.input.as_ref()?;
                     let pick = Pick::for_field(entry, row.field)?;
+                    let files = matches!(pick, Pick::OpenMany(_)).then(|| {
+                        let mut files = FileRows::default();
+                        if one_field::lists()
+                            && let Ok(paths) =
+                                serde_json::from_str::<Vec<String>>(input.read(cx).value())
+                        {
+                            files.resize(paths.len(), cx);
+                        }
+                        files
+                    });
                     Some(Browse {
                         pick,
                         focus: cx.focus_handle().tab_stop(true),
-                        files: matches!(pick, Pick::OpenMany(_)).then(FileRows::default),
+                        files,
                     })
                 })
                 .collect(),
