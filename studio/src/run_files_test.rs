@@ -427,6 +427,10 @@ mod run_files_journey {
             studio.read_with(cx, |s, _| {
                 let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+                let steps = s.document.editable().unwrap().root().nodes;
+                let (_, rows) = s.canvas_evidence(&steps[0]).unwrap().row.unwrap();
+                assert_eq!(rows, "4");
+                assert_eq!(s.filter_counts(&steps[1]), Some((3, 1)));
                 assert_eq!(
                     s.document.editable().unwrap().workflow_bytes(),
                     before,
