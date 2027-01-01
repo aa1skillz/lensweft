@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, FocusableExt as _, Sizable,
     table::{Column, ColumnSort, DataTable as KitTable, TableDelegate, TableState},
 };
 use lensweft_runtime::{
@@ -737,6 +737,7 @@ impl RowsView {
         let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
             .bordered(bordered)
+            .focus_ring(bordered)
             .accessibility_label(name.to_owned())
             .when(self.two_lines, |table| {
                 table.header_row_height(px(TWO_LINES))

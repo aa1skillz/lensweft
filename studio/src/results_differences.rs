@@ -1572,7 +1572,9 @@ impl Differences {
                 .child(more)
                 .into_any_element();
         }
+        use gpui_component::FocusableExt as _;
         let table = KitTable::new(&self.table)
+            .focus_ring(false)
             .with_size(px(PAIR))
             .header_row_height(px(HEAD))
             .fixed_cols_border(false)
@@ -1880,7 +1882,11 @@ impl Studio {
                 let part = choose(id, format!("{number} {words}"), Some(state))
                     .aria_toggled(toggled(chosen == Some(state)))
                     .debug_selector(move || selector.clone());
-                return face(part);
+                return face(crate::ui::form_controls::field::segment(
+                    part,
+                    theme,
+                    chosen == Some(state),
+                ));
             }
             let part = div()
                 .id(("difference-count", at))
@@ -1898,7 +1904,8 @@ impl Studio {
                 part.tooltip(rail::status_tip(theme, tip))
             })
         });
-        let back = (several && chosen.is_some()).then(|| {
+        let grouped = several && facts.rows.len() > 6 && self.last_width >= 1280;
+        let back = (several && (chosen.is_some() || grouped)).then(|| {
             let words = format!(
                 "{} {}",
                 locale.label(Msg::Source("All", "Tất cả")),
@@ -1918,8 +1925,8 @@ impl Studio {
             .items_center()
             .gap(px(4.))
             .min_w_0()
-            .children(answers)
-            .children(back);
+            .children(back)
+            .children(answers);
         Some(answer)
     }
 

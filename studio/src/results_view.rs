@@ -332,6 +332,20 @@ impl Results {
     pub(in crate::studio) fn answer(&self, locale: Locale) -> String {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let status = self.status();
+        if status == ExecutionStatus::Uncertain {
+            return status.label(locale).to_owned();
+        }
+        if matches!(
+            self.report.terminal,
+            Terminal::Failed(lensweft_runtime::runtime_v1::Failure::MissingColumn)
+        ) && let Some(column) = self.report.refused_column.as_ref()
+        {
+            let name = run_results::readable(column);
+            return match locale {
+                Locale::En => format!("Column {name} is missing"),
+                Locale::Vi => format!("Thiếu cột {name}"),
+            };
+        }
         if status != ExecutionStatus::Succeeded {
             return match self.failed_words(locale) {
                 Some(words) => words,
@@ -381,7 +395,7 @@ impl Results {
         self.output_title(at, locale)
     }
 
-    fn output_title(&self, at: usize, locale: Locale) -> String {
+    pub(super) fn output_title(&self, at: usize, locale: Locale) -> String {
         let (id, value) = &self.report.outputs[at];
         let name = self.name(id);
         match value {
@@ -554,6 +568,9 @@ impl Studio {
             .into_iter()
             .chain(rule)
             .collect(),
+            (None, Some((_, name, _)), _) if results.check.is_some() => {
+                vec![words(name).into_any_element()]
+            }
             (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
                 name.into_iter().chain(rule).collect()
@@ -562,7 +579,7 @@ impl Studio {
         };
         let source = results
             .shown_step()
-            .filter(|_| primary && !stale && self.in_memory.is_none())
+            .filter(|_| primary && !stale && self.in_memory.is_none() && comparison.is_none())
             .filter(|step| self.step_is_there(step))
             .map(|step| {
                 let title = results.summary.title(step);
@@ -839,7 +856,7 @@ impl Studio {
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
         );
-        page.when(width >= 400. && self.sheet.height.get() >= 130, |page| {
+        page.when(width >= 400. && self.sheet.height.get() >= 96, |page| {
             if self.run_goes_on() {
                 page.child(div().flex_none().h(px(38.)))
             } else {
@@ -1225,7 +1242,6 @@ impl Studio {
                     .ml(px(INSET))
                     .mr(px(GRID_INSET))
                     .mb_3()
-                    // Leave space for the table's outset keyboard focus ring.
                     .map(|grid| match pairs {
                         Some(pairs) => {
                             let grid = grid.child(pairs.view(&name, theme, cx));
@@ -1594,11 +1610,28 @@ impl Studio {
             .and_then(|outcome| outcome.detail(script, locale))
             .or_else(|| script.map(|problem| crate::script::words(problem, locale)));
         let repeated = results.repeated_key.clone();
+        let fix = matches!(
+            report.terminal,
+            Terminal::Failed(lensweft_runtime::runtime_v1::Failure::MissingColumn)
+        )
+        .then(|| {
+            locale
+                .label(Msg::Source(
+                    "Check the file header or choose another column in the step.",
+                    "Kiểm tra tiêu đề tệp hoặc chọn cột khác trong bước.",
+                ))
+                .to_owned()
+        });
         let next = script
+            .or(fix)
             .or(repeated)
             .or_else(|| run_results::next_step(report, locale));
         // What a sentence names already needs no line of its own.
-        let said = next.clone().unwrap_or_default();
+        let said = format!(
+            "{} {}",
+            results.answer(locale),
+            next.clone().unwrap_or_default()
+        );
         let refused = refused
             .filter(|(_, _, name)| !said.contains(&**name))
             .map(|(id, caption, name)| line(id, format!("{caption}: {name}")));
@@ -1621,6 +1654,8 @@ impl Studio {
         });
         // The line with the answer names the step.
         self.reading(results, theme)
+            .gap_1()
+            .py_1()
             .children(problem.map(|words| line("run-results-problem", words.to_owned())))
             .children(reason.map(|words| {
                 line("run-results-business-reason", words).font_weight(FontWeight::SEMIBOLD)
@@ -1827,7 +1862,29 @@ impl Studio {
                 .map(|caught| {
                     run_results::caught_outcome(results.report.terminal, caught, locale).to_string()
                 });
+            let values = results
+                .report
+                .outputs
+                .iter()
+                .filter(|(id, value)| {
+                    !matches!(value, Value::Table(_))
+                        && results
+                            .origins
+                            .get(id)
+                            .is_some_and(|(writer, _)| writer == step)
+                })
+                .map(|(id, value)| match value {
+                    Value::Integer(n) => locale.grouped(&n.to_string()),
+                    Value::Boolean(_) => shown_text(value, locale),
+                    Value::Date(d) => display_date(&d.to_string(), locale),
+                    Value::ListText(items) => {
+                        format!("{} {}", locale.quantity(items.len()), results.name(id))
+                    }
+                    Value::Text(t) => run_results::excerpt(&run_results::readable(t), false),
+                    _ => results.name(id),
+                });
             tables
+                .chain(values)
                 .chain(message)
                 .chain(caught)
                 .collect::<Vec<_>>()

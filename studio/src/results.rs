@@ -130,7 +130,7 @@ pub(super) struct Results {
     ended: Instant,
     summary: Summary,
     /// Which loop values survived the run.
-    rounds: HashMap<Id, Round>,
+    origins: HashMap<Id, (Id, Option<Round>)>,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
     /// The table and the key that stopped a comparison.
@@ -304,7 +304,7 @@ pub(super) enum Round {
 
 /// Capture provenance before the workflow can change. An iteration that began
 /// after the write makes it earlier, even if a jump ended the loop early.
-fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
+fn origins(draft: &Draft, report: &RunReport) -> HashMap<Id, (Id, Option<Round>)> {
     let mut steps = HashMap::new();
     let mut pending: Vec<_> = { draft.document().body().iter() }
         .map(|node| (node, Vec::new()))
@@ -337,7 +337,7 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
             let round = if earlier { Round::Earlier } else { Round::Last };
             for id in made {
                 last.entry(*id)
-                    .or_insert((!loops.is_empty()).then_some(round));
+                    .or_insert((&event.node, (!loops.is_empty()).then_some(round)));
             }
         }
         if matches!(event.phase, Phase::Iteration { .. }) {
@@ -354,10 +354,10 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
         } else {
             (!loops.is_empty()).then_some(Round::Last)
         };
-        last.insert(&table.output, round);
+        last.insert(&table.output, (&table.node, round));
     }
     last.into_iter()
-        .filter_map(|(id, round)| Some((id.clone(), round?)))
+        .map(|(id, (step, round))| (id.clone(), (step.clone(), round)))
         .collect()
 }
 
@@ -504,7 +504,7 @@ impl Results {
             inside,
             names: names(draft),
             summary,
-            rounds: rounds(draft, &report),
+            origins: origins(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
             rule_offer: None,
             rule_asked: Default::default(),
@@ -845,11 +845,26 @@ impl Results {
     /// it, or the rows that it kept.
     fn item_of(&self, step: &Id) -> Option<Item> {
         let mut tables = self.report.tables.iter();
-        let at = tables.position(|table| table.node == *step)?;
-        item_at(&self.report, at)
+        if let Some(at) = tables.position(|table| table.node == *step) {
+            return item_at(&self.report, at);
+        }
+        self.report
+            .outputs
+            .iter()
+            .position(|(id, value)| {
+                !matches!(value, Value::Table(_))
+                    && self
+                        .origins
+                        .get(id)
+                        .is_some_and(|(writer, _)| writer == step)
+            })
+            .map(Item::Output)
     }
 
     /// The most rows and the most entries in the list that there are to see.
+    pub(super) fn only_title(&self) -> bool {
+        matches!(self.item,Some(Item::Output(at)) if self.status()==ExecutionStatus::Succeeded && matches!(self.report.outputs[at].1,Value::Boolean(_)|Value::Integer(_)|Value::Date(_)))
+    }
     pub(super) fn activity_height(&self) -> Option<f32> {
         (self.page == Page::Steps && self.peek.is_none()).then(|| {
             self.summary.step_ids().len() as f32 * 32.
@@ -1111,7 +1126,7 @@ impl Results {
         entries.map(|entry| entry.text.clone()).collect()
     }
 
-    /// The step whose table is on the screen, when it is of this run and whole
+    /// The step whose output is on the screen, when it is of this run and whole
     /// enough to say what the step gave.
     pub(super) fn shown_step(&self) -> Option<&Id> {
         if self.page != Page::Results || self.older {
@@ -1119,10 +1134,12 @@ impl Results {
         }
         match self.item? {
             Item::Output(at) => {
-                let (id, Value::Table(_)) = self.report.outputs.get(at)? else {
-                    return None;
-                };
-                current_table(&self.report, id).map(|table| &table.node)
+                let (id, value) = self.report.outputs.get(at)?;
+                if matches!(value, Value::Table(_)) {
+                    current_table(&self.report, id).map(|table| &table.node)
+                } else {
+                    self.origins.get(id).map(|(writer, _)| writer)
+                }
             }
             Item::Rows(at) => self.report.tables.get(at).map(|table| &table.node),
             _ => None,
@@ -1323,7 +1340,7 @@ impl Studio {
     }
 
     pub(super) fn result_round(&self, id: &Id) -> Option<Round> {
-        self.results.as_ref()?.rounds.get(id).copied()
+        self.results.as_ref()?.origins.get(id)?.1
     }
 
     /// The run that filled this table, and where the whole table is. A table
@@ -1529,7 +1546,20 @@ impl Studio {
                 results.show_item();
             }
         } else {
-            results.show(Item::Output(check.output), self.locale, w, c);
+            let output = check.output;
+            results.check = Some(check);
+            if results.item != Some(Item::Output(output)) {
+                results.item = Some(Item::Output(output));
+                results.table_view = None;
+                results.open_rows(self.locale, w, c);
+                results.show_item();
+            }
+            w.focus(
+                &results.first_focus(&self.sheet, self.plain_comparison, c),
+                c,
+            );
+            c.notify();
+            return;
         }
         results.check = Some(check);
         w.focus(

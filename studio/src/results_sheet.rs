@@ -108,7 +108,11 @@ impl Studio {
             f32::from(chosen).max(LEAST)
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
-            natural(content, items, screen)
+            if self.last_width >= 900 && items == 0 && results.only_title() && !results.unsaved {
+                100.
+            } else {
+                natural(content, items, screen)
+            }
         } else if let Some(content) = results
             .and_then(results::Results::activity_height)
             .filter(|_| self.last_width >= 900)

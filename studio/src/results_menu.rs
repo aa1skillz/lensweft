@@ -313,8 +313,13 @@ impl Studio {
             )),
             false => parts,
         };
+        let label = match menu {
+            SheetMenu::View => locale.label(Msg::Source("View", "Xem")),
+            SheetMenu::Export => locale.label(Msg::Source("Save", "Lưu")),
+        };
+        let named = self.last_width >= 1260;
         let button = parts
-            .action(id, Button::Icon, words)
+            .action(id, if named { Button::Quiet } else { Button::Icon }, words)
             .debug_selector(move || id.into())
             .track_focus(&self.sheet.menus[menu as usize])
             .aria_expanded(open)
@@ -323,7 +328,8 @@ impl Studio {
             .when(!open && parts.state.available(), |button| {
                 button.tooltip(commands::tip(theme, words))
             })
-            .child(icon.glyph(theme.muted));
+            .when(named, |button| button.child(label))
+            .when(!named, |button| button.child(icon.glyph(theme.muted)));
         let button = button.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, e: &gpui::MouseDownEvent, _, c| {

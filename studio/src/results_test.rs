@@ -1411,7 +1411,7 @@ fn a_call_in_an_earlier_loop_round_owns_the_result_even_without_a_preview() {
         }
         assert!(current_table(&report, &id("table")).is_none());
         assert_eq!(
-            rounds(&Draft::new(flow), &report)[&id("table")],
+            origins(&Draft::new(flow), &report)[&id("table")].1.unwrap(),
             Round::Earlier
         );
     }
@@ -1484,7 +1484,7 @@ fn caught_table_round(jump: &str, nested: bool) {
         attempts + 1
     );
     assert_eq!(
-        rounds(&Draft::new(flow), &report)[&id("table")],
+        origins(&Draft::new(flow), &report)[&id("table")].1.unwrap(),
         Round::Earlier
     );
 }
@@ -1886,4 +1886,21 @@ fn a_subflow_opens_the_table_that_its_steps_would_open() {
     // Steps that stand the other way round.
     let card = report([("run", "joined"), ("run", "unmatched"), ("run", "raw")]);
     assert_eq!(shown_first::table(&draft, &card), Some(0));
+}
+
+#[gpui::test]
+fn scalar_source_follows_the_completed_writer(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1366., 720.));
+    studio.read_with(cx, |s, _| {
+        let result = s.results.as_ref().unwrap();
+        assert_eq!(result.shown_step(), Some(&id("trim")));
+        assert_eq!(result.item_of(&id("trim")), Some(Item::Output(0)));
+    });
+    assert!(cx.debug_bounds("result-source").is_some());
+    give(&studio, cx, vec![("first", Value::Integer(6640))]);
+    studio.read_with(cx, |s, _| {
+        let result = s.results.as_ref().unwrap();
+        assert_eq!(result.shown_step(), None);
+        assert_eq!(result.output_title(0, Locale::En), "6,640");
+    });
 }
