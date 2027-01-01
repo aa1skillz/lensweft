@@ -534,7 +534,9 @@ mod tests {
             let card = control.bounds.get();
             assert!(detail.size.width > px(0.) && detail.size.width < card.size.width);
             assert!(detail.left() >= card.left() && detail.right() <= card.right());
-            assert!(detail.size.height <= px(20.));
+            // One source row and one destination row, sharing the full card width.
+            assert!(detail.size.height > px(20.) && detail.size.height <= px(40.));
+            assert!(detail.bottom() < card.bottom());
             let typed = format!(
                 "{} → ",
                 locale.label(Msg::Source("Typed text", "Văn bản đã nhập"))
@@ -543,7 +545,7 @@ mod tests {
             let expected = format!("{prefix}{name} · out");
             let title = test.debug_bounds("flowchart-title-trimmed").unwrap();
             assert!(detail.top() >= title.bottom());
-            assert_eq!(detail.left(), title.left());
+            assert!(detail.left() < title.left());
             test.update(|w, c| w.focus(&control.focus, c));
             test.simulate_accessibility_activation();
             test.simulate_mouse_move(detail.center(), None, Default::default());

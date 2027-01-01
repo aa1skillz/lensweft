@@ -466,6 +466,7 @@ impl<'a> Graph<'a> {
         self.line(x, start, x, between);
         if x != middle {
             self.line(x, between, middle, between);
+            self.segments.last_mut().unwrap().between_rows = true;
         }
         at.reach = at.reach.max(x + Self::PLACE / 2.);
         (middle, start)
@@ -740,6 +741,29 @@ mod tests {
         }
         let sample = Draft::sample();
         assert_clear("sample", &Graph::rows(sample.root(), 1200., Rc::default()));
+    }
+
+    #[test]
+    fn canvas_direction_values_leave_all_insertion_targets_clear() {
+        let sample = Draft::sample();
+        let mut folds = Folds::new(Default::default(), vec![]);
+        folds.values = true;
+        let folds = Rc::new(folds);
+        let original = Graph::new(sample.root(), Orientation::Vertical);
+        for mut graph in [
+            Graph::folded(sample.root(), Orientation::Vertical, folds.clone()),
+            Graph::folded(sample.root(), Orientation::Horizontal, folds.clone()),
+            Graph::rows(sample.root(), 820., folds),
+        ] {
+            graph.add_margin([21., 42., 18., 12.]);
+            assert_eq!(order(&graph), order(&original));
+            assert_clear("with values", &graph);
+            for item in &graph.items {
+                if matches!(item.kind, Kind::Node(..)) {
+                    assert_eq!(item.size.1, 104.);
+                }
+            }
+        }
     }
 
     #[test]

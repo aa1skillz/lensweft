@@ -4784,14 +4784,25 @@ impl Studio {
         }
         // While a run waits, what it has not come to yet stands back.
         let stands_back = |node: &Node| self.is_ahead(node.id());
+        let flows = flowchart_node_output::Flows::new(
+            draft,
+            graph.items.iter().filter_map(|item| match item.kind {
+                Kind::Node(node, _) => Some(node),
+                _ => None,
+            }),
+        );
         let ink = |source: crate::graph::Source<'_>, arm: Option<usize>| {
             let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
             let color = if passed || source.is_some_and(|node| self.leads_ahead(node.id())) {
                 theme.control_outline
             } else {
-                theme.meaningful_edge
+                flows.ink(source, theme)
             };
-            flowchart_paint::Ink { color, passed }
+            flowchart_paint::Ink {
+                color,
+                passed,
+                between_rows: false,
+            }
         };
         let connectors = Self::graph_paths(&graph, orientation, z, ink);
         let folds = graph.folds.clone();
@@ -5246,6 +5257,7 @@ impl Studio {
                     let ((x1, y1), (x2, y2)) = (line.from, line.to);
                     let mut ink = ink(line.source, line.arm);
                     ink.passed |= line.quiet;
+                    ink.between_rows = line.between_rows;
                     (((x1 * z, y1 * z), (x2 * z, y2 * z)), ink)
                 })
                 .collect(),
@@ -5271,7 +5283,11 @@ impl Studio {
                     {
                         counts.total += 1;
                     }
-                    let quad = flowchart_paint::connector_quad(from, to);
+                    let mut quad = flowchart_paint::connector_quad(from, to);
+                    if ink.between_rows {
+                        quad.y += (quad.height - 1.) / 2.;
+                        quad.height = 1.;
+                    }
                     let origin = bounds.origin + point(px(quad.x), px(quad.y));
                     let extent = size(px(quad.width), px(quad.height));
                     let wire = Bounds::new(origin, extent);
@@ -5282,12 +5298,17 @@ impl Studio {
                     {
                         counts.submitted += 1;
                     }
+                    let color = gpui::Hsla::from(rgb(ink.color)).opacity(if ink.between_rows {
+                        0.55
+                    } else {
+                        1.
+                    });
                     if ink.passed {
                         for dash in flowchart_paint::dashes(wire, mask) {
-                            window.paint_quad(fill(dash, rgb(ink.color)));
+                            window.paint_quad(fill(dash, color));
                         }
                     } else {
-                        window.paint_quad(fill(wire, rgb(ink.color)));
+                        window.paint_quad(fill(wire, color));
                     }
                 }
                 for ([(x, y), (lx, ly), (rx, ry)], ink) in arrows {

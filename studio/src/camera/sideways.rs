@@ -57,20 +57,13 @@ impl Studio {
         .map(|(key, direction, words)| {
             let label = self.locale.label(words);
             let active = current == Some(direction);
-            button(theme, key)
+            ui::parts::Parts::new(theme, ui::parts::Density::Compact)
+                .segment(key, label, active)
+                .flex_auto()
                 .debug_selector(move || key.into())
-                .aria_label(label)
-                .aria_selected(active)
                 .h(height)
                 .px(px(9.))
                 .text_size(px(13.))
-                .text_color(rgb(theme.muted))
-                .when(active, |b| {
-                    b.bg(rgb(theme.selection))
-                        .text_color(rgb(theme.ink))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .child(label)
                 .on_click(cx.listener(move |s, _, w, c| s.turn_canvas(direction, w, c)))
         })
     }

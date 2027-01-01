@@ -435,6 +435,7 @@ pub(super) fn join_port(x: f32, y: f32, width: f32, height: f32) -> PaintBox {
 pub(super) struct Ink {
     pub(super) color: u32,
     pub(super) passed: bool,
+    pub(super) between_rows: bool,
 }
 
 impl From<u32> for Ink {
@@ -442,6 +443,7 @@ impl From<u32> for Ink {
         Self {
             color,
             passed: false,
+            between_rows: false,
         }
     }
 }

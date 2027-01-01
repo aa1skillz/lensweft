@@ -54,6 +54,7 @@ pub struct Segment<'a> {
     pub arm: Option<usize>,
     /// The way goes beside this piece, so it is only hinted at.
     pub quiet: bool,
+    pub between_rows: bool,
 }
 
 pub struct Arrow<'a> {
@@ -553,6 +554,7 @@ impl<'a> Graph<'a> {
             source: self.source,
             arm: self.arm,
             quiet: false,
+            between_rows: false,
         });
     }
 
