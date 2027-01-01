@@ -5,7 +5,7 @@ use super::typed::{folded, position, Day, Reader};
 use super::{caption, fits, like, position_of, text, Columns, Failure};
 use crate::csv::{DataTable, Row};
 use crate::portable_date::runtime_v1::parse_format::Pattern;
-use crate::runtime_v1::KeyCells;
+use crate::runtime_v1::{JoinMatches, KeyCells};
 use lensweft_editor::workflow::{
     typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin},
     typed_table::{CellCompare, ExactNumber, NumberFormat},
@@ -36,6 +36,7 @@ pub(super) struct Joined {
     pub(super) cells: Vec<KeyCells>,
     /// The rows of the right table without a partner.
     pub(super) right_alone: usize,
+    pub(super) matches: JoinMatches,
 }
 
 /// One cell of a key. Equal ones belong together.
@@ -367,7 +368,10 @@ impl Join {
 
         let mut joined = Vec::with_capacity(rows);
         let mut unmatched = Vec::new();
-        for (row, group) in left.rows.iter().zip(partners) {
+        let mut multiple = 0;
+        let mut first = [None; 4];
+        let mut examples = first.iter_mut();
+        for (position, (row, group)) in left.rows.iter().zip(partners).enumerate() {
             check()?;
             let mut push = |partner: Option<usize>| {
                 let added = added.iter().map(|&column| match partner {
@@ -386,7 +390,12 @@ impl Join {
                 unmatched.push(row.clone());
                 continue;
             };
-            let mut partner = Some(index.groups[group].first);
+            let group = &index.groups[group];
+            multiple += usize::from(group.rows > 1);
+            if let Some(slot) = examples.next() {
+                *slot = Some([position, group.first]);
+            }
+            let mut partner = Some(group.first);
             while let Some(at) = partner {
                 check()?;
                 push(partner);
@@ -417,6 +426,7 @@ impl Join {
             unmatched: like(left, unmatched),
             cells: pairs.flat_map(|(left, right)| [left, right]).collect(),
             right_alone,
+            matches: JoinMatches { multiple, first },
         })
     }
 }

@@ -13,10 +13,21 @@ fn open<'a>(
     selector: &'static str,
     one_source: bool,
 ) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    open_in(app, folder, selector, one_source, Locale::En)
+}
+
+fn open_in<'a>(
+    app: &'a mut TestAppContext,
+    folder: &std::path::Path,
+    selector: &'static str,
+    one_source: bool,
+    locale: Locale,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
     let (studio, cx) = join_tests::two_files(app, folder, [ORDERS, PAYMENTS]);
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
         if one_source {
             s.document.editable_mut().unwrap().selected = Some(Id::new("read_orders").unwrap());
         }
@@ -28,7 +39,7 @@ fn open<'a>(
     settle(cx);
     picker(cx);
     if selector == "picker-compare-authorized" && cx.debug_bounds(selector).is_none() {
-        cx.simulate_input("Compare tables");
+        cx.simulate_input(locale.label(join::compare::NAME));
         settle(cx);
     }
     click(cx, selector);
@@ -94,6 +105,31 @@ fn mounted_w2_join(app: &mut TestAppContext) {
     );
     capture(&studio, cx, "join-tables");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+}
+
+#[gpui::test]
+fn mounted_w2_table_forms_in_vietnamese(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let dir = tempfile::tempdir().unwrap();
+    for (selector, name, one_source) in [
+        ("picker-sort-authorized", "sort-rows-vi", true),
+        ("picker-group-authorized", "group-rows-vi", true),
+        ("picker-join-authorized", "join-tables-vi", false),
+    ] {
+        let (studio, cx) = open_in(app, dir.path(), selector, one_source, Locale::Vi);
+        match selector {
+            "picker-sort-authorized" => {
+                choose(&studio, cx, part(0, Part::Column), 2);
+                choose(&studio, cx, part(0, Part::Reading), 2);
+                choose(&studio, cx, Open::Option(0), 1);
+            }
+            "picker-group-authorized" => choose(&studio, cx, part(0, Part::Column), 1),
+            _ => wait(cx),
+        }
+        capture(&studio, cx, name);
+        assert!(cx.debug_bounds("table-form-effect").is_some());
+    }
 }
 
 #[gpui::test]

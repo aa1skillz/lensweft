@@ -134,6 +134,7 @@ pub(super) struct Shown {
     /// What else the user has to know.
     pub(super) notes: Vec<SharedString>,
     pub(super) effect: effect::Effect,
+    pub(super) diagram: Option<paired_rows::Diagram>,
 }
 
 /// Rows with one fate, and how many there are.
@@ -234,6 +235,7 @@ struct Job {
     rules: Vec<(String, CellCompare)>,
     sample_sources: Vec<Id>,
     sort_key: Option<(String, CellCompare)>,
+    pairs: Option<([Id; 2], [String; 2], [String; 2])>,
     /// The two tables to find the columns in that belong together. The settings
     /// are only there to read the tables then.
     guess: Option<[Id; 2]>,
@@ -268,6 +270,8 @@ struct Made {
     cells: Vec<StepCells>,
     sampled: bool,
     sort_ties: Option<bool>,
+    pairs: Option<paired_rows::Sample>,
+    compare_changes: Vec<Vec<String>>,
 }
 
 enum Ending {
@@ -326,6 +330,8 @@ impl Job {
             cells: Vec::new(),
             sampled: false,
             sort_ties: None,
+            pairs: None,
+            compare_changes: Vec::new(),
         };
         kept.sample_tables(std::mem::take(&mut self.sample_sources));
         let deadline = Deadline::after(self.longest).expect("valid fixed duration");
@@ -446,6 +452,43 @@ impl Job {
         // Counting the cells has the same time as everything else.
         let late = || deadline.remaining().is_zero();
         let stopped = || control.check().is_err() || late();
+        if let Some(summary) = made.cells.first().and_then(|step| step.compare.as_ref()) {
+            made.compare_changes = made.tables[0][0]
+                .rows()
+                .iter()
+                .enumerate()
+                .take_while(|_| !stopped())
+                .map(|(at, row)| summary.numeric_differences(at, row.cells()))
+                .collect();
+        }
+        if let Some((ids, names, keys)) = self.pairs
+            && let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.verified_table(id))
+            && let Some(cells) = made.cells.first()
+        {
+            let links = if let Some(join) = &cells.join {
+                join.first.into_iter().flatten().collect()
+            } else if let Some(pairs) = cells
+                .compare
+                .as_ref()
+                .and_then(|summary| summary.pairs.as_deref())
+            {
+                [true, false]
+                    .into_iter()
+                    .flat_map(|different| {
+                        pairs
+                            .iter()
+                            .copied()
+                            .filter(move |pair| pair.differs() == different)
+                            .filter_map(|pair| Some([pair.left()?, pair.right()?]))
+                    })
+                    .take(4)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            made.pairs =
+                paired_rows::Sample::from_pairs([left, right], names, &keys, links.into_iter());
+        }
         if let Some((name, compare)) = &self.sort_key
             && let Some(table) = made.tables.first().and_then(|tables| tables.first())
             && let Some(column) = table.columns().position(|column| column.name == name)
@@ -617,6 +660,9 @@ impl Preview {
             stops.push(self.press.clone());
         }
         stops.extend(self.piles.iter().cloned());
+        if let Some(diagram) = self.shown.as_ref().and_then(|shown| shown.diagram.as_ref()) {
+            stops.extend(diagram.stops());
+        }
         stops.extend(self.row_focus(cx));
         if let Some(files) = &self.files {
             if matches!(self.state, State::Files) {
@@ -780,6 +826,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     }
     Shown {
+        diagram: None,
         effect: effect::Effect::default(),
         total: match (sorted, locale) {
             (true, Locale::En) => format!("of {total} rows"),
@@ -854,6 +901,7 @@ fn sorted_rows(
         });
     }
     Shown {
+        diagram: None,
         effect: effect::Effect {
             sorted_by: title
                 .is_some()
@@ -938,6 +986,7 @@ fn grouped_rows(
         }));
     }
     Shown {
+        diagram: None,
         effect: effect::Effect {
             title,
             bars: grouped
@@ -988,6 +1037,7 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
     let columns = locale.quantity(table.columns().count());
     let rows = locale.quantity(count);
     Shown {
+        diagram: None,
         effect: effect::Effect::default(),
         total: match (shaped, locale) {
             (false, _) => rows_in(count, locale),
@@ -1011,6 +1061,7 @@ fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         _ => format!("{} {many}", locale.quantity(n)),
     };
     Shown {
+        diagram: None,
         effect: effect::Effect::default(),
         total: match locale {
             Locale::En => format!(
@@ -1070,9 +1121,52 @@ fn comparison_rows(
         notes.insert(0, locale.label(words).into());
     }
     let counts = results::compare_counts(&summary, [&left, &right], locale);
+    let matched = summary.same + summary.different;
+    let number = |count| locale.quantity(count);
+    let title = match (locale, matched, summary.different) {
+        (Locale::En, 0, _) => "No matching rows".to_owned(),
+        (Locale::En, 1, 0) => "The matching row is the same".to_owned(),
+        (Locale::En, _, 0) => format!("All {} matching rows are the same", number(matched)),
+        (Locale::En, _, 1) => format!("1 of {} matching rows differs", number(matched)),
+        (Locale::En, _, different) => format!(
+            "{} of {} matching rows differ",
+            number(different),
+            number(matched)
+        ),
+        (Locale::Vi, 0, _) => "Không có hàng khớp".to_owned(),
+        (Locale::Vi, _, 0) => format!("Cả {} hàng khớp đều giống nhau", number(matched)),
+        (Locale::Vi, _, different) => format!(
+            "{} trong {} hàng khớp có chênh lệch",
+            number(different),
+            number(matched)
+        ),
+    };
+    let from = made
+        .source_rows
+        .first()
+        .copied()
+        .unwrap_or(matched + summary.only_left);
+    let key = join
+        .preview_keys()
+        .map(|[left, _]| run_results::readable(&left))
+        .unwrap_or_default();
+    let detail = match locale {
+        Locale::En => format!("{} of {} match by {key}", number(matched), number(from)),
+        Locale::Vi => format!(
+            "{} trong {} hàng khớp theo {key}",
+            number(matched),
+            number(from)
+        ),
+    };
+    let has_rows = from + summary.only_right > 0;
     let table = made.tables.into_iter().flatten().next();
     Shown {
-        effect: effect::Effect::default(),
+        diagram: None,
+        effect: effect::Effect {
+            title: has_rows.then(|| title.into()),
+            detail: has_rows.then(|| detail.into()),
+            ..Default::default()
+        },
         total: counts.join(" · "),
         piles: Vec::new(),
         every: None,
@@ -1080,7 +1174,7 @@ fn comparison_rows(
             CompareRowsView::new(
                 table,
                 join,
-                summary.changed,
+                (summary.changed, made.compare_changes),
                 counts,
                 (locale, theme),
                 window,
@@ -1230,6 +1324,27 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     let piles = piles.collect();
     let rows = made.source_rows.first().copied().unwrap_or_default();
+    let unmatched = tables.get(1).map_or(0, |table| table.rows().len());
+    let multiple = made
+        .cells
+        .iter()
+        .find_map(|step| step.join)
+        .map_or(0, |join| join.multiple);
+    let matched = rows.saturating_sub(unmatched);
+    let title = (rows > 0).then(|| match locale {
+        Locale::En => format!(
+            "{} of {} rows in {left} match {right}",
+            locale.quantity(matched),
+            locale.quantity(rows)
+        )
+        .into(),
+        Locale::Vi => format!(
+            "{} trong {} hàng của {left} khớp với {right}",
+            locale.quantity(matched),
+            locale.quantity(rows)
+        )
+        .into(),
+    });
     let one = rows == 1;
     let rows = locale.quantity(rows);
     let mut notes = Vec::new();
@@ -1259,7 +1374,12 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     }
     Shown {
-        effect: effect::Effect::default(),
+        diagram: None,
+        effect: effect::Effect {
+            title,
+            join_counts: Some([unmatched, multiple]),
+            ..Default::default()
+        },
         total: match locale {
             Locale::En if one => format!("from 1 row of {left}"),
             Locale::En => format!("from {rows} rows of {left}"),
@@ -1609,6 +1729,13 @@ impl Studio {
             Kind::Sort(sort) => sort.primary().map(|(name, compare, _)| (name, compare)),
             _ => None,
         };
+        let pairs = form.join().and_then(|join| {
+            Some((
+                join.sources().map(Id::clone),
+                join.preview_names(),
+                join.preview_keys()?,
+            ))
+        });
         let guess = form.join().filter(|join| join.guesses());
         let guess = guess.map(|join| join.sources().map(Id::clone));
         form.preview.asked_later = asked_later;
@@ -1693,6 +1820,7 @@ impl Studio {
             rules,
             sample_sources,
             sort_key,
+            pairs,
             guess,
             stop,
         };
@@ -1922,6 +2050,12 @@ impl Studio {
             }
             Ending::Rejected(failure, here) | Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);
+                if here
+                    && failure == Failure::DuplicateKey
+                    && let Kind::Join(join) = &mut form.kind
+                {
+                    join.open_policies();
+                }
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
             }
@@ -1929,7 +2063,7 @@ impl Studio {
                 let words = run_results::compare_column_words(&table, &column, problem, locale);
                 (State::None(words.into()), None)
             }
-            Ending::Made(made) => {
+            Ending::Made(mut made) => {
                 if let Kind::Filter(filter) = &mut form.kind {
                     filter.graph_source = Some((preview.selection, made.tables[0][0].clone()));
                 }
@@ -1950,17 +2084,22 @@ impl Studio {
                 };
                 let rounds = made.rounds;
                 let sampled = made.sampled;
+                let diagram = made.pairs.take();
                 let mut shown = match &form.kind {
                     Kind::Join(join) if join.comparison.is_some() => {
                         comparison_rows(join, made, locale, theme, window, cx)
                     }
                     _ => form.kind.shown(made, set, locale, &mut view),
                 };
+                shown.diagram = diagram.map(|sample| paired_rows::Diagram::new(sample, cx));
                 if let (Some(rows), Some(column)) = (&shown.every, &shown.effect.sorted_by) {
                     rows.highlight_column(column, cx);
                 }
                 if let Kind::Group(group) = &mut form.kind {
                     group.empty_seen = shown.effect.empty_keys;
+                }
+                if let Kind::Join(join) = &mut form.kind {
+                    join.policy_counts = shown.effect.join_counts;
                 }
                 if let Some(column) = long_name {
                     shown

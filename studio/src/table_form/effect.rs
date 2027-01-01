@@ -10,10 +10,12 @@ pub(super) const NEED_ROWS: Msg = Msg::Source(
 #[derive(Default)]
 pub(super) struct Effect {
     pub(super) title: Option<SharedString>,
+    pub(super) detail: Option<SharedString>,
     pub(super) sorted_by: Option<String>,
     pub(super) sort_ties: Option<bool>,
     pub(super) bars: Option<Bars>,
     pub(super) empty_keys: Option<bool>,
+    pub(super) join_counts: Option<[usize; 2]>,
 }
 
 pub(super) struct Bars {
@@ -111,6 +113,12 @@ pub(super) fn settings(form: &TableForm, theme: Theme) -> Option<Div> {
             .flex_col()
             .gap_2()
             .child(title(words.clone(), theme))
+            .children(effect.detail.as_ref().map(|detail| {
+                div()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(detail.clone())
+            }))
             .children(
                 effect
                     .bars

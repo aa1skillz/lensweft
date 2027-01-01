@@ -457,6 +457,38 @@ impl CompareSummary {
     fn kept_pairs(&self) -> usize {
         self.pairs.as_ref().map_or(0, |pairs| pairs.len())
     }
+
+    /// Exact differences of changed numeric pairs in a row of the result.
+    pub fn numeric_differences(&self, row: usize, cells: &[String]) -> Vec<String> {
+        use lensweft_editor::workflow::{typed_join::JoinCompare, typed_table::ExactNumber};
+
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let mask = self.changed.get(row).copied().unwrap_or(0);
+        snapshot.pairs[snapshot.keys..]
+            .iter()
+            .zip(
+                cells
+                    .get(snapshot.keys..)
+                    .unwrap_or_default()
+                    .as_chunks::<2>()
+                    .0,
+            )
+            .enumerate()
+            .filter_map(|(at, (pair, [a, b]))| {
+                if mask & (1 << at) == 0 || a.len().max(b.len()) > 256 {
+                    return None;
+                }
+                let JoinCompare::Number { left, right } = pair.rule else {
+                    return None;
+                };
+                let a = ExactNumber::parse(left, a)?;
+                let b = ExactNumber::parse(right, b)?;
+                Some(table::decimal::difference(&a, &b))
+            })
+            .collect()
+    }
 }
 
 /// The pairs only as a number: there can be a million of them.
@@ -552,6 +584,7 @@ pub struct UnreadCells {
 #[derive(Default)]
 struct StepNotes {
     compare: Option<CompareSummary>,
+    join: Option<JoinMatches>,
     duplicate: Option<DuplicateKeyRows>,
     /// One for each key or rule that compares typed values.
     cells: Vec<KeyCells>,
@@ -577,12 +610,28 @@ pub struct StepCells {
     pub keys: Vec<KeyCells>,
     /// Only for Compare tables. Like the table itself, this is the latest round.
     pub compare: Option<CompareSummary>,
+    /// The latest Join's counts and a bounded set of row positions.
+    pub join: Option<JoinMatches>,
     /// Which of all the runs of these steps was the latest of this one.
     latest: usize,
 }
 
+/// Join evidence contains counts and positions only. One connector per left
+/// row is enough to show the selected partner and keeps the report bounded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JoinMatches {
+    pub multiple: usize,
+    pub first: [Option<[usize; 2]>; 4],
+}
+
 impl StepCells {
-    fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>, compare: Option<CompareSummary>) {
+    fn add(
+        steps: &mut Vec<Self>,
+        node: &Id,
+        keys: Vec<KeyCells>,
+        compare: Option<CompareSummary>,
+        join: Option<JoinMatches>,
+    ) {
         let latest = steps.iter().map(|step| step.runs).sum::<usize>() + 1;
         // The comparison that ran last is the one to be looked at, so the one
         // that ran longest ago gives up its pairs first.
@@ -631,12 +680,14 @@ impl StepCells {
                 runs: 1,
                 keys,
                 compare,
+                join,
                 latest,
             });
             return;
         };
         step.latest = latest;
         step.compare = compare;
+        step.join = join;
         step.runs += 1;
         for (total, key) in step.keys.iter_mut().zip(keys) {
             total.empty += key.empty;
@@ -1749,7 +1800,13 @@ fn execute(
                         let unfit = |key: &&KeyCells| key.unfit > 0;
                         let column = notes.cells.iter().find(unfit);
                         trace.refused_column = column.map(|key| key.column.clone());
-                        StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells), None);
+                        StepCells::add(
+                            trace.cells,
+                            id,
+                            std::mem::take(&mut notes.cells),
+                            None,
+                            None,
+                        );
                     }
                     if *error == Failure::ZeroDivisor {
                         trace.refused_variable = notes.refused_variable.take();
@@ -1779,7 +1836,7 @@ fn execute(
                 budget.check()?;
                 trace.failed_step = None;
                 if !notes.cells.is_empty() {
-                    StepCells::add(trace.cells, id, notes.cells, notes.compare);
+                    StepCells::add(trace.cells, id, notes.cells, notes.compare, notes.join);
                 }
                 let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {

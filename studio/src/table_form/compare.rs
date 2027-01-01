@@ -1071,7 +1071,12 @@ impl Studio {
         let theme = parts.theme;
         let mut blocks = vec![
             self.join_sources(form, join, parts, cx).into_any_element(),
-            self.match_heading(join, compare, locale, parts, cx)
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(effect::settings(form, theme))
+                .child(self.match_heading(join, compare, locale, parts, cx))
                 .into_any_element(),
         ];
         for (at, pair) in join.pairs.iter().enumerate() {
@@ -1144,7 +1149,7 @@ impl Studio {
                 .gap_2()
                 .child(parts.section("compare-values-heading", say("Compare", "So sánh")))
                 .children(form.preview.compare_left_out().map(|left_out| {
-                    let label = say("Not compared", "Không so sánh");
+                    let label = say("Left out", "Bỏ qua");
                     div()
                         .id("compare-left-out")
                         .debug_selector(|| "compare-left-out".into())
@@ -1153,8 +1158,7 @@ impl Studio {
                         .text_size(px(metrics::CAPTION))
                         .line_height(px(metrics::CAPTION_LINE))
                         .text_color(rgb(theme.muted))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                        .children(left_out.iter().cloned().map(|words| div().child(words)))
+                        .child(format!("{label} · {}", left_out.join(" · ")))
                 }))
                 .children(unaccepted.map(|_| {
                     let words = match locale {

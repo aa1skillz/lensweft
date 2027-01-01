@@ -313,6 +313,7 @@ impl<'a> TableOperation<'a> {
                 let joined = step.evaluate(source, table(1)?, &check)?;
                 notes.cells = joined.cells;
                 notes.right_alone = Some(joined.right_alone);
+                notes.join = Some(joined.matches);
                 vec![joined.table, joined.unmatched]
             }
             Kind::Filter(rules) => vec![split(source, &passes(source, rules)?, &check)?.0],

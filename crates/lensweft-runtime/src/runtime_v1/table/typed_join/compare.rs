@@ -963,6 +963,7 @@ mod tests {
                     &Id::new(node).unwrap(),
                     Vec::new(),
                     summary(rows),
+                    None,
                 );
                 let kept = steps.iter().map(|step| {
                     let summary = step.compare.as_ref().unwrap();

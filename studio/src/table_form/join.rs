@@ -21,7 +21,7 @@ use lensweft_editor::{
 };
 use rules::{reading_words, readings};
 use tabular_authoring::AttachedTabularMetadata;
-use view::{Choices, Pick, item_card, problem_line};
+use view::{Choices, Pick, problem_line};
 
 /// The blocks of the settings above the first pair.
 const BEFORE_PAIRS: usize = 2;
@@ -145,6 +145,9 @@ pub(super) struct Join {
     columns_by_user: bool,
     pub(super) alone: RowsAlone,
     pub(super) several: SeveralPartners,
+    pub(super) policy_counts: Option<[usize; 2]>,
+    policy_open: bool,
+    policy_focus: FocusHandle,
     /// Whether only some columns are added.
     pub(super) chooses: bool,
     pub(super) added: Vec<Added>,
@@ -356,6 +359,9 @@ impl Join {
             source_focus: std::array::from_fn(|_| new_stop(cx)),
             add_focus: new_stop(cx),
             alone_focus: std::array::from_fn(|_| new_stop(cx)),
+            policy_counts: None,
+            policy_open: false,
+            policy_focus: new_stop(cx),
             several_focus: std::array::from_fn(|_| new_stop(cx)),
             columns_focus: std::array::from_fn(|_| new_stop(cx)),
         }
@@ -363,6 +369,20 @@ impl Join {
 
     pub(super) fn sources(&self) -> [&Id; 2] {
         self.sources.each_ref()
+    }
+
+    pub(super) fn preview_names(&self) -> [String; 2] {
+        self.sides.each_ref().map(|side| side.name.clone())
+    }
+
+    pub(super) fn preview_keys(&self) -> Option<[String; 2]> {
+        let pair = self.pairs.first()?;
+        let name = |side: usize| {
+            let columns = &self.sides[side].columns;
+            let at = Column::find(columns, pair.columns[side].as_ref())?;
+            Some(columns[at].caption.clone())
+        };
+        Some([name(0)?, name(1)?])
     }
 
     /// The tables, the heading of the pairs, each pair, one more pair, no
@@ -383,8 +403,16 @@ impl Join {
             .chain(self.pairs.iter().map(PairRow::stops))
             .chain([
                 vec![self.add_focus.clone()],
-                self.alone_focus.to_vec(),
-                self.several_focus.to_vec(),
+                {
+                    let mut stops = vec![self.policy_focus.clone()];
+                    if self.shows_policy(0) {
+                        stops.extend(self.alone_focus.iter().cloned());
+                    }
+                    stops
+                },
+                self.shows_policy(1)
+                    .then(|| self.several_focus.to_vec())
+                    .unwrap_or_default(),
                 self.columns_focus.to_vec(),
             ])
             // Each one alone, so that the keyboard brings it into view.
@@ -399,6 +427,14 @@ impl Join {
             PairPart::Reading(side) => 2 + side,
         };
         pair.focus.get(at).cloned()
+    }
+
+    fn shows_policy(&self, index: usize) -> bool {
+        self.policy_open || self.policy_counts.is_some_and(|counts| counts[index] > 0)
+    }
+
+    pub(super) fn open_policies(&mut self) {
+        self.policy_open = true;
     }
 
     pub(super) fn source_focus(&self, at: usize) -> Option<FocusHandle> {
@@ -477,6 +513,7 @@ impl Join {
     /// together is found in the cells, as soon as those are there.
     fn begin(&mut self, cx: &mut Context<Studio>) {
         self.pairs.clear();
+        self.policy_counts = None;
         self.add_pair(cx);
         self.guesses = true;
         self.columns_by_user = false;
@@ -974,13 +1011,7 @@ impl Studio {
         let locale = form.place.locale;
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let heading = div()
-            .flex_none()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(say(
-                "Rows belong together when",
-                "Các hàng thuộc về nhau khi",
-            ));
+        let heading = effect::settings(form, theme).unwrap_or_else(div);
         let pairs = join.pairs.iter().enumerate();
         let pairs = pairs.map(|(at, pair)| {
             self.pair_card(form, join, at, pair, parts, cx)
@@ -1011,8 +1042,18 @@ impl Studio {
         };
         let [stay, leave] = &join.alone_focus;
         let keeps = join.alone == RowsAlone::Keep;
+        let counts = join.policy_counts.unwrap_or_default();
+        let policy_label = |at, en, vi| {
+            let label = say(en, vi);
+            if counts[at] == 0 {
+                label.to_owned()
+            } else {
+                format!("{label} · {}", locale.quantity(counts[at]))
+            }
+        };
+        let unmatched = policy_label(0, "Rows with no match", "Hàng không khớp");
         let alone = self.two_choices(
-            say("Rows with no match", "Hàng không khớp"),
+            unmatched,
             [
                 self.choice_segment(
                     "join-stay",
@@ -1034,8 +1075,9 @@ impl Studio {
             theme,
         );
         let [stop, first, every] = &join.several_focus;
+        let multiple = policy_label(1, "Rows with several matches", "Hàng khớp nhiều hàng");
         let several = self.two_choices(
-            say("When several rows match", "Khi nhiều hàng khớp"),
+            multiple,
             [
                 self.choice_segment(
                     "join-refuse",
@@ -1064,6 +1106,28 @@ impl Studio {
             ],
             theme,
         );
+        let policy_caption = if join.policy_open {
+            say("Fewer match settings", "Bớt tùy chọn ghép")
+        } else {
+            say("More match settings", "Thêm tùy chọn ghép")
+        };
+        let policy = parts
+            .button(
+                "join-policy-more",
+                crate::ui::parts::Button::Quiet,
+                policy_caption,
+                None,
+            )
+            .debug_selector(|| "join-policy-more".into())
+            .track_focus(&join.policy_focus)
+            .child(policy_caption)
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.change_table_form(window, cx, |form, _, _| {
+                    if let Some(join) = form.join_mut() {
+                        join.policy_open = !join.policy_open;
+                    }
+                });
+            }));
         let mut blocks = vec![
             self.join_sources(form, join, parts, cx).into_any_element(),
             heading.into_any_element(),
@@ -1071,8 +1135,17 @@ impl Studio {
         blocks.extend(pairs);
         blocks.extend([
             more.into_any_element(),
-            alone.into_any_element(),
-            several.into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .items_start()
+                .child(policy)
+                .children(join.shows_policy(0).then_some(alone))
+                .into_any_element(),
+            div()
+                .children(join.shows_policy(1).then_some(several))
+                .into_any_element(),
             self.columns_block(form, join, theme, cx).into_any_element(),
         ]);
         blocks.extend(self.column_boxes(join, theme, cx));
@@ -1431,71 +1504,67 @@ impl Studio {
                 .when(!comparing, |line| line.gap_2())
         };
         let gap = || div().w(px(REMOVE)).flex_none();
-        item_card(
-            format!("pair-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .when(comparing, |card| card.p_0().border_0())
-        .child(
-            line()
-                .child(column(0))
-                .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
-                .child(column(1))
-                .children(comparing.then(|| {
-                    let words = matching::rule_words(pair.compare, locale);
-                    div()
-                        .id(id("rule"))
-                        .role(Role::Label)
-                        .aria_label(words.clone())
-                        .max_w(px(110.))
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(words)
-                }))
-                .children(details)
-                .children(remove),
-        )
-        .children(reading_open.then(|| {
-            // In a comparison the two take the room below the buttons too, so
-            // that the format of a number or date can be read.
-            line()
-                .child(reading(0))
-                .child(div().flex_none().opacity(0.).child("="))
-                .child(second)
-                .children((!comparing).then(gap))
-        }))
-        .children(
-            key_rules
-                .filter(|_| reading_open)
-                .map(|checks| line().flex_wrap().children(checks)),
-        )
-        .children(pair.found.as_ref().map(|found| {
-            let [left, right] = found
-                .names
-                .each_ref()
-                .map(|name| run_results::readable(name));
-            let (shared, of) = (locale.quantity(found.shared), locale.quantity(found.of));
-            let words = match locale {
-                Locale::En => {
-                    format!("Found in the data: {left} has {shared} of the {of} values of {right}.")
-                }
-                Locale::Vi => format!(
-                    "Tìm thấy trong dữ liệu: {left} có {shared} trên {of} giá trị của {right}."
-                ),
-            };
-            div()
-                .id(id("found"))
-                .debug_selector(move || format!("pair-{key}-found"))
-                .role(Role::Label)
-                .aria_label(words.clone())
-                .whitespace_normal()
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(words)
-        }))
-        .children(problem.map(|problem| problem_line("pair-problem", problem.words, theme)))
+        effect::sentence(format!("pair-{key}"), name)
+            .child(
+                line()
+                    .child(column(0))
+                    .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
+                    .child(column(1))
+                    .children(comparing.then(|| {
+                        let words = matching::rule_words(pair.compare, locale);
+                        div()
+                            .id(id("rule"))
+                            .role(Role::Label)
+                            .aria_label(words.clone())
+                            .max_w(px(110.))
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(words)
+                    }))
+                    .children(details)
+                    .children(remove),
+            )
+            .children(reading_open.then(|| {
+                // In a comparison the two take the room below the buttons too, so
+                // that the format of a number or date can be read.
+                line()
+                    .child(reading(0))
+                    .child(div().flex_none().opacity(0.).child("="))
+                    .child(second)
+                    .children((!comparing).then(gap))
+            }))
+            .children(
+                key_rules
+                    .filter(|_| reading_open)
+                    .map(|checks| line().flex_wrap().children(checks)),
+            )
+            .children(pair.found.as_ref().map(|found| {
+                let [left, right] = found
+                    .names
+                    .each_ref()
+                    .map(|name| run_results::readable(name));
+                let (shared, of) = (locale.quantity(found.shared), locale.quantity(found.of));
+                let words = match locale {
+                    Locale::En => {
+                        format!(
+                            "Found in the data: {left} has {shared} of the {of} values of {right}."
+                        )
+                    }
+                    Locale::Vi => format!(
+                        "Tìm thấy trong dữ liệu: {left} có {shared} trên {of} giá trị của {right}."
+                    ),
+                };
+                div()
+                    .id(id("found"))
+                    .debug_selector(move || format!("pair-{key}-found"))
+                    .role(Role::Label)
+                    .aria_label(words.clone())
+                    .whitespace_normal()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(words)
+            }))
+            .children(problem.map(|problem| problem_line("pair-problem", problem.words, theme)))
     }
 
     fn columns_block(

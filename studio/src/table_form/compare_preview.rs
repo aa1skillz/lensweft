@@ -65,6 +65,8 @@ pub(super) struct CompareGrid {
     headers: Vec<(String, Option<String>)>,
     numbers: Vec<bool>,
     masks: Vec<u16>,
+    order: Vec<usize>,
+    answers: Vec<Option<String>>,
     keys: usize,
     locale: Locale,
     widths: Vec<f32>,
@@ -78,6 +80,14 @@ pub(super) struct CompareGrid {
 
 impl CompareGrid {
     fn raw(&self, row: usize, column: usize) -> &str {
+        let Some(&row) = self.order.get(row) else {
+            return "";
+        };
+        if column + 1 == self.headers.len()
+            && let Some(Some(answer)) = self.answers.get(row)
+        {
+            return answer;
+        }
         self.table
             .rows()
             .get(row)
@@ -92,7 +102,7 @@ impl CompareGrid {
         column + 1 < self.headers.len()
             && self
                 .masks
-                .get(row)
+                .get(self.order[row])
                 .is_some_and(|mask| mask & (1 << value) != 0)
     }
 }
@@ -234,11 +244,8 @@ impl TableDelegate for CompareGrid {
             .w_full()
             .min_w_0()
             .when(!empty, |cell| {
-                let table = Arc::clone(&self.table);
-                cell.hoverable_tooltip(move |window, cx| {
-                    let text = run_results::readable(&table.rows()[row].cells()[column]);
-                    rail::status_tip(theme, &text)(window, cx)
-                })
+                let text = run_results::readable(raw);
+                cell.hoverable_tooltip(move |window, cx| rail::status_tip(theme, &text)(window, cx))
             })
             .child(clipped_content(
                 window.line_height().max(px(15.)),
@@ -411,7 +418,7 @@ impl CompareRowsView {
     pub(super) fn new(
         table: Arc<DataTable>,
         join: &Join,
-        masks: Vec<u16>,
+        (masks, deltas): (Vec<u16>, Vec<Vec<String>>),
         counts: [String; 4],
         appearance: (Locale, Theme),
         window: &mut Window,
@@ -436,6 +443,41 @@ impl CompareRowsView {
             })
             .collect();
         let numbers = number_columns(headers.len(), table.rows().iter().map(|row| row.cells()));
+        let order: Vec<_> = [true, false]
+            .into_iter()
+            .flat_map(|different| {
+                let masks = &masks;
+                (0..table.rows().len())
+                    .filter(move |&row| masks.get(row).is_some_and(|&mask| mask != 0) == different)
+            })
+            .collect();
+        let answers: Vec<_> = deltas
+            .into_iter()
+            .enumerate()
+            .map(|(row, deltas)| {
+                if deltas.is_empty() {
+                    return None;
+                }
+                let signed = deltas
+                    .iter()
+                    .map(|text| {
+                        if let Some(magnitude) = text.strip_prefix('-') {
+                            format!("−{}", locale.grouped(magnitude))
+                        } else {
+                            format!("+{}", locale.grouped(text))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let mask = masks.get(row).copied().unwrap_or(0);
+                if deltas.len() == mask.count_ones() as usize {
+                    Some(signed)
+                } else {
+                    let status = table.rows()[row].cells().last().map_or("", String::as_str);
+                    Some(format!("{signed} · {status}"))
+                }
+            })
+            .collect();
         let padding = 2. * CELL_PADDING + 2.;
         let measure = |text: &str, size, weight| {
             let line: String = text
@@ -502,6 +544,8 @@ impl CompareRowsView {
             headers,
             numbers,
             masks,
+            order,
+            answers,
             keys,
             locale,
             widths,

@@ -453,6 +453,7 @@ fn a_saved_join_opens_with_its_settings(app: &mut TestAppContext) {
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
     open_join(cx);
     wait(cx);
+    click(cx, "join-policy-more");
     click(cx, "join-every");
     click(cx, "join-add-pair");
     choose(&studio, cx, pair(1, PairPart::Column(0)), 2);
@@ -515,6 +516,7 @@ fn a_chosen_column_that_is_gone_is_named(app: &mut TestAppContext) {
     });
     // Nothing is changed yet, so there is nothing to apply.
     assert!(cx.debug_bounds(APPLY).is_none());
+    presses::press(cx, "join-policy-more");
     presses::press(cx, "join-every");
     settle(cx);
     assert!(cx.debug_bounds(APPLY).is_some());

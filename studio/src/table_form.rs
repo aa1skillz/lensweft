@@ -47,6 +47,8 @@ mod leaving;
 pub(super) mod matching;
 #[path = "table_form/one_table.rs"]
 mod one_table;
+#[path = "table_form/paired_rows.rs"]
+mod paired_rows;
 #[path = "table_form/pairs.rs"]
 mod pairs;
 #[cfg(test)]

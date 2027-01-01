@@ -283,10 +283,11 @@ impl Studio {
                 .child(words)
         };
         let compares = form.join().is_some_and(|join| join.comparison.is_some());
-        let shown = preview
-            .shown
-            .as_ref()
-            .filter(|_| !compares || preview.compare_left_out().is_some());
+        let shown = preview.shown.as_ref().filter(|_| {
+            !compares
+                || preview.compare_left_out().is_some()
+                || matches!(preview.state, preview::State::Working)
+        });
         let body = match (&preview.state, shown) {
             (preview::State::None(words), _) => {
                 let no_data = words.as_ref() == locale.label(preview::NO_ROWS);
@@ -417,9 +418,6 @@ impl Studio {
                             format!("· {count}")
                         })
                 })),
-            None if effect::preview_kind(&form.kind) && shown.effect.title.is_none() => {
-                div().child(effect::title(total.clone(), theme))
-            }
             None => caption(total.clone().into()),
         };
         let notes = shown.notes.iter().cloned();
@@ -464,6 +462,12 @@ impl Studio {
                     .role(Role::Note)
                     .aria_label(words)
             }))
+            .children(
+                shown
+                    .diagram
+                    .as_ref()
+                    .map(|diagram| diagram.view(theme, cx)),
+            )
             .children(
                 shown
                     .compare
@@ -749,17 +753,18 @@ impl Studio {
     /// A heading and at its right the ways to go on.
     pub(super) fn two_choices<const N: usize>(
         &self,
-        name: &'static str,
+        name: impl Into<SharedString>,
         choices: [Stateful<Div>; N],
         theme: Theme,
     ) -> Div {
+        let name = name.into();
         let head = div()
             .flex_1()
             .min_w_0()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(name);
+            .child(name.clone());
         let segments = Parts::new(theme, Density::Compact)
-            .segments(SharedString::from(name), name)
+            .segments(name.clone(), name)
             .flex_none()
             .children(choices);
         div()
