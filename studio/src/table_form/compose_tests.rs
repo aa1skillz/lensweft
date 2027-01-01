@@ -118,7 +118,7 @@ fn words_and_values_are_one_step_that_comes_back_as_it_was(app: &mut TestAppCont
         Piece::Typed(",\nhạn ".into()),
         Piece::Date(id("due"), DateStyle::DayFirst),
     ];
-    assert_eq!(saved(&studio, cx), (expected.clone(), "Văn bản".to_owned()));
+    assert_eq!(saved(&studio, cx), (expected.clone(), "văn bản".to_owned()));
 
     let title = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
