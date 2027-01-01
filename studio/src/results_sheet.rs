@@ -109,7 +109,7 @@ impl Studio {
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
             if self.last_width >= 900 && items == 0 && results.only_title() {
-                100.
+                HEAD + 38.
             } else {
                 natural(content, items, screen)
             }

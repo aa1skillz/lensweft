@@ -313,7 +313,7 @@ impl Studio {
             false => parts,
         };
         let label = match menu {
-            SheetMenu::View => locale.label(Msg::Source("View", "Xem")),
+            SheetMenu::View => locale.label(Msg::Source("Run views", "Xem lượt chạy")),
             SheetMenu::Export
                 if results.export_source().is_none() && self.result_export.active.is_none() =>
             {

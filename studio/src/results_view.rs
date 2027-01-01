@@ -6,8 +6,6 @@ use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers, relative};
 use run_rows::disc;
 
-/// So long after a run its results still arrive.
-const FRESH: Duration = Duration::from_millis(900);
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
 const LIST: f32 = 248.;
@@ -509,8 +507,9 @@ impl Studio {
         let other = other.map(|item| results.item_words(item, locale));
         let comparison = { results.differences() }
             .filter(|_| open && results.page == Page::Results && !self.plain_comparison);
-        let parts = { comparison.filter(|_| other.is_none()) }
-            .and_then(|shown| self.differences_answer(shown, theme, cx));
+        let parts = comparison
+            .filter(|_| other.is_none())
+            .map(|shown| shown.title(locale, cx));
         let rule = comparison.and_then(|shown| self.differences_rule(shown, theme, cx));
         let rule = rule.map(IntoElement::into_any_element);
         let quiet = |text: String| {
@@ -563,19 +562,23 @@ impl Studio {
                 }
                 answer
             }
-            (Some(parts), _, _) => vec![
-                div()
-                    .debug_selector(|| "run-answer".into())
-                    .flex_initial()
-                    .min_w_0()
-                    .child(parts)
-                    .into_any_element(),
-            ]
-            .into_iter()
-            .chain(rule)
-            .collect(),
-            (None, Some((_, name, _)), _) if results.check.is_some() => {
-                vec![words(name).into_any_element()]
+            (Some(title), _, _) => vec![words(title).into_any_element()]
+                .into_iter()
+                .chain(rule)
+                .collect(),
+            (None, Some((_, name, _)), _)
+                if let Some(check) = &results.check
+                    && results.item == Some(Item::Rows(check.input)) =>
+            {
+                let number = locale.quantity(check.counts()[check.group]);
+                let title = match (locale, check.group) {
+                    (Locale::En, 2) => format!("{number} {name} left out"),
+                    (Locale::En, 1) => format!("{number} {name} stayed"),
+                    (Locale::Vi, 2) => format!("Đã bỏ {number} {name}"),
+                    (Locale::Vi, 1) => format!("Đã giữ {number} {name}"),
+                    _ => format!("{number} {name}"),
+                };
+                vec![words(title).into_any_element()]
             }
             (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
@@ -592,13 +595,28 @@ impl Studio {
                 let step = step.clone();
                 let handle = results.focus.source.clone();
                 let identity = results.identity;
+                let family = match results.item {
+                    Some(Item::Rows(_)) => Family::Table,
+                    Some(Item::Output(i)) => match results.report.outputs[i].1 {
+                        Value::Table(_) | Value::Date(_) => Family::Table,
+                        Value::Boolean(_) => Family::Logic,
+                        Value::Integer(_) => Family::Number,
+                        _ => Family::Text,
+                    },
+                    _ => Family::Neutral,
+                };
+                let tone = theme.tone(family);
                 let button = div()
                     .id("result-source")
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .cursor_pointer()
                     .child(crate::ui::form_controls::field::result_tag(
-                        theme,
+                        Theme {
+                            selection: tone.fill,
+                            accent: tone.ink,
+                            ..theme
+                        },
                         title.into(),
                     ))
                     .debug_selector(|| "result-source".into())
@@ -619,7 +637,13 @@ impl Studio {
         let check = results
             .check
             .as_ref()
-            .filter(|_| primary && !self.last_run_is_old() && self.last_width >= 1000)
+            .filter(|check| {
+                primary
+                    && (results.item == Some(Item::Output(check.output))
+                        || results.item == Some(Item::Rows(check.input)))
+                    && !self.last_run_is_old()
+                    && self.last_width >= 1000
+            })
             .map(|check| {
                 let counts = check.counts();
                 let identity = results.identity;
@@ -637,44 +661,19 @@ impl Studio {
                     )
                     .into_any_element();
                 }
-                let words = match locale {
-                    Locale::En => ["All", "Stayed", "Left out"],
-                    Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
-                };
-                use crate::ui::form_controls::field::{segment, segment_track};
-                let tabs = segment_track(theme, div().flex().items_center()).children(
-                    words
-                        .into_iter()
-                        .zip(counts)
-                        .enumerate()
-                        .map(|(i, (word, n))| {
-                            let label = format!("{word} {n}");
-                            let button = div()
-                                .id(("filter-choice", i))
-                                .role(Role::Button)
-                                .aria_label(label.clone())
-                                .cursor_pointer()
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .child(label);
-                            in_memory_run::pressed(
-                                segment(button, theme, i == check.group),
-                                cx,
-                                move |s, w, c| s.choose_check(i, identity, w, c),
-                            )
-                        }),
-                );
+                let output = results.output_title(check.output, locale);
                 let back = Parts::new(theme, Density::Compact).button(
                     "return-output",
                     Button::Quiet,
-                    locale.label(Msg::Source("Output", "Đầu ra")),
+                    match locale {
+                        Locale::En => format!("Back to {output}"),
+                        Locale::Vi => format!("Về {output}"),
+                    },
                     None,
                 );
                 div()
                     .flex()
                     .items_center()
-                    .child(tabs)
                     .child(in_memory_run::pressed(back, cx, move |s, w, c| {
                         s.choose_check(3, identity, w, c)
                     }))
@@ -711,6 +710,7 @@ impl Studio {
                     .children(answers)
                     .children(source)
                     .children(check)
+                    .child(div().flex_1())
                     .children(
                         (primary
                             && self.in_memory.is_none()
@@ -783,6 +783,48 @@ impl Studio {
                     s.choose_results_page(*page, w, c);
                 }
             }));
+        let filters = results
+            .check
+            .as_ref()
+            .filter(|check| {
+                results.page == Page::Results
+                    && results.item == Some(Item::Rows(check.input))
+                    && self.last_width >= 1000
+                    && !self.last_run_is_old()
+            })
+            .map(|check| {
+                let identity = results.identity;
+                let counts = check.counts();
+                let words = match locale {
+                    Locale::En => ["All", "Stayed", "Left out"],
+                    Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
+                };
+                use crate::ui::form_controls::field::{segment, segment_track};
+                let tabs = segment_track(theme, div().flex().items_center()).children(
+                    words
+                        .into_iter()
+                        .zip(counts)
+                        .enumerate()
+                        .map(|(i, (word, n))| {
+                            let label = format!("{word} {n}");
+                            let button = div()
+                                .id(("filter-choice", i))
+                                .role(Role::Button)
+                                .aria_label(label.clone())
+                                .cursor_pointer()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .child(label);
+                            in_memory_run::pressed(
+                                segment(button, theme, i == check.group),
+                                cx,
+                                move |s, w, c| s.choose_check(i, identity, w, c),
+                            )
+                        }),
+                );
+                tabs
+            });
         let tone = if results.went_on() {
             theme.warning
         } else {
@@ -798,6 +840,7 @@ impl Studio {
             .px_3()
             .h(px(38.))
             .child(tabs)
+            .children(filters)
             .child(
                 div()
                     .flex_none()
@@ -865,7 +908,7 @@ impl Studio {
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
         );
-        page.when(width >= 400. && self.sheet.height.get() >= 96, |page| {
+        page.when(width >= 400. && self.sheet.height.get() >= 78, |page| {
             if self.run_goes_on() {
                 page.child(div().flex_none().h(px(38.)))
             } else {
@@ -909,16 +952,11 @@ impl Studio {
             };
             let count = table.rows().len();
             // Include the header and room for the grid's note about visible spaces.
-            if pairs.is_some()
-                && results_differences::height_of(count) + results_sheet::HEAD + 38.
-                    > self.sheet.height.get() as f32
-            {
+            if pairs.is_some() {
                 return None;
             }
-            (self.last_height >= 720 && count <= 5 && grid_fits(room)).then(|| match pairs {
-                Some(pairs) => px(pairs.height(cx) + 2. * GRID_BORDER),
-                None => px((count + 1) as f32 * metrics::ROW_COMPACT + 24.),
-            })
+            (self.last_height >= 720 && count <= 5 && grid_fits(room))
+                .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
         });
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
@@ -1251,9 +1289,7 @@ impl Studio {
                         Some(height) => grid.h(height),
                         None => grid.flex_1(),
                     })
-                    .when_some(pairs, |d, pairs| {
-                        d.max_w(px(pairs.width(cx) + 2. * GRID_BORDER))
-                    })
+                    .overflow_hidden()
                     .min_h_0()
                     .min_w_0()
                     .ml(px(INSET))
@@ -1384,16 +1420,17 @@ impl Studio {
         });
         let compared = pairs.map(|pairs| {
             let notice = self.differences_notice(pairs, theme, cx);
-            let since = cx.background_executor().now().duration_since(results.ended);
-            let fresh = !cx.reduce_motion() && since < FRESH;
-            let band = pairs.band(fresh, theme, cx);
+            let filters = self.differences_answer(pairs, theme, cx);
             div()
                 .flex_none()
                 .ml(px(INSET))
                 .mr(px(GRID_INSET))
                 .pb(px(6.))
                 .children(notice)
-                .children(band)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .children(filters)
         });
         div()
             .id("result-viewer")
@@ -1402,6 +1439,7 @@ impl Studio {
             .aria_label(format!("{name}, {caption}"))
             .flex()
             .flex_col()
+            .overflow_hidden()
             .children(compared)
             .children(
                 web_cells.map(|words| Parts::new(theme, Density::Compact).caption(words).px_4()),

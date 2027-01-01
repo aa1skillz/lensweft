@@ -597,9 +597,11 @@ impl Studio {
         let line = line.when(open, |line| {
             use results::results_menu::SheetMenu;
             let output = results.page == results::Page::Results;
-            let save = output
-                .then(|| self.sheet_menu(results, SheetMenu::Export, theme, cx))
-                .flatten();
+            let save = (output
+                && (results.status() == in_memory_run::ExecutionStatus::Succeeded
+                    || self.result_export.active.is_some()))
+            .then(|| self.sheet_menu(results, SheetMenu::Export, theme, cx))
+            .flatten();
             line.children(self.sheet_menu(results, SheetMenu::View, theme, cx))
                 .children(save)
                 .children(self.full_view_button(results, theme, cx))

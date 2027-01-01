@@ -62,11 +62,11 @@ const CHOSEN_LONGEST: usize = 400;
 /// What stays in front of a difference that is far inside a long text.
 const BEFORE: usize = 8;
 
-/// The band, the table and the room around them.
+/// The filters, the table and the room around them.
 pub(super) fn height_of(rows: usize) -> f32 {
     match rows {
-        0 => results_weave::HEIGHT + 6. + NONE + 14.,
-        rows => results_weave::HEIGHT + 6. + HEAD + rows as f32 * PAIR + 14.,
+        0 => 42. + NONE + 14.,
+        rows => 42. + HEAD + rows as f32 * PAIR + 14.,
     }
 }
 
@@ -528,6 +528,7 @@ enum Shows {
     Key(usize),
     /// Which line is of which table, or which table alone has the row.
     Table,
+    Side(usize),
     Pair(usize),
     Delta(usize),
 }
@@ -565,6 +566,7 @@ impl Grid {
         let keys = self.facts.keys.len();
         match column.checked_sub(keys) {
             None => Shows::Key(column),
+            Some(side @ 0..=1) if self.facts.pairs.len() == 1 => Shows::Side(side),
             Some(0) => Shows::Table,
             Some(at) if at > self.facts.pairs.len() => Shows::Delta(
                 self.facts
@@ -577,6 +579,13 @@ impl Grid {
             ),
             Some(at) => Shows::Pair(at - 1),
         }
+    }
+
+    fn absent(&self, place: usize, side: usize) -> bool {
+        matches!(
+            (self.facts.rows[place].state, side),
+            (RowState::OnlyFirst, 1) | (RowState::OnlySecond, 0)
+        )
     }
 
     /// Only plain whole cells whose exact difference fits. Never infer a
@@ -685,6 +694,16 @@ impl Grid {
                 format!("{name}: {}", words(clean(self.cell(place, *column))))
             }
             Shows::Delta(at) => self.delta(place, at).unwrap_or_default(),
+            Shows::Side(side) => {
+                let pair = &self.facts.pairs[0];
+                let name = &self.facts.tables[side];
+                let state = self.facts.state_words(fact.state, self.locale);
+                if self.absent(place, side) {
+                    return format!("{name}, {state}");
+                }
+                let value = self.cell(place, [pair.first, pair.second][side]);
+                format!("{name}, {}: {}, {state}", pair.name, words(clean(value)))
+            }
             Shows::Table => self.facts.state_words(fact.state, self.locale),
             Shows::Pair(at) => {
                 let Some(pair) = self.facts.pairs.get(at) else {
@@ -754,6 +773,7 @@ impl Grid {
                 };
                 (name.into(), None)
             }
+            Shows::Side(side) => (self.facts.tables[side].clone(), None),
             Shows::Key(at) => (self.facts.keys[at].1.clone(), None),
             Shows::Table => {
                 let name = self.locale.label(Msg::Source("Table", "Bảng"));
@@ -768,6 +788,7 @@ impl Grid {
 
     fn is_number(&self, column: usize) -> bool {
         match self.shows(column) {
+            Shows::Side(_) => self.facts.pairs[0].number,
             Shows::Delta(_) => true,
             Shows::Pair(at) => self.facts.pairs.get(at).is_some_and(|pair| pair.number),
             _ => false,
@@ -783,17 +804,20 @@ impl Grid {
             + self.facts.pairs.iter().filter(|p| p.typed).count();
         columns
             .map(|column| {
-                let (name, differ) = self.head(column);
-                let count = differ.map_or(0., |n| 6. + letters(&self.locale.quantity(n)));
+                let (name, _) = self.head(column);
                 let key = matches!(self.shows(column), Shows::Key(_));
-                let head = letters(&name) + count + if key { 18. } else { 0. };
+                let head = letters(&name) + if key { 18. } else { 0. };
                 let most = |columns: &[usize]| {
                     let cells = (0..rows).flat_map(|row| columns.iter().map(move |at| (row, *at)));
                     let cells = cells.map(|(row, at)| letters(self.cell(row, at)));
                     cells.fold(head, f32::max)
                 };
                 let (width, least) = match self.shows(column) {
-                    Shows::Delta(_) => (head, 112.),
+                    Shows::Side(side) => {
+                        let pair = &self.facts.pairs[0];
+                        (most(&[[pair.first, pair.second][side]]), 144.)
+                    }
+                    Shows::Delta(_) => (head, 120.),
                     Shows::Key(at) => (most(&[self.facts.keys[at].0]), 64.),
                     Shows::Table => {
                         // Only the head has the names: a row has its sign.
@@ -868,7 +892,7 @@ impl TableDelegate for Grid {
         let made = Column::new(format!("difference-{column}"), name).width(px(self.widths[column]));
         // Which row it is, and which line is which, stay in sight.
         let made = match self.shows(column) {
-            Shows::Delta(_) | Shows::Pair(_) => made,
+            Shows::Side(_) | Shows::Delta(_) | Shows::Pair(_) => made,
             _ => made.fixed_left(),
         };
         match self.is_number(column) {
@@ -891,7 +915,7 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let (name, differ) = self.head(column);
+        let (name, _) = self.head(column);
         let quiet = cx.theme().muted_foreground;
         let head = div()
             .debug_selector(move || format!("difference-head-{column}"))
@@ -932,20 +956,11 @@ impl TableDelegate for Grid {
                         .child(Icon::Key.glyph(self.theme().muted).size(px(12.))),
                 )
             }
-            Shows::Delta(_) | Shows::Pair(_) => head
+            Shows::Side(_) | Shows::Delta(_) | Shows::Pair(_) => head
                 .when(self.is_number(column), Styled::justify_end)
-                .when(differ.is_none(), |head| {
-                    head.font_weight(FontWeight::NORMAL).text_color(quiet)
-                })
-                .child(named(name))
-                .children(differ.map(|count| {
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(quiet)
-                        .child(self.locale.quantity(count))
-                })),
+                .font_weight(FontWeight::NORMAL)
+                .text_color(quiet)
+                .child(named(name)),
         }
     }
 
@@ -1008,7 +1023,15 @@ impl TableDelegate for Grid {
                 }
                 None => cell,
             },
-            Shows::Pair(at) => {
+            Shows::Side(side) if self.absent(place, side) => {
+                cell.child(line().text_color(quiet).child("—"))
+            }
+            Shows::Side(_) | Shows::Pair(_) => {
+                let (at, side) = match self.shows(column) {
+                    Shows::Side(side) => (0, Some(side)),
+                    Shows::Pair(at) => (at, None),
+                    _ => unreachable!(),
+                };
                 let room = ((self.widths[column] - 24.) / LETTER) as usize;
                 let in_sight = |text: &str, mark: &Range<usize>| {
                     text[..mark.end].graphemes(true).count() <= room
@@ -1023,28 +1046,34 @@ impl TableDelegate for Grid {
                             })
                             .child(text),
                     ),
-                    Drawn::Two(lines) => cell.children(lines.map(|one| {
-                        let mark = one.mark.is_some();
-                        if one.text.is_empty() {
-                            empty(mark)
-                        } else {
-                            // The ground of the letters is drawn where the line
-                            // begins, so a number is moved and not aligned.
-                            div()
-                                .flex_none()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .when(number, |line| line.justify_end())
-                                .when(!mark, |line| line.text_color(quiet))
-                                .child(
+                    Drawn::Two(lines) => cell.children(
+                        lines
+                            .into_iter()
+                            .enumerate()
+                            .filter(move |(i, _)| side.is_none_or(|s| s == *i))
+                            .map(|(_, one)| {
+                                let mark = one.mark.is_some();
+                                if one.text.is_empty() {
+                                    empty(mark)
+                                } else {
+                                    // The ground of the letters is drawn where the line
+                                    // begins, so a number is moved and not aligned.
                                     div()
+                                        .flex_none()
+                                        .w_full()
                                         .min_w_0()
-                                        .truncate()
-                                        .child(marked(one, warning, quiet)),
-                                )
-                        }
-                    })),
+                                        .flex()
+                                        .when(number, |line| line.justify_end())
+                                        .when(!mark, |line| line.text_color(quiet))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(marked(one, warning, quiet)),
+                                        )
+                                }
+                            }),
+                    ),
                 }
             }
         }
@@ -1143,13 +1172,16 @@ impl Differences {
             .sum()
     }
 
-    /// What all rows take with their head, or the words that there are none.
-    pub(super) fn height(&self, cx: &App) -> f32 {
-        let rows = self.table.read(cx).delegate().facts.rows.len();
-        if rows == 0 {
-            return NONE;
+    pub(super) fn title(&self, locale: Locale, cx: &App) -> String {
+        let facts = &self.table.read(cx).delegate().facts;
+        let [a, b] = &facts.tables;
+        let total = facts.counts[..3].iter().sum::<usize>();
+        let n = locale.quantity(total);
+        match locale {
+            Locale::En if total == 1 => format!("1 difference between {a} and {b}"),
+            Locale::En => format!("{n} differences between {a} and {b}"),
+            Locale::Vi => format!("{n} khác biệt giữa {a} và {b}"),
         }
-        rows as f32 * PAIR + HEAD
     }
 
     /// Which two tables, and what makes two rows a pair.
@@ -1575,7 +1607,11 @@ impl Differences {
         use gpui_component::FocusableExt as _;
         let table = KitTable::new(&self.table)
             .focus_ring(false)
-            .with_size(px(PAIR))
+            .with_size(px(if grid.facts.pairs.len() == 1 {
+                32.
+            } else {
+                PAIR
+            }))
             .header_row_height(px(HEAD))
             .fixed_cols_border(false)
             .bordered(false)
@@ -1598,7 +1634,16 @@ impl Differences {
     /// The table, and beside it the chosen row when `room` has space for both.
     pub(super) fn with_chosen(&self, table: Div, room: f32, theme: Theme, cx: &App) -> AnyElement {
         let wide = self.width(cx);
-        let chosen = (room - wide >= CHOSEN).then(|| self.chosen(room - wide, theme, cx));
+        let grid = self.table.read(cx).delegate();
+        let detail = grid.facts.pairs.iter().any(|pair| !pair.typed)
+            || self.chosen_place(cx).is_some_and(|row| {
+                grid.facts.pairs.iter().any(|pair| {
+                    [pair.first, pair.second]
+                        .iter()
+                        .any(|col| grid.cell(row, *col).chars().take(18).count() >= 18)
+                })
+            });
+        let chosen = (detail && room - wide >= CHOSEN).then(|| self.chosen(room - wide, theme, cx));
         let Some(chosen) = chosen.flatten() else {
             return table.into_any_element();
         };
@@ -1712,6 +1757,24 @@ impl Differences {
                 .flex_col()
                 .gap(px(14.))
                 .child(div().flex().gap(px(24.)).children(keys))
+                .children(
+                    self.weave
+                        .of_place(place)
+                        .and_then(|at| self.weave.strand(at))
+                        .filter(|_| self.weave.is_known())
+                        .map(|strand| {
+                            let label = locale.label(Msg::Source("Row", "Hàng"));
+                            let rows = strand
+                                .rows
+                                .into_iter()
+                                .zip(&facts.tables)
+                                .filter_map(|(row, name)| {
+                                    Some(format!("{name} · {label} {}", locale.quantity(row? + 1)))
+                                })
+                                .collect::<Vec<_>>();
+                            small(rows.join("    ").into())
+                        }),
+                )
                 .children(values)
                 .when(alone, |row| {
                     let words = facts.state_words(fact.state, locale);
@@ -1864,17 +1927,14 @@ impl Studio {
             };
             let quiet = state == RowState::Same || chosen.is_some_and(|only| only != state);
             let face = |part: Stateful<Div>| {
-                part.gap(px(5.))
-                    .flex_shrink(1.)
-                    .child(results_weave::sign(state, 16., theme))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(quiet, |words| words.text_color(rgb(theme.muted)))
-                            .when(!quiet, |words| words.font_weight(FontWeight::SEMIBOLD))
-                            .child(format!("{number} {words}")),
-                    )
+                part.gap(px(5.)).flex_shrink(1.).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(quiet, |words| words.text_color(rgb(theme.muted)))
+                        .when(!quiet, |words| words.font_weight(FontWeight::SEMIBOLD))
+                        .child(format!("{number} {words}")),
+                )
             };
             let selector = format!("difference-kind-{at}");
             if several && kinds.contains(&state) {
@@ -1904,19 +1964,23 @@ impl Studio {
                 part.tooltip(rail::status_tip(theme, tip))
             })
         });
-        let grouped = several && facts.rows.len() > 6 && self.last_width >= 1280;
+        let grouped = several && self.last_width >= 1280;
         let back = (several && (chosen.is_some() || grouped)).then(|| {
             let words = format!(
                 "{} {}",
                 locale.label(Msg::Source("All", "Tất cả")),
                 locale.quantity(facts.rows.len())
             );
-            choose("difference-all".into(), words.clone(), None)
-                .debug_selector(|| "difference-all".into())
-                .flex_none()
-                .child(words)
+            crate::ui::form_controls::field::segment(
+                choose("difference-all".into(), words.clone(), None),
+                theme,
+                chosen.is_none(),
+            )
+            .debug_selector(|| "difference-all".into())
+            .flex_none()
+            .child(words)
         });
-        let answer = div()
+        let answer = crate::ui::form_controls::field::segment_track(theme, div())
             .id("difference-answer")
             .debug_selector(|| "difference-answer".into())
             .role(Role::Group)

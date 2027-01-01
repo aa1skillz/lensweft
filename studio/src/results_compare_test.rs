@@ -404,7 +404,10 @@ fn draw(cx: &mut gpui::VisualTestContext) {
 #[gpui::test]
 fn crossed_threads_open_the_row_at_the_pointer(app: &mut gpui::TestAppContext) {
     use gpui::{point, px};
-    let (_, cx) = comparison_window(app);
+    let (studio, cx) = comparison_window(app);
+    draw(cx);
+    assert!(cx.debug_bounds("difference-cloth").is_none());
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     draw(cx);
@@ -438,7 +441,7 @@ fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
     };
     let (studio, cx) = window_of(app, &rows(""), &rows("-"));
     draw(cx);
-    assert!(cx.debug_bounds("difference-cloth").is_some());
+    assert!(cx.debug_bounds("difference-head-0").is_some());
     let press = |cx: &mut gpui::VisualTestContext, id: &'static str| {
         let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         cx.simulate_click(at.center(), Default::default());
@@ -486,7 +489,7 @@ fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
         studio.update_in(cx, |s, w, c| s.choose_results_page(Page::Results, w, c));
         draw(cx);
         assert_eq!(studio.read_with(cx, looked), before);
-        assert_eq!(cx.debug_bounds("difference-cloth").is_some(), !plain);
+        assert_eq!(cx.debug_bounds("difference-head-0").is_some(), !plain);
         let says = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert_eq!(says.contains("khác nhau"), locale == Locale::Vi);
     }

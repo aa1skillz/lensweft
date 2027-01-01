@@ -1153,7 +1153,7 @@ impl Results {
 }
 
 impl Studio {
-    fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
             return;
         }
@@ -1212,11 +1212,53 @@ impl Studio {
         self.sheet.leaving = None;
         // They need the room that the rows beside a form took.
         self.leave_rows_of_step(window, cx);
-        if std::mem::replace(&mut self.sheet.results, true) {
-            return;
+        if !std::mem::replace(&mut self.sheet.results, true) {
+            self.cancel_resize();
         }
-        self.cancel_resize();
-        self.keep_chosen_step_in_sight(window, cx);
+        let Some(source) = self
+            .current_results()
+            .and_then(Results::shown_step)
+            .cloned()
+        else {
+            self.keep_chosen_step_in_sight(window, cx);
+            return;
+        };
+        // Wait for the sheet to take its height. Leave selection and zoom alone.
+        camera::after_designer_layout(window, cx, move |s, w, _| {
+            if !s.sheet.results
+                || s.current_results().and_then(Results::shown_step) != Some(&source)
+            {
+                return;
+            }
+            let id = format!("node-{}", source.as_str());
+            let Some(card) = s
+                .canvas_controls
+                .borrow()
+                .get(&id)
+                .map(|node| node.bounds.get())
+            else {
+                return;
+            };
+            let view = s.clear_view();
+            if card.is_empty() || view.is_empty() {
+                return;
+            }
+            let shift = |start: Pixels, end: Pixels, from: Pixels, to: Pixels| {
+                (from - start).max(px(0.)) - (end - to).max(px(0.))
+            };
+            let by = point(
+                shift(card.left(), card.right(), view.left(), view.right()),
+                shift(card.top(), card.bottom(), view.top(), view.bottom()),
+            );
+            let pos = s.scroll.offset() + by;
+            let max = s.scroll.max_offset();
+            let next = point(pos.x.clamp(-max.x, px(0.)), pos.y.clamp(-max.y, px(0.)));
+            if s.scroll.offset() != next {
+                s.retire_focus_camera_return();
+                s.scroll.set_offset(next);
+                w.refresh();
+            }
+        });
     }
 
     /// The report of the run came. The workbench is free again.
