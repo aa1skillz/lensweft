@@ -294,6 +294,7 @@ fn await_history(
     mut probe: impl FnMut() -> bool + Send + 'static,
 ) -> Result<()> {
     startup.check("profile history ownership");
+    startup.waiting_for_history.store(true, Ordering::Release);
     let ready = Arc::new(event()?);
     let found = ready.clone();
     let wake = startup.stop.wake.clone();
@@ -337,10 +338,10 @@ fn await_history(
             if Instant::now() < deadline {
                 Ok(())
             } else {
-                Err(Error::Timeout)
+                Err(Error::Launch)
             }
         }
-        WAIT_TIMEOUT => Err(Error::Timeout),
+        WAIT_TIMEOUT => Err(Error::Launch),
         _ => {
             startup.check("profile history signal wait");
             Err(Error::Launch)
@@ -473,6 +474,7 @@ pub(super) fn startup_failure(_check: &'static str, error: Error) -> Error {
 struct Startup {
     stop: Stop,
     deadline: Instant,
+    waiting_for_history: Arc<AtomicBool>,
     #[cfg(test)]
     check: Arc<std::sync::Mutex<&'static str>>,
     #[cfg(test)]
@@ -539,6 +541,7 @@ fn supervise(
     let startup = Startup {
         stop: stop.clone(),
         deadline,
+        waiting_for_history: Arc::new(AtomicBool::new(false)),
         #[cfg(test)]
         check: Arc::new(std::sync::Mutex::new("launcher start")),
         #[cfg(test)]
@@ -574,6 +577,13 @@ fn supervise(
         failure => {
             let error = startup.failure(match failure {
                 Ok(Err(e)) => e,
+                // Preserve the profile ownership refusal if the supervisor
+                // reaches the shared deadline before the wait reports it.
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if startup.waiting_for_history.load(Ordering::Acquire) =>
+                {
+                    Error::Launch
+                }
                 _ => Error::Timeout,
             });
             stop.stop()

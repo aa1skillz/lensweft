@@ -58,8 +58,11 @@ fn missing_history_uses_supervisor_deadline() {
         return;
     }
     let (error, elapsed) = waiting_for_history(|_, _| {});
-    assert_eq!(error, Error::Timeout);
-    assert!((START_LIMIT..START_LIMIT + JOB_LIMIT + DELETE_LIMIT).contains(&elapsed));
+    assert_eq!(error, Error::Launch);
+    assert!(
+        (START_LIMIT..START_LIMIT + JOB_LIMIT + DELETE_LIMIT).contains(&elapsed),
+        "missing history ended at {elapsed:?}"
+    );
 }
 
 #[test]
