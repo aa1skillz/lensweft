@@ -13,6 +13,7 @@ struct Line {
     label: String,
     value: String,
     chip: Option<Family>,
+    unequal: bool,
 }
 
 pub(super) struct Face {
@@ -29,11 +30,12 @@ impl Face {
         locale: Locale,
     ) -> Self {
         let mut lines = Vec::with_capacity(3);
-        let mut add = |label: &str, value: String, chip| {
+        let mut add = |label: &str, value: String, chip, unequal| {
             lines.push(Line {
                 label: label.into(),
                 value,
                 chip,
+                unequal,
             });
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -58,7 +60,7 @@ impl Face {
                         RuleOperator::Greater => ">",
                         RuleOperator::Less => "<",
                         RuleOperator::Is => "=",
-                        // Spell this out, even on a system font missing the glyph.
+                        RuleOperator::IsNot => "",
                         other => table_form::operator_words(other, rule.compare, locale),
                     };
                     let value = match &rule.values[0] {
@@ -67,19 +69,25 @@ impl Face {
                     };
                     add(
                         rule.column.saved_name().unwrap(),
-                        format!("{op} {value}"),
+                        if op.is_empty() {
+                            value
+                        } else {
+                            format!("{op} {value}")
+                        },
                         None,
+                        rule.operator == RuleOperator::IsNot,
                     );
                 }
                 rules = true;
             } else if let Some(Input::FilePath(path)) = inputs.get("path") {
                 if let Some(file) = flowchart_node_output::file_name(path) {
-                    add(say("File", "Tệp"), file.into(), None);
+                    add(say("File", "Tệp"), file.into(), None, false);
                 } else {
                     add(
                         say("File", "Tệp"),
                         say("Choose a file", "Chọn tệp").into(),
                         Some(Family::File),
+                        false,
                     );
                 }
                 rules = true;
@@ -90,6 +98,7 @@ impl Face {
                     say("Wait", "Chờ"),
                     format!("{} s", f64::from(millis.millis()) / 1000.),
                     None,
+                    false,
                 );
                 rules = true;
             }
@@ -97,10 +106,10 @@ impl Face {
         if let Some(named) = named {
             if !rules {
                 if let Some(source) = &named.sources {
-                    add(say("From", "Từ"), source.clone(), None);
+                    add(say("From", "Từ"), source.clone(), None, false);
                 }
                 if let Some(what) = &named.what {
-                    add("", what.clone(), None);
+                    add("", what.clone(), None, false);
                 }
             }
             let names = named
@@ -112,14 +121,14 @@ impl Face {
                 [(_, ty)] => Some(variables::type_tile(*ty).family),
                 _ => None,
             };
-            add(say("Gives", "Tạo ra"), names.join(" · "), family);
+            add(say("Gives", "Tạo ra"), names.join(" · "), family, false);
         } else if !rules {
             let (label, chip) = match node {
                 Node::If { .. } | Node::IfV2 { .. } => (say("When", "Khi"), Some(Family::Logic)),
                 Node::ForEach { .. } => (say("In", "Trong"), Some(Family::Table)),
                 _ => ("", None),
             };
-            add(label, detail.to_owned(), chip);
+            add(label, detail.to_owned(), chip, false);
         }
         Self {
             lines,
@@ -171,7 +180,41 @@ impl Face {
                                 .child(line.label),
                         )
                     })
-                    .child(value)
+                    .child(if line.unequal {
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4. * zoom))
+                            .child(not_equal(zoom, theme.ink))
+                            .child(value)
+                    } else {
+                        value
+                    })
             }))
     }
+}
+
+// The accessible step description still spells out the comparison. Draw its
+// three strokes here so a text face without the mathematical sign works too.
+fn not_equal(zoom: f32, ink: u32) -> impl IntoElement {
+    let scale = flowchart_paint::letters(zoom);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x * scale), px(y * scale));
+            let mut path = gpui::PathBuilder::stroke(px(1.4 * scale));
+            for y in [4., 8.] {
+                path.move_to(at(1., y));
+                path.line_to(at(11., y));
+            }
+            path.move_to(at(3., 11.));
+            path.line_to(at(9., 1.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(ink));
+            }
+        },
+    )
+    .size(px(12. * scale))
+    .flex_none()
 }
