@@ -227,6 +227,7 @@ impl DateStage {
             move |_, _, event: &CalendarEvent, window, cx| {
                 if let CalendarEvent::Selected(Date::Single(Some(date))) = event {
                     popup.set(false);
+                    window.focus(&target.focus_handle(cx), cx);
                     target.update(cx, |text, cx| {
                         text.restore_value(&date.to_string(), window, cx)
                     });
@@ -304,6 +305,7 @@ impl DateStage {
         let editing = self.day.focus_handle(cx).is_focused(window) || day.is_none();
         let calendar = self.calendar.clone();
         let open = self.open.clone();
+        let shortcut = open.clone();
         let trigger = Button::new("pick-start-date")
             .ghost()
             .small()
@@ -346,6 +348,19 @@ impl DateStage {
                                     .items_center()
                                     .child(
                                         div()
+                                            .on_key_down(cx.listener(
+                                                move |_, event: &gpui::KeyDownEvent, w, c| {
+                                                    if event.keystroke.key == "down"
+                                                        && event.keystroke.modifiers
+                                                            == gpui::Modifiers::alt()
+                                                    {
+                                                        shortcut.set(true);
+                                                        w.prevent_default();
+                                                        c.stop_propagation();
+                                                        c.notify();
+                                                    }
+                                                },
+                                            ))
                                             .relative()
                                             .w(px(114.))
                                             .h(px(50.))
@@ -410,24 +425,30 @@ impl DateStage {
                     )
                     .children([7, 30, 90].map(|days| {
                         let number = self.number.clone();
-                        Button::new(("date-offset", days as usize))
-                            .ghost()
-                            .small()
-                            .accessibility_label(format!(
-                                "{} {days}",
-                                locale.label(Msg::Source("Days to add", "Số ngày thêm"))
-                            ))
+                        div()
+                            .debug_selector(move || format!("date-preset-{days}"))
                             .child(
-                                div()
-                                    .when(amount == Some(days), |el| {
-                                        el.text_color(rgb(theme.success))
-                                            .font_weight(FontWeight::BOLD)
-                                    })
-                                    .child(days.to_string()),
+                                Button::new(("date-offset", days as usize))
+                                    .ghost()
+                                    .small()
+                                    .accessibility_label(format!(
+                                        "{} {days}",
+                                        locale.label(Msg::Source("Days to add", "Số ngày thêm"))
+                                    ))
+                                    .child(
+                                        div()
+                                            .when(amount == Some(days), |el| {
+                                                el.text_color(rgb(theme.success))
+                                                    .font_weight(FontWeight::BOLD)
+                                            })
+                                            .child(days.to_string()),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        number.update(cx, |editor, cx| {
+                                            editor.set_number(days, window, cx)
+                                        })
+                                    }),
                             )
-                            .on_click(move |_, window, cx| {
-                                number.update(cx, |editor, cx| editor.set_number(days, window, cx))
-                            })
                     })),
             )
             .children(errors.at("amount"))
@@ -853,18 +874,18 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
         1,
         "date",
         "2027-01-15",
-        Some("30"),
+        Some("-90"),
         "date-add-stage",
     );
 }
 #[cfg(all(test, target_os = "linux"))]
 #[gpui::test]
-fn mounted_date_stage_companions(app: &mut gpui::TestAppContext) {
+fn mounted_wait_stage(app: &mut gpui::TestAppContext) {
     mount(app, "system.wait", 2, "amount", "5", None, "wait-stage");
 }
 #[cfg(all(test, target_os = "linux"))]
 #[gpui::test]
-fn mounted_date_stage_compare(app: &mut gpui::TestAppContext) {
+fn mounted_compare_stage(app: &mut gpui::TestAppContext) {
     mount(
         app,
         "number.compare",
@@ -877,7 +898,7 @@ fn mounted_date_stage_compare(app: &mut gpui::TestAppContext) {
 }
 #[cfg(all(test, target_os = "linux"))]
 #[gpui::test]
-fn mounted_date_stage_compact(app: &mut gpui::TestAppContext) {
+fn mounted_compact_form(app: &mut gpui::TestAppContext) {
     mount(
         app,
         "text.case",
@@ -940,6 +961,11 @@ fn mount(
     if let Some(second) = second {
         cx.simulate_keystrokes("tab");
         cx.simulate_input(second);
+    }
+    if stem == "date" {
+        draw(cx);
+        let preset = cx.debug_bounds("date-preset-30").unwrap();
+        cx.simulate_click(preset.center(), gpui::Modifiers::default());
     }
     if stem == "compare" {
         cx.simulate_keystrokes("tab");
