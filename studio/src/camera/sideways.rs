@@ -35,10 +35,117 @@ fn fit_docked_lane(graph: &mut Graph<'_>, width: f32) {
 }
 
 impl Studio {
+    pub(super) fn direction_buttons(
+        &self,
+        height: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> [Stateful<Div>; 2] {
+        let current = self.document.editable().map(Draft::direction);
+        [
+            (
+                "canvas-across",
+                Orientation::Horizontal,
+                Msg::Source("Across", "Ngang"),
+            ),
+            (
+                "canvas-down",
+                Orientation::Vertical,
+                Msg::Source("Down", "Dọc"),
+            ),
+        ]
+        .map(|(key, direction, words)| {
+            let label = self.locale.label(words);
+            let active = current == Some(direction);
+            button(theme, key)
+                .debug_selector(move || key.into())
+                .aria_label(label)
+                .aria_selected(active)
+                .h(height)
+                .px(px(9.))
+                .text_size(px(13.))
+                .text_color(rgb(theme.muted))
+                .when(active, |b| {
+                    b.bg(rgb(theme.selection))
+                        .text_color(rgb(theme.ink))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(label)
+                .on_click(cx.listener(move |s, _, w, c| s.turn_canvas(direction, w, c)))
+        })
+    }
+
+    fn turn_canvas(&mut self, direction: Orientation, w: &mut Window, c: &mut Context<Self>) {
+        if !self.navigable(c)
+            || self.file_busy
+            || self.form_waits(c)
+            || self.property.is_some()
+            || self.navigation.held.get().is_some()
+        {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        if draft.direction() == direction {
+            return;
+        }
+        let key = draft.document().id().as_str().to_owned();
+        let view = self.clear_view();
+        let anchor = draft.selected.as_ref().and_then(|id| {
+            let controls = self.canvas_controls.borrow();
+            let bounds = controls.get(&format!("node-{}", id.as_str()))?.bounds.get();
+            view.contains(&bounds.center())
+                .then(|| (id.clone(), bounds.center() - view.origin))
+        });
+        let zoom = self.flow_zoom();
+        self.cancel_navigation();
+        self.retire_focus_camera_return();
+        c.stop_active_drag(w);
+        self.navigation.direction_margin = [0.; 4];
+        self.document.editable_mut().unwrap().canvas_direction = Some(direction);
+        self.choose(|choices| choices.remember_direction(key, direction));
+        let draft = self.document.editable().unwrap();
+        let shell = self.measure_shell(w, c.text_scale_factor());
+        self.navigation.rows.set(self.row_width(draft, &shell));
+        let graph = self.flow_graph(draft);
+        let mut offset = Point::default();
+        if let Some((id, at)) = anchor
+            && let Some(card) = graph
+                .items
+                .iter()
+                .find(|item| matches!(item.kind, Kind::Node(node, _) if node.id() == &id))
+        {
+            // Keep the centre in screen coordinates. At an edge add only the
+            // slack needed to make this a legal scroll position.
+            let axis = |at: Pixels, span: Pixels, center: f32, extent: f32| {
+                let start = f32::from(at) / zoom - center;
+                let end = f32::from(span - at) / zoom - (extent - center);
+                (start.max(0.), end.max(0.), px(start.min(0.) * zoom))
+            };
+            let (left, right, x) = axis(
+                at.x,
+                view.size.width,
+                card.origin.0 + card.size.0 / 2.,
+                graph.size.0,
+            );
+            let (top, bottom, y) = axis(
+                at.y,
+                view.size.height,
+                card.origin.1 + card.size.1 / 2.,
+                graph.size.1,
+            );
+            self.navigation.direction_margin = [left, top, right, bottom];
+            offset = point(x, y);
+            self.camera = Camera::Manual(zoom);
+        }
+        self.scroll.set_offset(offset);
+        c.notify();
+    }
+
     /// How wide a row of steps is. None: they stand on one line.
     pub(in super::super) fn row_width(&self, draft: &Draft, shell: &Shell) -> Option<f32> {
-        let rows =
-            draft.editor().orientation() == Orientation::Horizontal && !self.choices.one_line;
+        let rows = draft.direction() == Orientation::Horizontal && !self.choices.one_line;
         // A little less than the canvas, so a full row never asks for a bar.
         rows.then(|| self.graph_viewport_with_overview(shell).0 - 1.)
     }
@@ -49,10 +156,10 @@ impl Studio {
         folds.rooms.clone_from(&self.navigation.rooms.borrow());
         folds.ghost = self.ghost_place().cloned();
         let folds = Rc::new(folds);
-        match self.navigation.rows.get() {
+        let mut graph = match self.navigation.rows.get() {
             Some(width) => Graph::rows(draft.root(), width, folds),
             None => {
-                let orientation = draft.editor().orientation();
+                let orientation = draft.direction();
                 let mut graph = Graph::folded(draft.root(), orientation, folds);
                 if orientation == Orientation::Vertical
                     && let Some(width) = self.navigation.dock_lane.get()
@@ -61,13 +168,15 @@ impl Studio {
                 }
                 graph
             }
-        }
+        };
+        graph.add_margin(self.navigation.direction_margin);
+        graph
     }
 
     /// The command for the way the flowchart lies now.
     pub(in super::super) fn flow_shape(&self) -> Option<Cmd> {
         let draft = self.document.editable()?;
-        Some(match draft.editor().orientation() {
+        Some(match draft.direction() {
             Orientation::Vertical => Cmd::Vertical,
             Orientation::Horizontal if self.choices.one_line => Cmd::OneLine,
             Orientation::Horizontal => Cmd::Horizontal,
@@ -205,6 +314,43 @@ mod tests {
         cx.run_until_parked();
         cx.update(|w, c| w.draw(c).clear(c));
         (studio, cx)
+    }
+
+    #[gpui::test]
+    fn canvas_direction_holds_the_chosen_card_without_editing(cx: &mut TestAppContext) {
+        let (studio, cx) = open(cx, false);
+        let key = "node-wide-1";
+        let center = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                s.canvas_controls.borrow()[key].bounds.get().center()
+            })
+        };
+        let first = center(cx);
+        cx.simulate_click(first, Default::default());
+        cx.run_until_parked();
+        let before = center(cx);
+        for (button, direction) in [
+            ("canvas-across", Orientation::Horizontal),
+            ("canvas-down", Orientation::Vertical),
+        ] {
+            let target = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(target, Default::default());
+            cx.run_until_parked();
+            cx.update(|w, c| w.draw(c).clear(c));
+            let at = center(cx);
+            assert!(
+                (at.x - before.x).abs() < px(2.) && (at.y - before.y).abs() < px(2.),
+                "{before:?} -> {at:?}"
+            );
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.direction(), direction);
+                assert_eq!(draft.editor().orientation(), Orientation::Vertical);
+                assert_eq!(s.choices.direction("wide"), Some(direction));
+                assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("wide-1"));
+                assert!(!draft.is_dirty() && !draft.editor().can_undo());
+            });
+        }
     }
 
     fn wheel(studio: &gpui::Entity<Studio>, cx: &mut VisualTestContext, modifiers: Modifiers) {

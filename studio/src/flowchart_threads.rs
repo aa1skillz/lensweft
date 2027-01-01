@@ -294,11 +294,12 @@ impl Studio {
     /// Why the canvas has no threads now, whichever are chosen.
     pub(super) fn threads_reason(&self) -> Option<Msg> {
         let draft = self.document.editable()?;
-        (draft.view != View::Flowchart || draft.editor().orientation() != Orientation::Vertical)
-            .then_some(Msg::Source(
+        (draft.view != View::Flowchart || draft.direction() != Orientation::Vertical).then_some(
+            Msg::Source(
                 "Threads show in Flowchart, from top to bottom.",
                 "Sợi nối hiện trong Sơ đồ, khi các bước đi từ trên xuống.",
-            ))
+            ),
+        )
     }
 
     /// The ink of a table that the chosen step reads, wherever its name stands.
@@ -364,7 +365,7 @@ impl Studio {
     pub(super) fn sheet_threads(&self, open: bool, theme: Theme) -> Option<AnyElement> {
         let count = self.threads_into_results().filter(|_| open)?;
         let draft = self.document.editable()?;
-        if draft.editor().orientation() != Orientation::Vertical {
+        if draft.direction() != Orientation::Vertical {
             return None;
         }
         let inks = theme.yarn().tables;

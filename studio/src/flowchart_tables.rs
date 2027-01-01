@@ -231,9 +231,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !flowchart_paint::show_detail(zoom)
-            || draft.editor().orientation() != Orientation::Vertical
-        {
+        if !flowchart_paint::show_detail(zoom) || draft.direction() != Orientation::Vertical {
             return None;
         }
         let mut tables: Vec<_> = { tables(draft, node).into_iter() }

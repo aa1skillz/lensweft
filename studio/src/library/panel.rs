@@ -95,7 +95,7 @@ impl Studio {
         aimed: bool,
     ) -> Option<lensweft_editor::Orientation> {
         let draft = self.document.editable().filter(|_| aimed)?;
-        Some(draft.editor().orientation())
+        Some(draft.direction())
     }
 
     fn aim_library(&mut self, id: ActionId, on: bool, cx: &mut Context<Self>) {

@@ -140,6 +140,37 @@ fn fork(node: &Node) -> Option<(&lensweft_editor::Id, Lane<'_>, Lane<'_>)> {
 }
 
 impl<'a> Graph<'a> {
+    /// Move the whole projection, including drop targets and loop returns.
+    pub(crate) fn add_margin(&mut self, [left, top, right, bottom]: [f32; 4]) {
+        self.size.0 += left + right;
+        self.size.1 += top + bottom;
+        if left == 0. && top == 0. {
+            return;
+        }
+        let shift = |p: &mut Coordinate| {
+            p.0 += left;
+            p.1 += top;
+        };
+        for item in &mut self.items {
+            shift(&mut item.origin);
+        }
+        for frame in &mut self.frames {
+            shift(&mut frame.origin);
+        }
+        for segment in &mut self.segments {
+            shift(&mut segment.from);
+            shift(&mut segment.to);
+        }
+        for arrow in self
+            .arrows
+            .iter_mut()
+            .chain(&mut self.returns)
+            .chain(&mut self.rises)
+        {
+            shift(&mut arrow.tip);
+        }
+    }
+
     // The place for a new step on the line, with the arrow below it.
     const GAP: f32 = 38.;
     const PLACE: f32 = 28.;

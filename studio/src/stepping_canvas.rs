@@ -279,8 +279,7 @@ pub(in crate::studio::in_memory_run) struct Shown {
 impl Studio {
     /// Looks where the next card is now, before anything moves.
     pub(super) fn hold_scene(&self, scene: &mut Scene, draft: &Draft, next: &Id, c: &App) {
-        let flows =
-            draft.view == View::Flowchart && draft.editor().orientation() == Orientation::Vertical;
+        let flows = draft.view == View::Flowchart && draft.direction() == Orientation::Vertical;
         let Some(start) = self.world_to_screen((0., 0.)).filter(|_| flows) else {
             scene.way = None;
             return;

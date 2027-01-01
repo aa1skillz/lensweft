@@ -121,6 +121,8 @@ pub(super) struct Navigation {
     /// Fit has a button of its own. The zoom menu leaves it out then.
     pub(super) fit_button: Cell<bool>,
     pub(super) extent: Cell<(f32, f32)>,
+    /// Extra canvas at the edges for a turn about the chosen card.
+    pub(super) direction_margin: [f32; 4],
     space: bool,
     pan: Option<Pan>,
     pinch: Option<PinchZoom>,
@@ -2384,6 +2386,9 @@ impl Studio {
                                         studio.return_from_local_fit(&restore, window, cx);
                                     })),
                             )
+                        })
+                        .when(footer.width(extra + 3) + 156. <= room, |group| {
+                            group.children(self.direction_buttons(height, theme, cx))
                         })
                         .children(toggle)
                         .child(

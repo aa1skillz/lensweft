@@ -618,14 +618,14 @@ impl DraftPin {
         Self {
             session: session.clone(),
             revision: draft.document().revision(),
-            orientation: draft.editor().orientation(),
+            orientation: draft.direction(),
         }
     }
 
     fn matches_draft(&self, session: &Rc<()>, draft: &Draft) -> bool {
         Rc::ptr_eq(&self.session, session)
             && self.revision == draft.document().revision()
-            && self.orientation == draft.editor().orientation()
+            && self.orientation == draft.direction()
     }
 
     /// The steps are the same. The flowchart can be turned meanwhile.
@@ -1764,6 +1764,10 @@ impl Studio {
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
+        self.navigation.direction_margin = Default::default();
+        if let Some(draft) = self.document.editable_mut() {
+            draft.canvas_direction = self.choices.direction(draft.document().id().as_str());
+        }
         self.document_session = Rc::new(());
         self.web_catalog = Default::default();
         self.refresh_document_connections(cx);
@@ -2502,8 +2506,7 @@ impl Studio {
         }
         let continuation = self.take_reveal_view_switch(view, window, cx);
         if self.document.editable().is_some_and(|draft| {
-            draft.view != view
-                || (view == View::Flowchart && draft.editor().orientation() != orientation)
+            draft.view != view || (view == View::Flowchart && draft.direction() != orientation)
         }) {
             self.retire_focus_camera_return();
         }
@@ -2511,14 +2514,17 @@ impl Studio {
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        let orientation_changed =
-            view == View::Flowchart && draft.editor().orientation() != orientation;
+        let orientation_changed = view == View::Flowchart && draft.direction() != orientation;
         if draft.view != view || orientation_changed {
             cx.stop_active_drag(window);
             self.scroll.set_offset(Point::default());
         }
         match view {
-            View::Flowchart => draft.orient(orientation),
+            View::Flowchart if orientation_changed => {
+                self.navigation.direction_margin = Default::default();
+                draft.orient(orientation);
+            }
+            View::Flowchart => draft.select_view(view),
             View::Steps => draft.select_view(View::Steps),
         }
         self.finish_reveal_view_switch(continuation, window, cx);
@@ -4010,7 +4016,7 @@ impl Studio {
             .map(|element| match (place, lands, &offer) {
                 (GapPlace::Line(_, zoom), _, Some(offer)) => {
                     let orientation = { self.document.editable() }
-                        .map_or(Orientation::Vertical, |d| d.editor().orientation());
+                        .map_or(Orientation::Vertical, |d| d.direction());
                     let words = words || paste_places::worded(zoom, orientation);
                     paste_places::offered(element, offer, zoom, words, theme)
                 }
@@ -4320,7 +4326,7 @@ impl Studio {
         }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
         // Across, no line is long enough to name a table beside it.
-        let across = draft.editor().orientation() == Orientation::Horizontal;
+        let across = draft.direction() == Orientation::Horizontal;
         let card_detail = match &named {
             Some(named) if !across => named.line(),
             _ => output_detail.clone(),
@@ -4707,7 +4713,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let orientation = draft.editor().orientation();
+        let orientation = draft.direction();
 
         let passed = self.passed_arms(&graph.arms);
         let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);

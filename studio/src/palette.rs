@@ -1123,7 +1123,7 @@ impl Studio {
             Inspector => self.toggle_panel(super::Panel::Properties, window, cx),
             Flowchart => {
                 if let Some(draft) = self.document.editable() {
-                    self.set_view(View::Flowchart, draft.editor().orientation(), window, cx)
+                    self.set_view(View::Flowchart, draft.direction(), window, cx)
                 }
             }
             Fit => self.change_zoom(None, window, cx),

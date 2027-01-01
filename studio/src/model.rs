@@ -103,6 +103,8 @@ pub struct Draft {
     // Only a durable save can establish a new point in this draft.
     saved: Option<SavedPoint>,
     pub view: View,
+    /// Local canvas choice. The file's authored layout stays untouched.
+    pub(crate) canvas_direction: Option<Orientation>,
     pub selected: Option<Id>,
     pub(crate) additional_steps: HashSet<Id>,
     /// What the step that is being added makes for its results.
@@ -291,6 +293,7 @@ impl Draft {
             workflow,
             duplicate_undo_focus: Vec::new(),
             view: View::Flowchart,
+            canvas_direction: None,
             selected: None,
             additional_steps: HashSet::new(),
             new_values: Vec::new(),
@@ -511,7 +514,13 @@ impl Draft {
         self.view = view;
     }
 
+    pub(crate) fn direction(&self) -> Orientation {
+        self.canvas_direction
+            .unwrap_or_else(|| self.editor().orientation())
+    }
+
     pub fn orient(&mut self, orientation: Orientation) {
+        self.canvas_direction = None;
         if self.editor().orientation() != orientation {
             self.workflow
                 .dispatch(Command::SetOrientation(orientation))

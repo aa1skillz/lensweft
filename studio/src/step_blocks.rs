@@ -406,7 +406,7 @@ impl Studio {
         let across = self
             .document
             .editable()
-            .is_some_and(|draft| draft.editor().orientation() == Orientation::Horizontal);
+            .is_some_and(|draft| draft.direction() == Orientation::Horizontal);
         div()
             .absolute()
             .left(px(x - ROOM / 2.))

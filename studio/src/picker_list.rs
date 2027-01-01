@@ -248,9 +248,10 @@ impl Studio {
             .document
             .editable()
             .is_some_and(|draft| draft.view != View::Flowchart);
-        let across = self.document.editable().is_some_and(|draft| {
-            draft.editor().orientation() == lensweft_editor::Orientation::Horizontal
-        });
+        let across = self
+            .document
+            .editable()
+            .is_some_and(|draft| draft.direction() == lensweft_editor::Orientation::Horizontal);
         let width = if picker.searching() && picker.action_preview.is_none() {
             WIDTH
         } else {
@@ -299,7 +300,7 @@ impl Studio {
             return (around(bounds.center(), line), around(middle, ring));
         }
         let ring = around(bounds.center(), ring);
-        let outline = flowchart_paint::outline(self.flow_zoom(), draft.editor().orientation())
+        let outline = flowchart_paint::outline(self.flow_zoom(), draft.direction())
             .map_or(ring, |room| around(bounds.center(), room));
         (outline.union(&bounds), ring)
     }
