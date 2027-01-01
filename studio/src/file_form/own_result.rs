@@ -126,7 +126,15 @@ impl NewLocal {
         let input = cx.new(|cx| {
             let hint = locale.label(Msg::Source("Name of the new value", "Tên giá trị mới"));
             TextInput::single_line(theme, "", hint, cx)
-                .result_name()
+                .result_name(match field.ty {
+                    FieldType::Boolean => crate::style::Family::Logic,
+                    FieldType::Integer | FieldType::Decimal => crate::style::Family::Number,
+                    FieldType::DataTable | FieldType::Date | FieldType::DateTime => {
+                        crate::style::Family::Table
+                    }
+                    FieldType::FilePath | FieldType::FolderPath => crate::style::Family::File,
+                    _ => crate::style::Family::Text,
+                })
                 .with_offered_value(&name)
                 .with_accessible_name(locale.label(save_as::TITLE).into())
         });
@@ -236,26 +244,37 @@ impl Studio {
         let locale = ui.1;
         let several = form.rows.iter().filter(|row| row.active_local().is_some());
         let title = match several.count() {
-            1 => None,
-            _ => Some(match locale {
+            1 => locale.label(save_as::TITLE).to_owned(),
+            _ => match locale {
                 Locale::En => format!("Save the {} as", name.to_lowercase()),
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
-            }),
+            },
         };
-        let width = (own.name.read(cx).value().chars().count() as f32 * 8. + 26.).clamp(84., 172.);
+        use crate::style::{Family, Icon};
+        let (family, icon) = match form.rows[index].field.ty {
+            FieldType::Boolean => (Family::Logic, Icon::Toggle),
+            FieldType::Integer | FieldType::Decimal => (Family::Number, Icon::Calculator),
+            FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
+            FieldType::DataTable => (Family::Table, Icon::Table),
+            FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
+            _ => (Family::Text, Icon::FormatText),
+        };
+        let name = own.name.read(cx).value();
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
                 .child(save_as::row(
                     locale,
-                    title,
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(px(width))
-                        .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                        .debug_selector(move || format!("r4-config-local-name-{index}"))
-                        .child(own.name.clone()),
+                    Some(title),
+                    save_as::chip(
+                        name,
+                        (family, icon),
+                        ui.0,
+                        div()
+                            .debug_selector(move || format!("r4-config-local-name-{index}"))
+                            .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
+                            .child(own.name.clone()),
+                    ),
                     ui.0,
                 ))
                 .children(self.result_switch(index, form, ui, cx)),

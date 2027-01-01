@@ -43,6 +43,7 @@ pub(crate) enum Stage {
     Compare,
     TextChange,
     Scalar,
+    Message,
     PdfPages,
     Compact,
 }
@@ -50,13 +51,23 @@ pub(crate) enum Stage {
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
         ("pdf.extract_pages", 1) => Stage::PdfPages,
-        ("text.trim" | "text.replace", 1) => Stage::TextChange,
+        (
+            "text.trim"
+            | "text.replace"
+            | "text.case"
+            | "text.compare"
+            | "text.split"
+            | "text.sanitize_filename",
+            1,
+        ) => Stage::TextChange,
         (
             "boolean.and" | "boolean.or" | "boolean.not" | "number.add" | "number.subtract"
-            | "number.multiply" | "number.divide" | "number.remainder",
+            | "number.multiply" | "number.divide" | "number.remainder" | "number.min"
+            | "number.max" | "number.abs" | "number.negate" | "number.clamp",
             1,
         ) => Stage::Scalar,
         ("date.add" | "date.boundary" | "date.difference", 1) => Stage::Date,
+        ("system.confirm", 2) | ("system.notify" | "system.log", 1) => Stage::Message,
         ("system.wait", 1 | 2) => Stage::Amount,
         ("number.compare" | "date.compare", 1) => Stage::Compare,
         _ => Stage::Compact,

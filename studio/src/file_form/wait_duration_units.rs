@@ -278,6 +278,10 @@ impl Visit {
             };
             Button::new(("wait-step", usize::from(delta > 0)))
                 .ghost()
+                .rounded_full()
+                .size(px(32.))
+                .bg(rgb(theme.panel))
+                .text_color(rgb(theme.muted))
                 .small()
                 .accessibility_label(locale.label(label))
                 .child(if delta < 0 { "−" } else { "+" })
@@ -347,12 +351,11 @@ impl Visit {
                         .child(step(1)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .bg(rgb(theme.panel))
-                        .children(units),
+                    crate::ui::form_controls::field::segment_track(
+                        theme,
+                        div().flex().items_center(),
+                    )
+                    .children(units),
                 )
                 .child(div().flex().justify_between().children(
                     presets.into_iter().enumerate().map(|(i, (n, unit))| {
@@ -436,12 +439,16 @@ impl Visit {
             .when_else(
                 self.profile == Profile::WaitInsert,
                 |el| {
-                    el.px_1().justify_center().child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(active.compact_name(locale)),
-                    )
+                    crate::ui::form_controls::field::segment(el, theme, true)
+                        .w_full()
+                        .px_1()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(active.compact_name(locale)),
+                        )
                 },
                 |el| {
                     el.child(div().flex_1().child(active.description(locale)))

@@ -26,3 +26,38 @@ pub(crate) fn row(
         )
         .child(field)
 }
+
+/// Reserve room for the typed name without letting long names widen the form.
+pub(crate) fn chip(
+    name: &str,
+    (family, icon): (crate::style::Family, crate::style::Icon),
+    theme: Theme,
+    field: impl IntoElement,
+) -> Div {
+    use gpui::{FontWeight, px};
+    let tone = theme.tone(family);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(rgb(tone.fill))
+        .pl_2()
+        .child(icon.glyph(tone.ink))
+        .child(
+            div()
+                .relative()
+                .min_w(px(46.))
+                .max_w(px(178.))
+                .h(px(28.))
+                .child(
+                    div()
+                        .opacity(0.)
+                        .px(px(11.))
+                        .whitespace_nowrap()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.to_owned()),
+                )
+                .child(div().absolute().inset_0().child(field)),
+        )
+}

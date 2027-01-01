@@ -1,7 +1,7 @@
 //! Display only. Use the same typed numeric parser and checked operations
 //! as authoring. Unresolved references and unset choices have no value.
+use super::instrument::*;
 use super::*;
-use gpui::{App, FontWeight};
 use lensweft_editor::scalar_ops::{ScalarLiteralRefusal as Refusal, ScalarOperation as Op};
 
 #[derive(Debug, PartialEq)]
@@ -53,74 +53,41 @@ fn evaluate(op: Op, values: &[Option<Input>]) -> Answer {
     result.map_or(Answer::Unknown, Answer::Boolean)
 }
 
-pub(super) fn render(form: &BindingForm, locale: Locale, t: Theme, cx: &App) -> Option<AnyElement> {
+pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
+    let (form, locale, t, cx) = (ui.form, ui.locale, ui.t, ui.cx);
     let op = Op::from_identity(form.entry.id, form.entry.version)?;
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
     let sign = match op {
         Op::Add => "+",
         Op::Subtract => "−",
         Op::Multiply => "×",
         Op::Divide => "÷",
         Op::Remainder => "mod",
-        Op::And => locale.label(Msg::Source("and", "và")),
-        Op::Or => locale.label(Msg::Source("or", "hoặc")),
-        Op::Not => "",
-        _ => return None,
+        Op::Min | Op::Max | Op::Or => say("or", "hoặc"),
+        Op::And => say("and", "và"),
+        Op::Abs | Op::Negate | Op::Not | Op::Clamp => "",
+        Op::Compare => return None,
     };
-    let boolean = |v| {
-        locale.label(if v {
-            Msg::Source("Yes", "Có")
+    let boolean = |b| {
+        if b {
+            say("Yes", "Có")
         } else {
-            Msg::Source("No", "Không")
-        })
+            say("No", "Không")
+        }
     };
-    let mut operands = Vec::new();
-    let mut values = Vec::new();
     let mut ledger = false;
-    for key in op.input_keys() {
-        let row = form
-            .rows
-            .iter()
-            .find(|r| r.field.role == FieldRole::Input && r.field.key == *key)?;
-        let (word, value) = if let Some((_, name)) = row.selected() {
-            (field_anatomy::bare(name).to_owned(), None)
-        } else if op.boolean_input(key) {
-            match row.option() {
-                Some(s @ ("true" | "false")) => (
-                    boolean(s == "true").to_owned(),
-                    Some(Input::Boolean(s == "true")),
-                ),
-                _ => (locale.label(Msg::Source("Choose", "Chọn")).to_owned(), None),
+    let mut values = Vec::new();
+    for &key in op.input_keys() {
+        let (_, row) = ui.row(key)?;
+        let raw = ui.text(key);
+        ledger |= row.selected().is_some() || raw.is_some_and(|s| s.chars().count() > 6);
+        values.push(raw.and_then(|word| {
+            if op.boolean_input(key) {
+                word.parse().ok().map(Input::Boolean)
+            } else {
+                pure::integer(row.field, word).ok()
             }
-        } else {
-            let input = row.literal()?.read(cx);
-            if input.is_composing() {
-                return None;
-            }
-            let raw = input.value();
-            if raw.is_empty() {
-                return None;
-            }
-            (raw.to_owned(), Some(pure::integer(row.field, raw).ok()?))
-        };
-        ledger |= word.chars().count() > 6;
-        let tone = t.tone(if op.output_integer() {
-            crate::style::Family::Number
-        } else {
-            crate::style::Family::Logic
-        });
-        let bound = row.selected().is_some();
-        operands.push(
-            div()
-                .min_w_0()
-                .truncate()
-                .rounded(px(8.))
-                .px(px(10.))
-                .py(px(7.))
-                .bg(rgb(if bound { tone.fill } else { t.panel }))
-                .text_color(rgb(if bound { tone.ink } else { t.ink }))
-                .child(word),
-        );
-        values.push(value);
+        }));
     }
     let answer = evaluate(op, &values);
     let error = matches!(answer, Answer::Error(_));
@@ -147,63 +114,88 @@ pub(super) fn render(form: &BindingForm, locale: Locale, t: Theme, cx: &App) -> 
             })
             .to_owned(),
     };
-    ledger |= error || label.chars().count() > 6;
-    let mut layout = div()
-        .flex()
-        .min_w_0()
-        .flex_none()
-        .gap(px(9.))
-        .when(ledger, |d| d.flex_col().items_start())
-        .when(!ledger, |d| d.items_center());
-    for (i, operand) in operands.into_iter().enumerate() {
+
+    let mut layout = column()
+        .gap(px(10.))
+        .debug_selector(|| "scalar-stage".into());
+    if op == Op::Clamp {
+        let mut bounds = line().items_start();
+        for (key, name) in [
+            ("min", say("Minimum", "Nhỏ nhất")),
+            ("max", say("Maximum", "Lớn nhất")),
+        ] {
+            bounds = bounds.child(
+                column()
+                    .flex_1()
+                    .gap_1()
+                    .child(div().text_color(rgb(t.muted)).child(name))
+                    .child(ui.field(key)?),
+            );
+        }
+        layout = layout.child(ui.field("value")?).child(bounds);
+        if let [
+            Some(Input::Integer(v)),
+            Some(Input::Integer(lo)),
+            Some(Input::Integer(hi)),
+        ] = values.as_slice()
+            && lo < hi
+        {
+            let fraction = (*v.clamp(lo, hi) as i128 - *lo as i128) as f32
+                / (*hi as i128 - *lo as i128) as f32;
+            layout = layout.child(
+                div()
+                    .mx(px(6.))
+                    .relative()
+                    .h(px(3.))
+                    .bg(rgb(t.border))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(fraction))
+                            .ml(px(-5.))
+                            .top(px(-4.))
+                            .size(px(11.))
+                            .rounded_full()
+                            .bg(rgb(t.ink)),
+                    ),
+            );
+        }
+    } else if ledger || op.input_keys().len() == 1 {
+        for (i, &key) in op.input_keys().iter().enumerate() {
+            layout = layout.child(
+                line()
+                    .child(div().w(px(32.)).child(if i == 0 { "" } else { sign }))
+                    .child(ui.field(key)?.flex_1()),
+            );
+        }
+    } else {
         layout = layout.child(
-            div()
-                .flex()
-                .min_w_0()
-                .max_w_full()
-                .items_center()
-                .gap(px(9.))
-                .when(i > 0, |d| d.child(sign))
-                .child(operand),
+            line()
+                .items_start()
+                .child(ui.field("left")?.flex_1())
+                .child(div().pt(px(9.)).child(sign))
+                .child(ui.field("right")?.flex_1()),
         );
     }
-    layout = layout.child(
-        div()
-            .flex()
-            .min_w_0()
-            .max_w_full()
-            .gap(px(9.))
-            .items_center()
-            .when(!error, |d| d.child(if op == Op::Not { "→" } else { "=" }))
-            .child(
-                div()
-                    .min_w_0()
-                    .when(!error, |d| {
-                        d.truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(if label.len() > 14 { 17. } else { 24. }))
-                    })
-                    .when(error, |d| d.text_color(rgb(t.danger)))
-                    .child(label),
-            ),
-    );
+    let mut result = line()
+        .border_t_1()
+        .border_color(rgb(t.border))
+        .pt(px(10.))
+        .child(div().w(px(32.)).child(if error { "" } else { "=" }))
+        .child(
+            instrument::answer()
+                .pl_0()
+                .when(error || label.len() > 14, |d| d.text_size(px(15.)))
+                .when(error, |d| d.text_color(rgb(t.danger)))
+                .child(label),
+        );
     if let Some(n) = remainder {
-        let note = match locale {
+        result = result.child(div().text_color(rgb(t.muted)).child(match locale {
             Locale::En => format!("{n} left over"),
             Locale::Vi => format!("Dư {n}"),
-        };
-        return Some(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(5.))
-                .child(layout)
-                .child(div().text_color(rgb(t.muted)).child(note))
-                .into_any_element(),
-        );
+        }));
     }
-    Some(layout.into_any_element())
+    Some(layout.child(result).into_any_element())
 }
 
 #[test]

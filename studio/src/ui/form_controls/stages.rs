@@ -1,8 +1,16 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "instrument.rs"]
+mod instrument;
+#[path = "messages.rs"]
+mod messages;
 #[path = "pdf_pages_stage.rs"]
 mod pdf_pages_stage;
+#[path = "questions.rs"]
+mod questions;
+pub(super) use instrument::prepare;
+pub(super) use questions::Questions;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
 #[path = "text_change.rs"]
@@ -20,9 +28,9 @@ impl Mounted {
     }
 }
 
+const PDF_PAGES: Mounted = Mounted(&["path", "pages", "destination", "collision"]);
 const AMOUNT: Mounted = Mounted(&["duration"]);
 const COMPARE: Mounted = Mounted(&["left", "right", "operator"]);
-const PDF_PAGES: Mounted = Mounted(&["path", "pages", "destination", "collision"]);
 const DATE: Mounted = Mounted(&["value", "amount", "unit"]);
 
 #[derive(Clone, Copy)]
@@ -57,6 +65,17 @@ pub(super) fn render(
         refusal,
         theme,
     };
+    let ui = instrument::Instrument {
+        studio,
+        form,
+        locale,
+        t: theme,
+        errors,
+        cx,
+    };
+    if let Some(view) = form.questions.as_ref().and_then(|q| q.view(&ui)) {
+        return (Some(view), Mounted(&["schema"]));
+    }
     let view = match stage_for(form.entry.id, form.entry.version) {
         Stage::PdfPages => {
             if let Some(view) =
@@ -66,8 +85,9 @@ pub(super) fn render(
             }
             None
         }
-        Stage::TextChange => text_change::render(form, locale, theme, cx),
-        Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
+        Stage::Message => messages::render(&ui),
+        Stage::TextChange => text_change::render(&ui),
+        Stage::Scalar => scalar_stage::render(&ui),
         Stage::Date => {
             let Some(date) = &form.date_stage else {
                 return (None, Mounted::default());
@@ -116,7 +136,12 @@ pub(super) fn render(
         }
         _ => None,
     };
-    (view, Mounted::default())
+    let mounted = if view.is_some() {
+        instrument::profile(form.entry.id, form.entry.version)
+    } else {
+        Mounted::default()
+    };
+    (view, mounted)
 }
 
 #[test]
@@ -131,13 +156,7 @@ fn every_catalog_input_has_one_owner() {
             let Kind::Action(action) = &profile.kind else {
                 continue;
             };
-            let mounted = match (entry.id, v) {
-                ("date.add", 1) => DATE,
-                ("pdf.extract_pages", 1) => PDF_PAGES,
-                ("system.wait", 2) => AMOUNT,
-                ("number.compare", 1) => COMPARE,
-                _ => Mounted::default(),
-            };
+            let mounted = instrument::profile(entry.id, v);
             for key in mounted.0 {
                 assert_eq!(
                     action
@@ -689,40 +708,41 @@ pub(super) fn segments(
         return None;
     }
     let focus = op.focus.clone();
-    let group = ToggleGroup::new(("binding-segments", at))
-        .single()
-        .segmented()
-        .small()
-        .w_full()
-        .accessibility_label(form_label(form.entry, op.field, locale))
-        .children(titles.iter().enumerate().map(|(i, title)| {
-            let selected = op.index == i + 1;
-            Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
-                .flex_1()
-                .px_1()
-                .checked(selected)
-                .map(|toggle| {
-                    if signs {
-                        toggle.tooltip(title.clone()).child(sign(op.options[i]))
-                    } else {
-                        toggle.label(title.clone())
-                    }
-                })
-                .when(selected, |el| {
-                    el.bg(rgb(t.accent)).text_color(rgb(t.accent_on))
-                })
-        }))
-        .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
-            if let Some(i) = checks.iter().position(|v| *v) {
-                s.stage_binding_choice(
-                    at,
-                    &focus,
-                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
-                    w,
-                    c,
-                );
-            }
-        }));
+    let group = crate::ui::form_controls::field::segment_track(
+        t,
+        ToggleGroup::new(("binding-segments", at)),
+    )
+    .single()
+    .segmented()
+    .small()
+    .w_full()
+    .accessibility_label(form_label(form.entry, op.field, locale))
+    .children(titles.iter().enumerate().map(|(i, title)| {
+        let selected = op.index == i + 1;
+        Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
+            .flex_1()
+            .px_1()
+            .checked(selected)
+            .map(|toggle| {
+                if signs {
+                    toggle.tooltip(title.clone()).child(sign(op.options[i]))
+                } else {
+                    toggle.label(title.clone())
+                }
+            })
+            .map(|el| crate::ui::form_controls::field::segment(el, t, selected))
+    }))
+    .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
+        if let Some(i) = checks.iter().position(|v| *v) {
+            s.stage_binding_choice(
+                at,
+                &focus,
+                BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
+                w,
+                c,
+            );
+        }
+    }));
     Some(
         div()
             .id(("binding-signs", at))

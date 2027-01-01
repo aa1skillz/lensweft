@@ -2802,6 +2802,7 @@ pub(super) struct BindingForm {
     /// Set while a Properties row, not the dialog, shows this form.
     inline: Option<Box<inline_edit::Visit>>,
     date_stage: Option<stages::DateStage>,
+    questions: Option<stages::Questions>,
     typed_data: Vec<gpui::Subscription>,
     /// The field whose list is open.
     open: Option<usize>,
@@ -3306,7 +3307,12 @@ impl BindingForm {
 
     /// Leaving ends a composition with the text it shows, as any field does.
     pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Studio>) {
-        for input in self.rows.iter().filter_map(Row::literal) {
+        for input in self
+            .rows
+            .iter()
+            .filter_map(Row::literal)
+            .chain(self.questions.iter().flat_map(|q| q.inputs()))
+        {
             if input.read(cx).is_composing() {
                 input.update(cx, |input, cx| {
                     gpui::EntityInputHandler::unmark_text(input, window, cx);
@@ -3316,6 +3322,13 @@ impl BindingForm {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
+        if self
+            .questions
+            .as_ref()
+            .is_some_and(|q| q.active(cx) && q.inputs().any(|i| i.read(cx).is_composing()))
+        {
+            return true;
+        }
         if self.date_stage.as_ref().is_some_and(|s| s.composing(cx)) {
             return true;
         }
@@ -3447,6 +3460,12 @@ impl BindingForm {
 
     /// What takes the keyboard in one row, in its order.
     fn row_controls(&self, index: usize, row: &Row, cx: &App) -> Vec<FocusHandle> {
+        if index == 0
+            && let Some(q) = &self.questions
+            && q.active(cx)
+        {
+            return q.inputs().map(|i| i.focus_handle(cx)).collect();
+        }
         let mut controls = Vec::new();
         if let Some(stage) = &self.date_stage
             && index == 1
@@ -3514,6 +3533,20 @@ impl BindingForm {
             controls.extend(focuses.iter().cloned());
         }
         controls
+    }
+
+    pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {
+        for row in &self.rows {
+            if let Some(input) = row
+                .active_local()
+                .map(|own| &own.name)
+                .or_else(|| row.shown_input())
+                && input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.navigated(cx));
+                break;
+            }
+        }
     }
 
     /// Where the keyboard starts.
@@ -3659,6 +3692,15 @@ impl BindingForm {
     /// Never focus a retired chooser when the Literal is the actual control.
     fn focus_refused_row(&self, index: usize, window: &mut Window, cx: &mut Context<Studio>) {
         let row = &self.rows[index];
+        if index == 0
+            && let Some(q) = &self.questions
+            && q.active(cx)
+            && let Some(i) = q.inputs().next()
+        {
+            window.focus(&i.focus_handle(cx), cx);
+            self.reveal_row(0);
+            return;
+        }
         if let Some(target) = &row.browser_target {
             window.focus(&target.refused_focus(cx), cx);
         } else if let Some(projection) = &row.projection {
@@ -7691,6 +7733,7 @@ impl Studio {
             saved_local,
             inline: None,
             date_stage: None,
+            questions: None,
             typed_data: Vec::new(),
             open: None,
         };
@@ -7737,6 +7780,8 @@ impl Studio {
             }
         }
         form.watch_for_data(window, cx);
+        stages::prepare(&form, cx);
+        form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
             for input in form.rows.iter().filter_map(|row| row.input.as_ref()) {
@@ -8070,6 +8115,9 @@ impl Studio {
             }
             picker.error = None;
             window.focus(&focus, cx);
+            if matches!(form.entry.id, "text.replace" | "text.split") {
+                stages::prepare(form, cx);
+            }
             form.reveal_focus(window, cx);
             cx.notify();
             return;
@@ -9263,7 +9311,9 @@ impl Studio {
         let mut mounted = stages::Mounted::default();
         if lists && !batch {
             let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
-            body = body.children(view);
+            body = body
+                .when(view.is_some() && !grouped, |el| el.pt_0().gap(px(8.)))
+                .children(view);
             mounted = fields;
         }
         for (i, row) in form.rows.iter().enumerate() {

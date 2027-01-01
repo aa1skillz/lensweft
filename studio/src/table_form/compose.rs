@@ -763,7 +763,11 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(locale.label(NOTHING))
         } else {
-            div().child(sketch_view((text, places), theme))
+            div()
+                .text_size(px(22.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(sketch_view((text, places), theme))
         };
         div()
             .flex_1()
@@ -771,7 +775,6 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_3()
-            .children(later)
             .child(
                 body.id("compose-sketch")
                     .debug_selector(|| "compose-sketch".into())
@@ -786,6 +789,7 @@ impl Studio {
                     .overflow_y_scroll()
                     .whitespace_normal(),
             )
+            .children(later)
     }
 
     /// The text of the saved step, where it goes, and the way to the form.

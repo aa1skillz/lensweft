@@ -521,7 +521,7 @@ fn duration_preserves_milliseconds_and_rejects_overflow() {
 pub(crate) fn w2_frame(
     cx: &mut VisualTestContext,
     name: &str,
-    mut paint: impl FnMut(bool, &mut VisualTestContext) -> Bounds<Pixels>,
+    mut paint: impl FnMut(bool, &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels>,
 ) {
     for dark in [false, true] {
         let bounds = paint(dark, cx);
