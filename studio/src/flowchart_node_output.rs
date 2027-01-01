@@ -303,7 +303,7 @@ fn reads_what_comes_in(draft: &Draft, node: &Node) -> bool {
 
 /// What flows along the lines of one draft: the kind of value the step they
 /// leave puts out first. A step that puts out nothing, and Start, stay neutral.
-/// Worked out once per draw, because a step has several lines.
+/// Shared by all the lines of a step for the lifetime of the canvas layout.
 pub(super) struct Flows(std::collections::HashMap<lensweft_editor::Id, Family>);
 
 impl Flows {

@@ -46,6 +46,8 @@ self_cell::self_cell!(
 
 pub(in crate::studio) struct Source {
     snapshot: Draft,
+    pub(in crate::studio) flows: flowchart_node_output::Flows,
+    pub(in crate::studio) conditions: HashMap<Id, bool>,
     pin: DraftPin,
     locale: Locale,
     rows: Option<f32>,
@@ -88,7 +90,14 @@ impl Studio {
             EditorSession::new(draft.document().clone()),
         ));
         snapshot.folded_blocks.clone_from(&draft.folded_blocks);
+        let mut conditions = HashMap::new();
+        Self::literal_conditions(draft.root().nodes, &mut conditions);
         let source = Source {
+            flows: flowchart_node_output::Flows::new(
+                draft,
+                subflow_steps::all(draft.root().nodes).into_iter(),
+            ),
+            conditions,
             snapshot,
             pin: DraftPin::for_draft(&self.document_session, draft),
             locale: self.locale,

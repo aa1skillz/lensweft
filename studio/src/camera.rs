@@ -35,6 +35,7 @@ mod resize_focus_tests;
 mod reveal_journey;
 #[path = "camera/sideways.rs"]
 mod sideways;
+pub(super) use sideways::Layout;
 
 // GPUI delivers the first callback before layout. The following
 // frame can consume geometry measured for the new aperture.

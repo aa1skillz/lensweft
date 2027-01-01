@@ -4810,7 +4810,7 @@ impl Studio {
     fn flowchart(
         &self,
         draft: &Draft,
-        graph: &Graph,
+        layout: &camera::Layout,
         // The zoom, the window's reach and where it looks.
         (z, reach, offset): (f32, (f32, f32), Point<Pixels>),
         theme: Theme,
@@ -4818,6 +4818,7 @@ impl Studio {
     ) -> Div {
         let orientation = draft.direction();
 
+        let graph = layout.borrow_dependent();
         // Keep a margin around the window for the next frame.
         let far = |at: (f32, f32), size: (f32, f32)| {
             let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
@@ -4839,8 +4840,7 @@ impl Studio {
             .collect();
         // A literal condition is known before a run. Only quiet its wire,
         // without claiming execution or disabling authoring in either arm.
-        let mut literal_conditions = HashMap::new();
-        Self::literal_conditions(draft.root().nodes, &mut literal_conditions);
+        let literal_conditions = &layout.borrow_owner().conditions;
         let mut skipped = Vec::with_capacity(graph.arms.len());
         for arm in &graph.arms {
             let literal = arm.steps.scope.last().and_then(|step| {
@@ -4862,13 +4862,7 @@ impl Studio {
                         Some(in_memory_run::run_summary::TerminalMark::NotTaken)
                     ))
         };
-        let flows = flowchart_node_output::Flows::new(
-            draft,
-            graph.items.iter().filter_map(|item| match item.kind {
-                Kind::Node(node, _) => Some(node),
-                _ => None,
-            }),
-        );
+        let flows = &layout.borrow_owner().flows;
         let ink = |source: crate::graph::Source<'_>, arm: Option<usize>| {
             let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
             let color = if passed || source.is_some_and(|node| self.leads_ahead(node.id())) {
@@ -5823,7 +5817,7 @@ impl Studio {
                     },
                     |(pose, _)| point(px(pose.start.0), px(pose.start.1)),
                 );
-                let flow = self.flowchart(draft, graph, (z, reach, offset), theme, cx);
+                let flow = self.flowchart(draft, &layout, (z, reach, offset), theme, cx);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
                 if let Some((_, (across, down))) = held {
