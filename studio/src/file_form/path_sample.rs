@@ -41,8 +41,14 @@ impl Options {
             "file.read_text" => {
                 let row = form.rows.iter().find(|row| row.field.key == "encoding")?;
                 let encoding = match input("encoding") {
+                    Some("") => FileEncoding::default(),
                     Some(value) => FileEncoding::from_id(value)?,
-                    None if row.selected().is_none() && row.index == 0 => FileEncoding::default(),
+                    None if row.literal().is_none()
+                        && row.selected().is_none()
+                        && row.index == 0 =>
+                    {
+                        FileEncoding::default()
+                    }
                     None => return None,
                 };
                 Some(Self::Text(encoding))
