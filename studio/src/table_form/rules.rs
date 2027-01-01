@@ -353,11 +353,16 @@ impl ValueField {
     }
 
     /// Typed text of any number of lines, exactly as it is.
-    pub(super) fn lines(text: &str, label: &'static str, cx: &mut Context<Studio>) -> Self {
+    pub(super) fn lines(
+        text: &str,
+        hint: &'static str,
+        label: &'static str,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let mut field = Self::with_room(None, "", label, 0., cx);
         let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
         field.input = cx.new(|cx| {
-            let mut input = TextInput::multiline(theme, text, label, label, cx).for_a_form(0.);
+            let mut input = TextInput::multiline(theme, text, hint, label, cx).for_a_form(0.);
             input.fit_field_row(true, cx);
             input
         });

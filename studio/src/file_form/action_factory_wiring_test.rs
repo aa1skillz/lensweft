@@ -22565,7 +22565,7 @@ fn open_system_session_authoring(
             w.focus(&s.library_search.focus_handle(c), c);
         });
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_input("Get Windows session status");
+        cx.simulate_input("Check Windows session");
         cx.run_until_parked();
         click(cx, "library-system.session");
     } else {

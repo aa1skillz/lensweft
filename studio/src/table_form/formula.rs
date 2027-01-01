@@ -365,12 +365,13 @@ struct Offer {
 
 impl Calculation {
     fn new(known: Vec<Known>, text: &str, locale: Locale, cx: &mut Context<Studio>) -> Self {
+        let example = locale.label(Msg::Source("Example: 10 * 2", "Ví dụ: 10 * 2"));
         let label = locale.label(Msg::Source("Formula", "Công thức"));
         let stop = || cx.focus_handle().tab_stop(true);
         let focus = std::array::from_fn(|_| stop());
         let offers = std::array::from_fn(|_| stop());
         Self {
-            text: ValueField::lines(text, label, cx),
+            text: ValueField::lines(text, example, label, cx),
             known,
             now: Err(Mistake {
                 at: 0,
