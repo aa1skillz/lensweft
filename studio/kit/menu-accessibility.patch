@@ -1,0 +1,68 @@
+diff --git a/crates/component/src/menu/menu_item.rs b/crates/component/src/menu/menu_item.rs
+--- a/crates/component/src/menu/menu_item.rs
++++ b/crates/component/src/menu/menu_item.rs
+@@ -54,6 +54,11 @@
+     /// Style the item as a destructive action using danger colors on hover and selection.
+     pub(crate) fn danger(mut self, danger: bool) -> Self {
+         self.danger = danger;
++        self
++    }
++
++    pub(crate) fn radio(mut self) -> Self {
++        self.role = Some(Role::MenuItemRadio);
+         self
+     }
+
+diff --git a/crates/component/src/menu/popup_menu.rs b/crates/component/src/menu/popup_menu.rs
+--- a/crates/component/src/menu/popup_menu.rs
++++ b/crates/component/src/menu/popup_menu.rs
+@@ -384,6 +384,7 @@
+     /// Indexes of the items added as options that can be checked, so an
+     /// unchecked one reports its state rather than reading as a command.
+     checkable: HashSet<usize>,
++    single_selection: bool,
+
+     /// The parent menu of this menu, if this is a submenu
+     parent_menu: Option<WeakEntity<Self>>,
+@@ -455,6 +456,7 @@
+             max_height: None,
+             check_side: Side::Left,
+             checkable: HashSet::new(),
++            single_selection: false,
+             bounds: Bounds::default(),
+             scrollable: false,
+             opens_on_checked_item: true,
+@@ -556,6 +558,12 @@
+     /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+     pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+         self.accessibility_id = Some(id.into());
++        self
++    }
++
++    /// Expose checkable choices as radio menu items for assistive technology.
++    pub fn single_selection(mut self) -> Self {
++        self.single_selection = true;
+         self
+     }
+
+@@ -1607,7 +1615,9 @@
+             _ => rems(1.625),
+         };
+
++        let checkable = item.is_checked() || self.checkable.contains(&ix);
+         let this = MenuItemElement::new(ix)
++            .when(self.single_selection && checkable, MenuItemElement::radio)
+             .relative()
+             .text_sm()
+             .py_0()
+@@ -1652,9 +1662,7 @@
+                 cx.notify();
+             }))
+             .when_some(item.a11y_label(), |this, label| this.aria_label(label))
+-            .checked(
+-                (item.is_checked() || self.checkable.contains(&ix)).then(|| item.is_checked()),
+-            );
++            .checked(checkable.then_some(item.is_checked()));
+
+         match item {
+             // A 2px row drawing a 1px line along its bottom. Square, so the

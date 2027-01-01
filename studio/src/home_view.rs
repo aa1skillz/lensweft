@@ -88,7 +88,7 @@ impl Studio {
             )
             .on_action(cx.listener(|this, _: &Tab, w, c| this.tab_in_home(false, w, c)))
             .on_action(cx.listener(|this, _: &BackTab, w, c| this.tab_in_home(true, w, c)))
-            .child(self.home_bar(home, &shell, theme, window, cx))
+            .child(self.home_bar(home, &shell, theme, cx))
             .child(self.home_panel(home, &shell, theme, window, cx))
             .when_some(self.settings.as_ref(), |root, settings| {
                 root.child(self.below_bar(self.appearance(settings, theme, cx)))
@@ -113,7 +113,6 @@ impl Studio {
         home: &Home,
         shell: &Shell,
         theme: Theme,
-        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let locale = self.locale;
@@ -171,12 +170,10 @@ impl Studio {
                     .w(px(FIND_WIDTH))
                     .flex_shrink(1.)
                     .min_w_0()
-                    .child(home.search.quiet_glass_field(
-                        locale.label(SEARCH),
-                        theme,
-                        "home-search",
-                        home.search.focus_handle(cx).is_focused(window),
-                    )),
+                    .child(
+                        home.search
+                            .quiet_glass_field(locale.label(SEARCH), "home-search"),
+                    ),
             )
             // The search stands in the middle of the bar, not of what is left.
             .child(

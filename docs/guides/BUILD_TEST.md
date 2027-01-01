@@ -35,11 +35,10 @@ Targeted first: `cargo test --locked -p <crate>` (for example `lensweft-catalog`
 
 ## Studio workspace
 
-Prepare the pinned UI sources **before** Cargo reads the workspace, then build and test from `studio/`. The pins and rationale are in the [UI reference](../architecture/STUDIO_UI.md#native-stack-main); the procedures are in [hero/README.md](../../studio/hero/README.md) and [kit/README.md](../../studio/kit/README.md).
+Prepare the pinned UI sources **before** Cargo reads the workspace, then build and test from `studio/`. The pins and rationale are in the [UI reference](../architecture/STUDIO_UI.md#native-stack-main); the procedure is in [kit/README.md](../../studio/kit/README.md).
 
 ```sh
 cd studio
-python3 -I hero/prepare.py "${CARGO_ARCHIVE:?Set CARGO_ARCHIVE to the official herogpui-components-0.16.0.crate}"
 python3 -I kit/prepare.py --fetch                                       # GPUI Kit v1.2.0, or pass a mirror holding the pinned commit
 cargo fetch --locked
 cargo fmt --all -- --check
