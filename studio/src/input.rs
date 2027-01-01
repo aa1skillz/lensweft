@@ -780,6 +780,10 @@ impl TextInput {
         self.stage = Some(ink);
     }
 
+    pub(crate) fn set_result_name(&mut self, family: crate::style::Family) {
+        self.result_name = Some(family);
+        self.leave_room(8.);
+    }
     pub(crate) fn result_name(mut self, family: crate::style::Family) -> Self {
         self.result_name = Some(family);
         self

@@ -716,7 +716,13 @@ impl Studio {
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
             let label = locale.label(kind.gives()[at].label);
-            ValueField::result(table, name, label, cx)
+            let field = ValueField::result(table, name, label, cx);
+            if matches!(kind, Kind::Compose(_)) {
+                field.input.update(cx, |input, _| {
+                    input.set_result_name(crate::style::Family::Text)
+                });
+            }
+            field
         });
         let sources = match (kind.one_table(), self.picker.as_ref()) {
             (Some(_), Some(picker)) => self.readable_tables(picker),

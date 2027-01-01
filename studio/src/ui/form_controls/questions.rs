@@ -13,6 +13,8 @@ pub(in crate::studio::file_form) struct Questions {
 struct Question {
     label: Entity<TextInput>,
     key: Entity<TextInput>,
+    kind: FocusHandle,
+    open: bool,
     boolean: bool,
     required: bool,
     more: bool,
@@ -96,6 +98,8 @@ impl Questions {
         self.items.push(Question {
             label,
             key,
+            kind: cx.focus_handle().tab_stop(true),
+            open: false,
             boolean: false,
             required: true,
             more: false,
@@ -150,7 +154,7 @@ impl Questions {
             return None;
         }
         let say = |en, vi| ui.locale.label(Msg::Source(en, vi));
-        let mut body = column().gap(px(12.)).debug_selector(|| "ask-stage".into());
+        let mut body = column().debug_selector(|| "ask-stage".into());
         for (i, q) in self.items.iter().enumerate() {
             let action = |id: &'static str, label: &'static str| {
                 button_base(ui.t, (id, i))
@@ -171,7 +175,6 @@ impl Questions {
                         }
                         let q = &mut list.items[i];
                         match id {
-                            "question-kind" => q.boolean = !q.boolean,
                             "question-required" => q.required = !q.required,
                             "question-more" => q.more = !q.more,
                             "question-remove" if list.items.len() > 1 => {
@@ -186,36 +189,105 @@ impl Questions {
                         list.sync(w, c);
                     }))
             };
-            let mut bar = line()
-                .gap(px(4.))
-                .child(action(
-                    "question-kind",
-                    if q.boolean {
-                        say("Yes / No", "Có / Không")
-                    } else {
-                        say("Text", "Chữ")
-                    },
-                ))
-                .child(action(
-                    "question-required",
-                    if q.required {
-                        say("Required", "Bắt buộc")
-                    } else {
-                        say("Optional", "Tùy chọn")
-                    },
-                ))
-                .child(action(
-                    "question-more",
-                    if q.more {
-                        say("Less", "Thu gọn")
-                    } else {
-                        say("More", "Thêm")
-                    },
-                ));
+
+            let labels = [say("Text", "Chữ"), say("Yes / No", "Có / Không")];
+            let options = labels
+                .iter()
+                .enumerate()
+                .map(|(at, word)| {
+                    Some(crate::ui::menu::Choice {
+                        key: at.to_string().into(),
+                        label: (*word).into(),
+                        checked: at == usize::from(q.boolean),
+                    })
+                })
+                .collect();
+            let studio = ui.cx.entity().downgrade();
+            let focus = q.kind.clone();
+            let change = move |open: bool, value: Option<bool>, w: &mut Window, c: &mut App| {
+                let _ = studio.update(c, |s, c| {
+                    let Some(Phase::Bindings(f)) = s.picker.as_mut().map(|p| &mut p.phase) else {
+                        return;
+                    };
+                    let Some(list) = &mut f.questions else {
+                        return;
+                    };
+                    if !list.active(c) {
+                        return;
+                    }
+                    let Some(q) = list.items.iter_mut().find(|q| q.kind == focus) else {
+                        return;
+                    };
+                    q.open = open;
+                    if let Some(b) = value {
+                        q.boolean = b;
+                        list.sync(w, c);
+                    }
+                    c.notify();
+                });
+            };
+            let toggle = change.clone();
+            let trigger = button_base(ui.t, ("question-kind", i))
+                .track_focus(&q.kind)
+                .aria_label(say("Answer type", "Kiểu trả lời"))
+                .debug_selector(move || format!("question-kind-{i}"))
+                .border_0()
+                .px_2()
+                .gap_2()
+                .child(labels[usize::from(q.boolean)])
+                .child("⌄")
+                .on_click(|_, _, _| {});
+            let types = crate::ui::menu::choices(
+                format!("answer-kind-{i}"),
+                (trigger, &q.kind),
+                gpui::Anchor::TopLeft,
+                q.open,
+                options,
+                move |open, w, c| toggle(*open, None, w, c),
+                move |k, w, c| change(false, Some(k == "1"), w, c),
+            );
+            let switch = div()
+                .flex()
+                .items_center()
+                .w(px(26.))
+                .h(px(15.))
+                .rounded_full()
+                .p(px(2.))
+                .bg(rgb(if q.required { ui.t.accent } else { ui.t.muted }))
+                .when(q.required, |d| d.justify_end())
+                .child(div().size(px(11.)).rounded_full().bg(rgb(ui.t.workspace)));
+            let mut extra = line().gap(px(2.)).child(action(
+                "question-more",
+                if q.more {
+                    say("Less", "Ẩn")
+                } else {
+                    say("More", "Thêm")
+                },
+            ));
             if self.items.len() > 1 {
-                bar = bar.child(action("question-remove", say("Remove", "Xóa")))
+                extra =
+                    extra.child(action("question-remove", "×").aria_label(say("Remove", "Xóa")));
             }
-            let mut card = column().gap(px(5.)).child(q.label.clone()).child(bar);
+            let bar = line()
+                .gap(px(5.))
+                .child(types)
+                .child(
+                    action("question-required", say("Required", "Bắt buộc"))
+                        .gap_1()
+                        .child(switch),
+                )
+                .child(
+                    extra
+                        .id(("more-actions", i))
+                        .opacity(0.)
+                        .group_hover("question", |d| d.opacity(1.))
+                        .in_focus(|d| d.opacity(1.)),
+                );
+            let mut card = column()
+                .group("question")
+                .gap(px(7.))
+                .child(q.label.clone())
+                .child(bar);
             if q.more {
                 card = card.child(
                     line()

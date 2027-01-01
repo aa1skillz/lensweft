@@ -13,7 +13,7 @@ use lensweft_editor::{
     workflow::DraftEditError,
 };
 use std::ops::Range;
-use view::{Choices, Pick, item_card, problem_line};
+use view::{Choices, Pick, problem_line};
 
 pub(super) const ID: &str = lensweft_catalog::TEXT_FORMAT_ID;
 pub(super) const VERSION: u32 = lensweft_catalog::TEXT_FORMAT_PIECES_VERSION;
@@ -68,6 +68,18 @@ struct PartRow {
     focus: [FocusHandle; 4],
 }
 
+struct DragPiece(FocusHandle);
+struct PieceLabel(String, Theme);
+impl gpui::Render for PieceLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(self.1.panel))
+            .text_color(rgb(self.1.ink))
+            .rounded_md()
+            .p_2()
+            .child(self.0.clone())
+    }
+}
 pub(super) struct Compose {
     parts: Vec<PartRow>,
     next_key: usize,
@@ -148,7 +160,11 @@ impl Compose {
         let what = match piece {
             Some(Piece::Typed(text)) => {
                 let name = locale.label(Msg::Source("Text", "Chữ"));
-                What::Typed(ValueField::lines(&text, name, name, cx))
+                let field = ValueField::lines(&text, name, name, cx);
+                field
+                    .input
+                    .update(cx, |input, _| input.stage_ink(crate::input::StageInk::Main));
+                What::Typed(field)
             }
             Some(piece) => What::Value {
                 variable: piece.variable().map(|(id, kind)| (id.clone(), kind)),
@@ -506,15 +522,7 @@ impl Studio {
                 value,
                 add(|| None),
                 cx,
-            ))
-            .child(
-                Parts::new(theme, Density::Compact)
-                    .caption(say(
-                        "Shift+Enter starts a new line",
-                        "Shift+Enter để xuống dòng",
-                    ))
-                    .flex_none(),
-            );
+            ));
         let preview = compose
             .has_text(cx)
             .then(|| self.composed_side(form, compose, theme, cx));
@@ -696,6 +704,8 @@ impl Studio {
                 cx,
             )
         });
+        let remove_focus = remove.clone();
+        let accessible = name.clone();
         let remove = self.item_button(
             format!("compose-{key}-remove"),
             format!("{} {name}", say("Remove", "Bỏ")),
@@ -727,22 +737,64 @@ impl Studio {
             let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
             (!there).then(|| locale.label(NOT_MADE))
         });
-        item_card(
-            format!("compose-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(field))
-                .children(earlier)
-                .child(remove),
-        )
-        .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))
+        let selector = format!("compose-{key}");
+        let grip = div()
+            .id(("compose-grip", key))
+            .cursor_pointer()
+            .px_1()
+            .py_2()
+            .text_color(rgb(theme.muted))
+            .child("⠿")
+            .on_drag(DragPiece(remove_focus.clone()), move |_, _, _, c| {
+                c.new(|_| PieceLabel(name.clone(), theme))
+            });
+        let destination = remove_focus;
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Group)
+            .aria_label(accessible)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .rounded_md()
+            .bg(rgb(theme.panel))
+            .drag_over::<DragPiece>(move |d, _drag, _, _| {
+                d.bg(rgb(theme.tone(crate::style::Family::Text).fill))
+            })
+            .on_drop(cx.listener(move |s, drag: &DragPiece, w, c| {
+                s.change_table_form(w, c, |form, w, c| {
+                    let Some(compose) = form.compose_mut() else {
+                        return;
+                    };
+                    let Some(from) = compose.parts.iter().position(|p| p.focus[1] == drag.0) else {
+                        return;
+                    };
+                    let Some(to) = compose.parts.iter().position(|p| p.focus[1] == destination)
+                    else {
+                        return;
+                    };
+                    if from == to {
+                        return;
+                    }
+                    let part = compose.parts.remove(from);
+                    w.focus(&part.focus[1], c);
+                    compose.parts.insert(to, part);
+                    form.scroll.scroll_to_item(to);
+                });
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(grip)
+                    .child(div().flex_1().min_w_0().child(field))
+                    .children(earlier)
+                    .child(remove),
+            )
+            .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))
     }
 
     /// The text as it is now, beside the settings.
@@ -793,7 +845,7 @@ impl Studio {
                     .bg(rgb(tone.fill))
                     .text_color(rgb(tone.ink))
                     .whitespace_normal()
-                    .child(text[range].to_owned()),
+                    .child(text[range.start + 1..range.end - 1].to_owned()),
             );
         }
         if end < text.len() {

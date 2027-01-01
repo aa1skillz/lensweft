@@ -835,7 +835,7 @@ impl Studio {
                     choices.id.clone(),
                     Button::Icon,
                     choices.label.clone(),
-                    Some(named.icon),
+                    (!matches!(form.kind, Kind::Compose(_))).then_some(named.icon),
                 )
                 .debug_selector(move || selector)
                 .track_focus(&field.focus)
@@ -844,6 +844,7 @@ impl Studio {
                 .min_h(px(26.))
                 .p_0()
                 .flex_none()
+                .when(matches!(form.kind, Kind::Compose(_)), |d| d.child("⌄"))
                 .tooltip(commands::tip(theme, named.button));
             self.menu(
                 form,
@@ -856,6 +857,39 @@ impl Studio {
         });
         let selector = id.to_string();
         let Some(words) = held else {
+            if matches!(form.kind, Kind::Compose(_)) {
+                let name = field.input.read(cx).value().to_owned();
+                let tone = theme.tone(crate::style::Family::Text);
+                return div()
+                    .id(id)
+                    .debug_selector(move || selector)
+                    .role(Role::Group)
+                    .aria_label(label)
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(tone.fill))
+                    .pl_2()
+                    .child(Icon::FormatText.glyph(tone.ink))
+                    .child(
+                        div()
+                            .relative()
+                            .min_w(px(46.))
+                            .max_w(px(178.))
+                            .h(px(28.))
+                            .child(
+                                div()
+                                    .opacity(0.)
+                                    .px(px(11.))
+                                    .whitespace_nowrap()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name),
+                            )
+                            .child(div().absolute().inset_0().child(field.input.clone())),
+                    )
+                    .children(button)
+                    .into_any_element();
+            }
             // The input is the field, so that it alone shows the keyboard.
             return div()
                 .id(id)
@@ -908,6 +942,16 @@ impl Studio {
             parts.choice_field(id, label, words, open)
         };
         let trigger = field
+            .when(matches!(form.kind, Kind::Compose(_) | Kind::If(_)), |d| {
+                d.border_0().bg(rgb(parts
+                    .theme
+                    .tone(if matches!(form.kind, Kind::Compose(_)) {
+                        crate::style::Family::Text
+                    } else {
+                        crate::style::Family::Logic
+                    })
+                    .fill))
+            })
             .debug_selector(move || selector)
             .track_focus(focus)
             .when(compact_pair, |field| field.gap_1().px_2())

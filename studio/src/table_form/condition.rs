@@ -478,8 +478,7 @@ impl Studio {
             self.two_choices(name, [all, any], parts.theme)
                 .into_any_element()
         } else {
-            let words = say("Yes when this is true", "Đúng khi điều này đúng");
-            parts.caption(words).into_any_element()
+            div().into_any_element()
         };
         let cards = condition.rows.iter().enumerate().map(|(at, row)| {
             self.condition_row(form, condition, at, row, parts, cx)
@@ -560,6 +559,16 @@ impl Studio {
         let compares = condition.compares(row);
         // A yes or no answers by itself.
         let yes = !compares && matches!(row.source, Some(Source::Value(_)));
+        if yes && condition.rows.len() == 1 {
+            return div()
+                .id(("condition-sentence", rule))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(locale.label(Msg::Source("If", "Nếu")))
+                .child(div().flex_1().min_w_0().child(list))
+                .child(locale.label(Msg::Source("is Yes", "là Có")));
+        }
         let card = RuleCard {
             subject: div()
                 .flex()
@@ -580,6 +589,55 @@ impl Studio {
         self.rule_card(form, at, &row.rule, card, parts, cx)
     }
 
+    /// Apply the condition through its usual commit path before resolving a
+    /// new slot. Neither a stale click nor a validation failure opens a picker.
+    fn add_to_condition(
+        &mut self,
+        handle: &FocusHandle,
+        yes: bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !self.table_form_current(w, c)
+            || !self
+                .table_form()
+                .is_some_and(|f| matches!(&f.kind,Kind::If(cond) if &cond.focus[2]==handle))
+        {
+            return;
+        }
+        self.apply_table_form(w, c);
+        if self.picker.is_some() {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let Some(selected) = draft.selected.as_ref() else {
+            return;
+        };
+        let Some(Node::IfV2 {
+            then_body,
+            else_body,
+            ..
+        }) = draft.node(selected)
+        else {
+            return;
+        };
+        let Some((sequence, _)) = draft.root().locate(selected) else {
+            return;
+        };
+        let (side, steps) = if yes {
+            (Branch::Then, then_body)
+        } else {
+            (Branch::Else, else_body)
+        };
+        if !steps.is_empty() {
+            return;
+        }
+        let target = sequence.branch(selected, side, steps).target(0);
+        self.insert_at(target, w.focused(c), w, c);
+    }
+
     /// The condition in words, and what each way is for.
     pub(super) fn condition_side(
         &self,
@@ -594,6 +652,7 @@ impl Studio {
         let variables = draft.map_or(&[][..], |draft| draft.document().variables());
         let now = condition.config(locale, cx);
         let finished = now.is_ok();
+        let single = matches!(&now, Ok(IfV2Condition::Variable(_)));
         let fixed = match now {
             Ok(IfV2Condition::Literal(value)) => Some(value),
             _ => None,
@@ -629,7 +688,26 @@ impl Studio {
             ],
         };
         let spoken = SharedString::from(lines.join("\n"));
-        let way = |id: &'static str, name: &'static str, words: String| {
+        let way = |id: &'static str, name: &'static str, words: Option<String>, yes: bool| {
+            let handle = condition.focus[2].clone();
+            let action = say("Apply + add step", "Áp dụng + thêm bước");
+            let content = if let Some(title) = words {
+                div().min_w_0().truncate().child(title).into_any_element()
+            } else if finished {
+                button(theme, id)
+                    .aria_label(format!("{name}, {action}"))
+                    .debug_selector(move || format!("{id}-add"))
+                    .px_1()
+                    .border_0()
+                    .text_color(rgb(theme.accent))
+                    .child(action)
+                    .on_click(cx.listener(move |s, _, w, c| s.add_to_condition(&handle, yes, w, c)))
+                    .into_any_element()
+            } else {
+                div()
+                    .child(say("Nothing yet", "Chưa có bước nào"))
+                    .into_any_element()
+            };
             div()
                 .debug_selector(move || id.into())
                 .flex()
@@ -641,7 +719,7 @@ impl Studio {
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.workspace))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(div().min_w_0().truncate().child(words))
+                .child(content)
         };
         let words = div()
             .id("condition-words")
@@ -677,11 +755,11 @@ impl Studio {
             Some(draft.localized_title(branch.first()?, locale))
         };
         let branch = |yes| {
-            let title = first(yes).unwrap_or_else(|| say("Nothing yet", "Chưa có bước nào"));
+            let title = first(yes);
             if fixed.is_some_and(|value| value != yes) {
-                format!("{} · {title}", say("Never runs", "Không chạy"))
+                Some(say("Never runs", "Không chạy").to_owned())
             } else {
-                title.to_owned()
+                title.map(str::to_owned)
             }
         };
         div()
@@ -690,18 +768,18 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .when(finished, |d| d.child(words))
+            .when(finished && !single, |d| d.child(words))
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .child(
-                        way("condition-yes", say("Yes", "Có"), branch(true))
+                        way("condition-yes", say("Yes", "Có"), branch(true), true)
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        way("condition-no", say("No", "Không"), branch(false))
+                        way("condition-no", say("No", "Không"), branch(false), false)
                             .flex_1()
                             .min_w_0(),
                     ),

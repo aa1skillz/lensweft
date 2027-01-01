@@ -120,7 +120,11 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
         && !ledger
         && keys.iter().map(|k| width(*k)).sum::<f32>()
             + if unary { 30. } else { 62. }
-            + 15. * (label.chars().count() as f32)
+            + if error {
+                0.
+            } else {
+                15. * (label.chars().count() as f32)
+            }
             < 300.;
     let mut layout = column().debug_selector(|| "scalar-stage".into());
     let mut equation = line();

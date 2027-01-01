@@ -303,6 +303,14 @@ fn mounted_wave(app: &mut TestAppContext) {
                 let bounds = cx.debug_bounds(key).unwrap();
                 cx.simulate_click(bounds.center(), Default::default());
                 settle(cx);
+                if key == "question-kind-1" {
+                    let menu = cx.debug_bounds("dropdown-menu").unwrap();
+                    cx.simulate_click(
+                        gpui::point(menu.center().x, menu.bottom() - px(17.)),
+                        Default::default(),
+                    );
+                    settle(cx);
+                }
                 if key == "question-add-0" {
                     cx.simulate_input("Gift wrap?");
                     settle(cx);
@@ -324,6 +332,16 @@ fn mounted_wave(app: &mut TestAppContext) {
                 "{name}"
             );
         });
+        let selector = match id {
+            "text.format" => "compose-sketch",
+            "control.if" => "condition-yes",
+            "system.log" => "log-add-fields",
+            "system.request_input" => "ask-stage",
+            "system.notify" | "system.confirm" => "message-stage",
+            _ if id.starts_with("text.") => "text-change-preview",
+            _ => "scalar-stage",
+        };
+        assert!(cx.debug_bounds(selector).is_some(), "{id}");
         if let Some(dir) = &out {
             for saved in [false, true] {
                 if saved {
@@ -361,15 +379,5 @@ fn mounted_wave(app: &mut TestAppContext) {
                 }
             }
         }
-        let selector = match id {
-            "text.format" => "compose-sketch",
-            "control.if" => "condition-yes",
-            "system.log" => "log-add-fields",
-            "system.request_input" => "ask-stage",
-            "system.notify" | "system.confirm" => "message-stage",
-            _ if id.starts_with("text.") => "text-change-preview",
-            _ => "scalar-stage",
-        };
-        assert!(cx.debug_bounds(selector).is_some(), "{id}");
     }
 }

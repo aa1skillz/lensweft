@@ -99,7 +99,7 @@ fn preview(ui: &Instrument<'_, '_>) -> Option<Div> {
             if parts.len() > portable_text::MAX_SPLIT_PARTS {
                 return None;
             }
-            let mut list = column().gap(px(5.)).pl(px(12.));
+            let mut list = column().gap(px(5.)).pl_0();
             for (i, part) in parts.iter().take(5).enumerate() {
                 list = list.child(
                     line()
@@ -172,7 +172,7 @@ fn preview(ui: &Instrument<'_, '_>) -> Option<Div> {
     if marked.text.is_empty() {
         return Some(
             div()
-                .pl(px(12.))
+                .pl_0()
                 .text_color(rgb(ui.t.muted))
                 .child(ui.locale.label(Msg::Source("Empty text", "Văn bản trống"))),
         );
@@ -225,12 +225,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
         .any(|r| r.field.role == FieldRole::Input && r.selected().is_some());
     Some(
         body.children(if unknown {
-            Some(
-                div()
-                    .pl(px(12.))
-                    .truncate()
-                    .child(format!("→ {}", ui.output())),
-            )
+            Some(div().pl_0().truncate().child(format!("→ {}", ui.output())))
         } else {
             preview(ui)
         })

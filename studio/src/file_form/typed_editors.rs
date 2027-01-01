@@ -162,7 +162,7 @@ impl LiteralKind {
                 }),
             Self::ConfirmTimeout(unit) => unit
                 .parse_request(value)
-                .and_then(|v| ConfirmTimeoutMillis::from_wire(&v.millis().to_string()))
+                .and_then(|v| ConfirmTimeoutMillis::new(v.millis()))
                 .map(|timeout| {
                     Some(Input::Duration(DurationLiteral::from_confirm_timeout(
                         timeout,
