@@ -55,6 +55,47 @@ fn inserted_text(text: &str, multiline: bool) -> Cow<'_, str> {
     }
 }
 
+/// The marked ranges are derived from the current draft, never stored in it.
+pub(crate) enum StageInk {
+    Plain,
+    Main,
+    Trim,
+    Pattern(gpui::WeakEntity<TextInput>),
+    Filename,
+}
+
+impl StageInk {
+    fn spans(&self, text: &str, cx: &App) -> Vec<Range<usize>> {
+        if text.len() > lensweft_runtime::portable_text::MAX_TEXT_BYTES {
+            return vec![];
+        }
+        match self {
+            Self::Trim => {
+                let start = text.len() - text.trim_start().len();
+                vec![0..start, start + text.trim().len()..text.len()]
+            }
+            Self::Pattern(other) => {
+                let Some(other) = other.upgrade() else {
+                    return vec![];
+                };
+                let part = other.read(cx);
+                if part.is_composing() || part.value().is_empty() {
+                    return vec![];
+                }
+                text.match_indices(part.value())
+                    .map(|(i, m)| i..i + m.len())
+                    .collect()
+            }
+            Self::Filename => text
+                .char_indices()
+                .filter(|(_, c)| c.is_control() || r#"<>:"/\|?*"#.contains(*c))
+                .map(|(i, c)| i..i + c.len_utf8())
+                .collect(),
+            _ => vec![],
+        }
+    }
+}
+
 pub struct TextInput {
     theme: Theme,
     focus_handle: FocusHandle,
@@ -78,7 +119,8 @@ pub struct TextInput {
     /// One line that grows with the text, up to four.
     grows: bool,
     inline_slot: bool,
-    result_name: bool,
+    result_name: Option<crate::style::Family>,
+    stage: Option<StageInk>,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -138,7 +180,8 @@ impl TextInput {
             fit_lines: false,
             grows: false,
             inline_slot: false,
-            result_name: false,
+            result_name: None,
+            stage: None,
             field: None,
             lead: 12.,
             align_start_at_rest: false,
@@ -660,8 +703,12 @@ impl TextInput {
         self.typed_brace = None;
     }
 
-    pub(crate) fn result_name(mut self) -> Self {
-        self.result_name = true;
+    pub(crate) fn stage_ink(&mut self, ink: StageInk) {
+        self.stage = Some(ink);
+    }
+
+    pub(crate) fn result_name(mut self, family: crate::style::Family) -> Self {
+        self.result_name = Some(family);
         self
     }
 
@@ -1085,6 +1132,12 @@ impl Element for TextElement {
             || input.is_composing();
         let cursor = input.cursor_offset();
         let content = input.content.as_ref();
+        let highlights = input
+            .stage
+            .as_ref()
+            .filter(|_| !input.is_composing())
+            .map(|ink| ink.spans(content, cx))
+            .unwrap_or_default();
         // Keep byte offsets in the original literal, including CRLF. Shape
         // only the visible rows and scroll them with the caret.
         let first = if input.multiline {
@@ -1151,6 +1204,37 @@ impl Element for TextElement {
                 .into_iter()
                 .filter(|run| run.len > 0)
                 .collect()
+            } else if !highlights.is_empty() && !content.is_empty() {
+                let tone = input.theme.tone(crate::style::Family::File);
+                let mut runs = Vec::new();
+                let mut last = 0;
+                for range in &highlights {
+                    let a = local(range.start);
+                    let b = local(range.end);
+                    if a >= b {
+                        continue;
+                    }
+                    if a > last {
+                        runs.push(TextRun {
+                            len: a - last,
+                            ..run.clone()
+                        });
+                    }
+                    runs.push(TextRun {
+                        len: b - a,
+                        color: rgb(tone.ink).into(),
+                        background_color: Some(rgb(tone.fill).into()),
+                        ..run.clone()
+                    });
+                    last = b;
+                }
+                if last < display_text.len() {
+                    runs.push(TextRun {
+                        len: display_text.len() - last,
+                        ..run
+                    });
+                }
+                runs
             } else {
                 vec![run]
             };
@@ -1334,15 +1418,25 @@ impl Render for TextInput {
                 self.inline_slot,
                 |el| el.border_0().px_0(),
                 |el| {
-                    el.when(!self.result_name, |el| {
+                    el.when(self.result_name.is_none() && self.stage.is_none(), |el| {
                         el.focus(move |style| theme.typing(style))
                     })
                 },
             )
-            .when(self.result_name, |el| {
+            .when_some(self.stage.as_ref(), |el, ink| {
+                el.bg(rgb(theme.panel))
+                    .border_color(gpui::transparent_black())
+                    .when(!matches!(ink, StageInk::Plain), |el| el.text_size(px(16.)))
+                    .when(
+                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        |el| el.border_color(rgb(theme.focus)),
+                    )
+            })
+            .when_some(self.result_name, |el, family| {
+                let tone = theme.tone(family);
                 el.h(px(28.))
-                    .bg(gpui::rgba((theme.success << 8) | 0x20))
-                    .text_color(rgb(theme.success))
+                    .bg(rgb(tone.fill))
+                    .text_color(rgb(tone.ink))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .border_color(gpui::transparent_black())
                     .when(

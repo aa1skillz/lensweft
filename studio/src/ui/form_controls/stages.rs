@@ -1,6 +1,9 @@
 //! Stage content reads only the current draft. The form retains its controls,
 //! validation, saved binding checks and command transaction.
 use super::*;
+#[path = "instrument.rs"]
+mod instrument;
+pub(super) use instrument::prepare;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
 #[path = "text_change.rs"]
@@ -39,6 +42,7 @@ impl Errors<'_> {
 }
 
 pub(super) fn render(
+    studio: &Studio,
     form: &BindingForm,
     locale: Locale,
     theme: Theme,
@@ -51,8 +55,16 @@ pub(super) fn render(
         refusal,
         theme,
     };
+    let ui = instrument::Instrument {
+        studio,
+        form,
+        locale,
+        t: theme,
+        errors,
+        cx,
+    };
     let view = match stage_for(form.entry.id, form.entry.version) {
-        Stage::TextChange => text_change::render(form, locale, theme, cx),
+        Stage::TextChange => text_change::render(&ui),
         Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
         Stage::Date => {
             let Some(date) = &form.date_stage else {
@@ -62,7 +74,12 @@ pub(super) fn render(
         }
         _ => None,
     };
-    (view, Mounted::default())
+    let mounted = if view.is_some() {
+        instrument::profile(form.entry.id, form.entry.version)
+    } else {
+        Mounted::default()
+    };
+    (view, mounted)
 }
 
 #[test]
@@ -77,10 +94,7 @@ fn every_catalog_input_has_one_owner() {
             let Kind::Action(action) = &profile.kind else {
                 continue;
             };
-            let mounted = match (entry.id, v) {
-                ("date.add", 1) => DATE,
-                _ => Mounted::default(),
-            };
+            let mounted = instrument::profile(entry.id, v);
             for key in mounted.0 {
                 assert_eq!(
                     action

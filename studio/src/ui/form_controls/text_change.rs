@@ -2,7 +2,7 @@
 //! or run a workflow to obtain a sample.
 use super::*;
 use crate::style::Family;
-use gpui::{App, Div, FontWeight, HighlightStyle, StyledText};
+use gpui::{HighlightStyle, StyledText};
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 use std::ops::Range;
 
@@ -74,157 +74,159 @@ fn change(text: &str, rule: Option<(&str, &str)>) -> Option<(Marked, Marked)> {
     Some((before, after))
 }
 
-struct Part<'a> {
-    value: &'a str,
-    earlier: bool,
-    focus: Option<FocusHandle>,
-}
+use super::instrument::*;
+use lensweft_runtime::{portable_text, portable_text_case::TextCaseV1};
 
-impl Part<'_> {
-    fn cell(&self, key: &'static str, theme: Theme) -> Div {
-        let tone = theme.tone(Family::Text);
-        div()
-            .min_w_0()
-            .max_w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .bg(rgb(if self.earlier { tone.fill } else { theme.panel }))
-            .text_color(rgb(if self.earlier { tone.ink } else { theme.ink }))
-            .child(div().truncate().child(self.value.to_owned()))
-            .when_some(self.focus.clone(), |d, focus| {
-                d.cursor_text()
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                        window.focus(&focus, cx);
-                    })
-            })
-            .debug_selector(move || key.into())
-    }
-}
-
-fn stage(
-    source: Part<'_>,
-    rule: Option<[Part<'_>; 2]>,
-    output: &str,
-    locale: Locale,
-    theme: Theme,
-) -> Div {
-    let known = !source.earlier
-        && rule
-            .as_ref()
-            .is_none_or(|parts| parts.iter().all(|p| !p.earlier));
-    let edit = rule.as_ref().map(|[from, to]| (from.value, to.value));
-    let delta = known.then(|| change(source.value, edit)).flatten();
-    let mut body = div()
-        .debug_selector(|| "text-change-preview".into())
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(px(17.))
-        .w_full()
-        .min_w_0();
-    let answer = if let Some((before, after)) = delta {
-        let source_view = div()
-            .w_full()
-            .rounded(px(8.))
-            .px(px(12.))
-            .py(px(10.))
-            .bg(rgb(theme.panel))
-            .text_size(px(16.))
-            .line_height(px(22.))
-            .whitespace_normal()
-            .max_h(px(86.))
-            .overflow_hidden()
-            .when_some(source.focus, |d, focus| {
-                d.cursor_text()
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                        window.focus(&focus, cx)
-                    })
-            })
-            .child(before.view(theme, true));
-        body = body.child(source_view);
-        if after.text.is_empty() {
-            div()
-                .text_color(rgb(theme.muted))
-                .child(locale.label(Msg::Source("Empty text", "Văn bản trống")))
-        } else {
-            div()
-                .min_w_0()
-                .text_size(px(24.))
-                .line_height(px(31.))
-                .max_h(px(93.))
-                .overflow_hidden()
-                .whitespace_normal()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(after.view(theme, false))
-        }
-    } else {
-        body = body.child(source.cell("stage-source", theme));
-        div().min_w_0().truncate().child(output.to_owned())
-    };
-    if let Some([from, to]) = rule {
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(from.cell("stage-find", theme))
-                .child("→")
-                .child(to.cell("stage-replacement", theme)),
-        );
-    }
-    body.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .child(div().text_color(rgb(theme.muted)).child("↳"))
-            .child(answer),
-    )
-}
-
-pub(super) fn render(
-    form: &BindingForm,
-    locale: Locale,
-    theme: Theme,
-    cx: &App,
-) -> Option<AnyElement> {
-    let part = |key: &str| {
-        let row = form
-            .rows
-            .iter()
-            .find(|r| r.field.role == FieldRole::Input && r.field.key == key)?;
-        if let Some((_, name)) = row.selected() {
-            return Some(Part {
-                value: field_anatomy::bare(name),
-                earlier: true,
-                focus: Some(row.focus.clone()),
-            });
-        }
-        let input = row.literal()?;
-        let text = input.read(cx);
-        (!text.is_composing()).then(|| Part {
-            value: text.value(),
-            earlier: false,
-            focus: Some(input.focus_handle(cx)),
-        })
-    };
-    let source = part("text")?;
-    if source.value.is_empty() {
+fn preview(ui: &Instrument<'_, '_>) -> Option<Div> {
+    let id = ui.form.entry.id;
+    let text = ui.text(if id == "text.compare" { "left" } else { "text" })?;
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES {
         return None;
     }
-    let rule = if form.entry.id == "text.replace" {
-        let from = part("from")?;
-        if from.value.is_empty() {
-            return None;
+    let mut marked = Marked::default();
+    match id {
+        "text.trim" => marked.add(text.trim(), false)?,
+        "text.replace" => marked = change(text, Some((ui.text("from")?, ui.text("to")?)))?.1,
+        "text.split" => {
+            let delimiter = ui.text("delimiter")?;
+            if delimiter.is_empty() || delimiter.len() > MAX_TEXT_BYTES {
+                return None;
+            }
+            let parts: Vec<_> = text
+                .split(delimiter)
+                .take(portable_text::MAX_SPLIT_PARTS + 1)
+                .collect();
+            if parts.len() > portable_text::MAX_SPLIT_PARTS {
+                return None;
+            }
+            let mut list = column().gap(px(5.)).pl(px(12.));
+            for (i, part) in parts.iter().take(5).enumerate() {
+                list = list.child(
+                    line()
+                        .child(div().text_color(rgb(ui.t.muted)).child((i + 1).to_string()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if part.is_empty() {
+                                    ui.locale
+                                        .label(Msg::Source("Empty text", "Văn bản trống"))
+                                        .to_owned()
+                                } else {
+                                    part.to_string()
+                                }),
+                        ),
+                );
+            }
+            if parts.len() > 5 {
+                let n = parts.len() - 5;
+                list = list.child(match ui.locale {
+                    Locale::En => format!("and {n} more"),
+                    Locale::Vi => format!("và {n} phần nữa"),
+                });
+            }
+            return Some(list);
         }
-        Some([from, part("to")?])
-    } else {
-        None
-    };
-    let output = form
-        .made_words(cx)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| locale.label(Msg::Source("Text", "Văn bản")).to_owned());
-    Some(stage(source, rule, &output, locale, theme).into_any_element())
+        "text.compare" => {
+            let other = ui.text("right")?;
+            if other.is_empty()
+                || text.len().max(other.len()) > lensweft_catalog::TEXT_COMPARE_MAX_BYTES
+            {
+                return None;
+            }
+            let yes = match ui.text("operator")? {
+                "eq" => text == other,
+                "ne" => text != other,
+                "contains" => text.contains(other),
+                "starts_with" => text.starts_with(other),
+                "ends_with" => text.ends_with(other),
+                _ => return None,
+            };
+            return Some(
+                answer()
+                    .text_color(rgb(ui.t.tone(Family::Logic).ink))
+                    .child(ui.locale.label(if yes {
+                        Msg::Source("Yes", "Có")
+                    } else {
+                        Msg::Source("No", "Không")
+                    })),
+            );
+        }
+        "text.case" | "text.sanitize_filename" => {
+            let result = if id == "text.case" {
+                TextCaseV1::resolve(id, 1)
+                    .ok()?
+                    .execute(text, ui.text("mode")?, || Ok(()))
+                    .ok()?
+            } else {
+                portable_text::preview_filename(text).ok()?
+            };
+            let mut original = text.chars();
+            for c in result.chars() {
+                marked.add(c.encode_utf8(&mut [0; 4]), Some(c) != original.next())?;
+            }
+        }
+        _ => return None,
+    }
+    if marked.text.is_empty() {
+        return Some(
+            div()
+                .pl(px(12.))
+                .text_color(rgb(ui.t.muted))
+                .child(ui.locale.label(Msg::Source("Empty text", "Văn bản trống"))),
+        );
+    }
+    Some(answer().child(marked.view(ui.t, false)))
+}
+
+pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
+    let id = ui.form.entry.id;
+    let mut body = column()
+        .debug_selector(|| "text-change-preview".into())
+        .child(ui.field(if id == "text.compare" { "left" } else { "text" })?);
+    match id {
+        "text.replace" => {
+            body = body.child(
+                line()
+                    .child(ui.field("from")?.flex_1())
+                    .child("→")
+                    .child(ui.field("to")?.flex_1()),
+            )
+        }
+        "text.split" => {
+            body = body.child(
+                line()
+                    .child(ui.locale.label(Msg::Source("Split at", "Tách tại")))
+                    .child(ui.field("delimiter")?.w(px(96.))),
+            )
+        }
+        "text.case" => body = body.child(ui.field("mode")?.w(px(156.))),
+        "text.compare" => {
+            body = body.child(
+                line()
+                    .child(ui.field("operator")?.w(px(146.)))
+                    .child(ui.field("right")?.flex_1()),
+            )
+        }
+        _ => {}
+    }
+    let unknown = ui
+        .form
+        .rows
+        .iter()
+        .any(|r| r.field.role == FieldRole::Input && r.selected().is_some());
+    Some(
+        body.children(if unknown {
+            Some(
+                div()
+                    .pl(px(12.))
+                    .truncate()
+                    .child(format!("→ {}", ui.output())),
+            )
+        } else {
+            preview(ui)
+        })
+        .into_any_element(),
+    )
 }

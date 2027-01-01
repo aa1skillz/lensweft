@@ -7721,6 +7721,7 @@ impl Studio {
                 .for_each(|row| row.start_with_usual(cx));
         }
         form.watch_for_data(window, cx);
+        stages::prepare(&form, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
             for input in form.rows.iter().filter_map(|row| row.input.as_ref()) {
@@ -9246,8 +9247,10 @@ impl Studio {
         let lists = one_field::lists();
         let mut mounted = stages::Mounted::default();
         if lists && !batch {
-            let (view, fields) = stages::render(form, locale, theme, window, cx, refusal);
-            body = body.children(view);
+            let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
+            body = body
+                .when(view.is_some() && !grouped, |el| el.pt_0().gap(px(8.)))
+                .children(view);
             mounted = fields;
         }
         for (i, row) in form.rows.iter().enumerate() {

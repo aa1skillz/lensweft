@@ -46,7 +46,15 @@ pub(crate) enum Stage {
 
 pub(crate) fn stage_for(id: &str, version: u32) -> Stage {
     match (id, version) {
-        ("text.trim" | "text.replace", 1) => Stage::TextChange,
+        (
+            "text.trim"
+            | "text.replace"
+            | "text.case"
+            | "text.compare"
+            | "text.split"
+            | "text.sanitize_filename",
+            1,
+        ) => Stage::TextChange,
         (
             "boolean.and" | "boolean.or" | "boolean.not" | "number.add" | "number.subtract"
             | "number.multiply" | "number.divide" | "number.remainder",
