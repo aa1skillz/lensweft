@@ -26,17 +26,43 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     .unwrap();
     let col = |name: &str| json!({"table_id":"orders","provider_id":"p","schema_id":"s","schema_revision":"r","column_id":name});
     let condition = json!({"match":"all","rows":"keep","rules":[
-        {"column":col("column_p_0000000000000003:Amount"),"compare":{"kind":"number","decimal":".","group":","},"op":"gt","values":[{"kind":"literal","value":"500"}]},
+        {"column":col("column_p_0000000000000003:Amount"),"compare":{"kind":"number","decimal":".","group":","},"op":"gt","values":[{"kind":"variable","id":"minimum"}]},
         {"column":col("column_p_0000000000000001:Customer"),"compare":{"kind":"text","ignore_case":false},"op":"ne","values":[{"kind":"literal","value":"Jo Park"}]}
     ]});
+    let mut variables = vec![
+        json!({"id":"source","name":"Orders file","type":"FilePath","scope":"input"}),
+        json!({"id":"minimum","name":"Minimum order","type":"Integer","scope":"input"}),
+        json!({"id":"orders","name":"Orders","type":"DataTable","scope":"local"}),
+        json!({"id":"big","name":"Big orders","type":"DataTable","scope":"output"}),
+        json!({"id":"row","name":"Order row","type":"Text","scope":"local"}),
+        json!({"id":"receipts","name":"Receipts","type":"List","scope":"output"}),
+    ];
+    let mut cells = Vec::new();
+    for (at, name) in ["Order", "Customer", "Date", "Amount"]
+        .into_iter()
+        .enumerate()
+    {
+        let key = name.to_lowercase();
+        variables.push(json!({"id":key,"name":name,"type":"Text","scope":"local"}));
+        let mut column = col(&format!("column_p_{at:016}:{name}"));
+        column["table_id"] = json!("big");
+        cells.push(json!({"column":column,"item":key}));
+    }
+    // The runner has no append action. Split a real list of expected receipt
+    // names separately from logging the order numbers in the loop.
     let wire = json!({"schema_version":1,"workflow_id":"daily","name":"Daily orders","revision":1,
         "resources":[],"subflows":[],"layout":{"positions":{},"orientation":"horizontal"},
-        "variables":[{"id":"orders","name":"Orders","type":"DataTable","scope":"local"},
-        {"id":"big","name":"Big orders","type":"DataTable","scope":"output"}],
+        "variables":variables,
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
-        "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":csv}}},"outputs":{"table":"orders"}},
+        "inputs":{"path":{"kind":"variable","id":"source"}},"outputs":{"table":"orders"}},
         {"id":"keep","kind":"action","action":"data.filter","version":2,
-        "inputs":{"table":{"kind":"variable","id":"orders"},"condition":{"kind":"literal","value":{"type":"JSON","value":condition}}},"outputs":{"table":"big"}}]});
+        "inputs":{"table":{"kind":"variable","id":"orders"},"condition":{"kind":"literal","value":{"type":"JSON","value":condition}}},"outputs":{"table":"big"}},
+        {"id":"each","kind":"for_each","version":2,"items":"big","item":"row","cells":cells,
+         "body":[{"kind":"action","action":"system.log","version":1,"id":"write",
+            "inputs":{"message":{"kind":"variable","id":"order"}},"outputs":{}}]},
+        {"id":"names","kind":"action","action":"text.split","version":1,
+         "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"A-1002.pdf,A-1006.pdf,A-1007.pdf,A-1009.pdf,A-1011.pdf,A-1012.pdf"}},
+         "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},"outputs":{"parts":"receipts"}}]});
     let file = directory.path().join("Daily orders.lwflow");
     std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
     studio.update_in(cx, |s, w, c| {
@@ -46,29 +72,6 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
         w.focus(&s.focus, c);
     });
     settle(cx);
-    keys(cx, "ctrl-f5");
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    if cx.debug_bounds("run-file-confirm-0").is_some() {
-        click(cx, "run-file-confirm-0");
-    }
-    cx.executor().advance_clock(Duration::from_secs(1));
-    settle(cx);
-    click(cx, "runtime-v1-submit");
-    for _ in 0..200 {
-        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-        cx.executor().advance_clock(Duration::from_millis(40));
-        settle(cx);
-    }
-    studio.read_with(cx, |s, _| {
-        assert_eq!(s.last_report().unwrap().terminal, Terminal::Succeeded)
-    });
-    studio.update_in(cx, |s, w, c| s.show_run_step(&id("keep"), w, c));
-    settle(cx);
-    click(cx, "data-tab");
     let capture = |_name: &str, cx: &mut VisualTestContext| {
         cx.simulate_mouse_move(point(px(30.), px(30.)), None, Default::default());
         for dark in [false, true] {
@@ -87,6 +90,37 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
             }
         }
     };
+    click(cx, "data-tab");
+    capture("before-run", cx);
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    keys(cx, "ctrl-f5");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    click(cx, "runtime-v1-input-minimum");
+    cx.simulate_input("500");
+    settle(cx);
+    click(cx, "run-file-browse-0");
+    cx.simulate_path_prompt_response(|_| Some(csv));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    click(cx, "runtime-v1-submit");
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(40));
+        settle(cx);
+    }
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.last_report().unwrap().terminal, Terminal::Succeeded)
+    });
+    studio.update_in(cx, |s, w, c| s.show_run_step(&id("keep"), w, c));
+    settle(cx);
+    if cx.debug_bounds("data-list").is_none() {
+        click(cx, "data-tab");
+    }
     assert!(cx.debug_bounds("data-item-orders").is_some());
     assert!(cx.debug_bounds("data-detail").is_none());
     capture("panel", cx);
@@ -105,4 +139,16 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
             .undo_depth()),
         0
     );
+
+    keys(cx, "escape");
+    studio.update_in(cx, |s, w, c| s.show_run_step(&id("write"), w, c));
+    settle(cx);
+    capture("inside-loop", cx);
+    look_at(cx, "data-item-orders");
+    keys(cx, "f2");
+    cx.simulate_input("Current orders");
+    settle(cx);
+    keys(cx, "enter");
+    assert!(studio.read_with(cx, |s, _| s.last_run_is_old()));
+    capture("changed", cx);
 }
