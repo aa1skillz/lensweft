@@ -25,7 +25,7 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
         {"column":col("column_p_0000000000000001:Customer"),"compare":{"kind":"text","ignore_case":false},"op":"ne","values":[{"kind":"literal","value":"Jo Park"}]}
     ]});
     let wire = json!({"schema_version":1,"workflow_id":"daily","name":"Daily orders","revision":1,
-        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "resources":[],"subflows":[],"layout":{"positions":{},"orientation":"horizontal"},
         "variables":[{"id":"orders","name":"Orders","type":"DataTable","scope":"local"},
         {"id":"big","name":"Big orders","type":"DataTable","scope":"output"}],
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
@@ -41,7 +41,6 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
         w.focus(&s.focus, c);
     });
     settle(cx);
-    click(cx, "canvas-across");
     keys(cx, "ctrl-f5");
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
