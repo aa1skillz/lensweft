@@ -671,6 +671,8 @@ pub struct Studio {
     bar_height: std::cell::Cell<f32>,
     palette: Option<palette::Palette>,
     home: Option<home::Home>,
+    /// Recent previews while Home is closed.
+    home_facts: HashMap<PathBuf, home::Fact>,
     /// The program has just started: there is no workflow to go back to.
     nothing_open: bool,
     drop_visit: Option<drop_files::Visit>,
@@ -1118,6 +1120,13 @@ impl Studio {
                 if returning.replace(false) {
                     this.check_disk(window, cx);
                     this.refresh_document_connections(cx);
+                    if this.home.is_some()
+                        && this.in_memory.is_none()
+                        && this.subflow_canvas.is_none()
+                        && this.smart_layout_preview.is_none()
+                    {
+                        this.look_at_recents(window, cx);
+                    }
                 }
             } else {
                 returning.set(true);
@@ -1187,6 +1196,7 @@ impl Studio {
             bar_height: std::cell::Cell::new(metrics::BAR),
             palette: None,
             home: None,
+            home_facts: HashMap::new(),
             nothing_open: false,
             drop_visit: None,
             drop_hint: None,
@@ -1688,7 +1698,7 @@ impl Studio {
         }
         self.abandon_open();
         self.subflow_canvas = None;
-        self.home = None;
+        drop(self.take_home());
         self.nothing_open = false;
         self.step_name = None;
         self.unasked = None;
