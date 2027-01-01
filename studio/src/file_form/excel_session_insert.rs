@@ -44,16 +44,16 @@ impl crate::catalog::action_factory::ActionPresentation {
 }
 
 const NO_SESSION: Msg = Msg::Source(
-    "No earlier open Excel session is available at this insertion point.",
-    "Không có phiên Excel đang mở nào trước vị trí chèn này.",
+    "Open an Excel workbook in an earlier step first.",
+    "Hãy mở một tệp Excel ở bước phía trước.",
 );
 const SELECT_SESSION: Msg = Msg::Source(
     "Choose an earlier Excel session.",
     "Chọn một phiên Excel trước đó.",
 );
 const NO_TABLE: Msg = Msg::Source(
-    "No writable DataTable destination",
-    "Không có mục dữ liệu DataTable đích có thể ghi",
+    "There is no value for a table yet",
+    "Chưa có mục dữ liệu cho bảng",
 );
 const EXPLICIT_CLOSE: Msg = Msg::Source("Select Close without saving.", "Chọn Đóng mà không lưu.");
 pub(super) const CLOSE_WITHOUT_SAVING: Msg =

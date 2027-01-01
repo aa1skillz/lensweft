@@ -627,22 +627,24 @@ fn rename_output_field(field: &Field) -> bool {
 }
 
 const FILE_COLLECTION_DESTINATION_REQUIRED: Msg = Msg::Source(
-    "Use a destination not listed among the source paths, at most 1,024 bytes.",
-    "Dùng đường dẫn đích không nằm trong danh sách nguồn, tối đa 1.024 byte.",
+    "Choose a file to save to that is not one of the files you read. A very long path does not work.",
+    "Chọn tệp để lưu khác với các tệp đọc vào. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 const PDF_SPLIT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Use a nonblank source FilePath and a destination FolderPath, each at most 1,024 bytes.",
-    "Nhập đường dẫn tệp nguồn và đường dẫn thư mục đích không để trống, tối đa 1.024 byte mỗi đường dẫn.",
+    "Choose the PDF to split and the folder to save to. A very long path does not work.",
+    "Chọn tệp PDF cần tách và thư mục để lưu. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 const PDF_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Use two different nonblank path strings of at most 1,024 bytes each.",
-    "Nhập hai đường dẫn khác nhau, không để trống và tối đa 1.024 byte mỗi đường dẫn.",
+    "Choose two different files. A very long path does not work.",
+    "Chọn hai tệp khác nhau. Đường dẫn quá dài sẽ không dùng được.",
 );
 
-const CHOOSE_FILE_COLLISION: Msg =
-    Msg::Source("Choose Fail on conflict", "Chọn Báo lỗi khi trùng tên");
+const CHOOSE_FILE_COLLISION: Msg = Msg::Source(
+    "Choose what happens when the file is there",
+    "Chọn cách xử lý khi tệp đã có",
+);
 
 fn requires_reference(field: &Field) -> bool {
     matches!(
@@ -937,13 +939,13 @@ fn file_transfer_output_field(field: &Field) -> bool {
 }
 
 const TRANSFER_DISTINCT_PATHS_REQUIRED: Msg = Msg::Source(
-    "Choose different FilePath bindings for the source and destination.",
-    "Chọn liên kết FilePath khác nhau cho nguồn và đích.",
+    "Choose two different files to read from and to save to.",
+    "Chọn hai tệp khác nhau để đọc và để lưu.",
 );
 
 const NO_WRITABLE_FOLDERPATH_DESTINATION: Msg = Msg::Source(
-    "No writable FolderPath destination",
-    "Không có mục dữ liệu FolderPath đích có thể ghi",
+    "There is no value for a folder yet",
+    "Chưa có mục dữ liệu cho thư mục",
 );
 
 fn mkdir_output_field(field: &Field) -> bool {
@@ -1829,8 +1831,8 @@ impl Row {
     fn missing_destination(&self, locale: Locale) -> &'static str {
         locale.label(if rename_source_field(self.field) {
             Msg::Source(
-                "No FilePath workflow input",
-                "Không có đầu vào FilePath của quy trình",
+                "No file is given to the run yet",
+                "Chưa có tệp nào được đưa vào khi chạy",
             )
         } else if rename_output_field(self.field)
             || pdf_extract_output_field(self.field)
@@ -1841,8 +1843,8 @@ impl Row {
             || excel_create_file_output_field(self.field)
         {
             Msg::Source(
-                "No writable FilePath data item",
-                "Không có mục dữ liệu FilePath có thể ghi",
+                "There is no value for a file path yet",
+                "Chưa có mục dữ liệu cho đường dẫn tệp",
             )
         } else if mkdir_output_field(self.field) || choose_folder_output_field(self.field) {
             NO_WRITABLE_FOLDERPATH_DESTINATION
@@ -1852,8 +1854,8 @@ impl Row {
             Msg::NoBoolean
         } else if self.field.ty == FieldType::Integer {
             Msg::Source(
-                "No writable Integer data item",
-                "Không có mục dữ liệu Integer có thể ghi",
+                "There is no value for a whole number yet",
+                "Chưa có mục dữ liệu cho số nguyên",
             )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
@@ -1933,25 +1935,22 @@ impl Row {
                             || excel_create_file_output_field(self.field)
                         {
                             Msg::Source(
-                                "Choose a FilePath destination",
-                                "Chọn mục dữ liệu FilePath đích",
+                                "Choose where to keep the file path",
+                                "Chọn nơi giữ đường dẫn tệp",
                             )
                         } else if mkdir_output_field(self.field)
                             || choose_folder_output_field(self.field)
                         {
                             Msg::Source(
-                                "Choose a FolderPath destination",
-                                "Chọn mục dữ liệu FolderPath đích",
+                                "Choose where to keep the folder path",
+                                "Chọn nơi giữ đường dẫn thư mục",
                             )
                         } else if self.field.ty == FieldType::Record {
                             Msg::FormVariable
                         } else if self.field.ty == FieldType::Boolean {
                             Msg::SelectBoolean
                         } else if self.field.ty == FieldType::Integer {
-                            Msg::Source(
-                                "Choose an Integer destination",
-                                "Chọn mục dữ liệu Integer đích",
-                            )
+                            Msg::Source("Choose where to keep the number", "Chọn nơi giữ số")
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
@@ -2038,8 +2037,8 @@ impl Row {
                         && matches!(&value, Some(Input::FilePath(raw)) if !lensweft_editor::excel_create_file_path_valid(raw))
                     {
                         return Err(locale.label(Msg::Source(
-                            "Enter a nonblank FilePath of at most 1024 UTF-8 bytes.",
-                            "Nhập FilePath không để trống và dài tối đa 1024 byte UTF-8.",
+                            "Enter a file path. A very long one does not work.",
+                            "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
                         )));
                     }
                     if std::ptr::eq(sheet, self.field)
@@ -3246,12 +3245,12 @@ impl BindingForm {
         }
         let guidance = match (&row.field.role, row.field.key, &row.field.ty) {
             (FieldRole::Input, "table", FieldType::DataTable) => Msg::Source(
-                "Table: add a DataTable in Data → Workflow input (Esc to close).",
-                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a table in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bảng ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             ),
             (FieldRole::Input, "key", FieldType::Record) => Msg::Source(
-                "Key: add a Record in Data → Workflow input (Esc to close).",
-                "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a record in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             ),
             _ => return None,
         };
@@ -5217,8 +5216,8 @@ impl BindingForm {
                 {
                     self.reveal_row(index);
                     locale.label(Msg::Source(
-                        "Values: add a Record in Data → Workflow input (Esc to close).",
-                        "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                        "Add a record in Data first, under Workflow input. Esc closes this form.",
+                        "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
                     ))
                 } else {
                     error
@@ -5805,8 +5804,8 @@ impl BindingForm {
                 )
                 .ok_or_else(|| {
                     let msg = Msg::Source(
-                        "Enter a file name of at most 255 bytes, without folders or control characters.",
-                        "Nhập tên tệp tối đa 255 byte, không kèm thư mục hoặc ký tự điều khiển.",
+                        "Enter only the file name, without folders. A very long name does not work.",
+                        "Chỉ nhập tên tệp, không kèm thư mục. Tên quá dài sẽ không dùng được.",
                     );
                     if let Some(input) = name.literal() {
                         window.focus(&input.focus_handle(cx), cx);
@@ -5855,8 +5854,8 @@ impl BindingForm {
                 )
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Use a nonblank message of up to 8,192 bytes or an existing Text workflow input.",
-                        "Dùng nội dung không trống dài tối đa 8.192 byte hoặc đầu vào Text hiện có của quy trình.",
+                        "Enter a message, or take a text that is given to the run.",
+                        "Nhập nội dung, hoặc lấy một văn bản được đưa vào khi chạy.",
                     ))
                 })?;
             draft.insert_action(target, action)?;
@@ -5963,8 +5962,8 @@ impl BindingForm {
                 .prepare_business_insert([code.field, message.field], bindings, &draft.values())
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Check the Business exception code and message bindings.",
-                        "Kiểm tra liên kết mã và thông báo ngoại lệ nghiệp vụ.",
+                        "Check the code and the message.",
+                        "Hãy kiểm tra mã và nội dung.",
                     ))
                 })?;
             draft.insert_action(target, action).map_err(|_| stale)?;
@@ -6025,8 +6024,8 @@ impl BindingForm {
                 .prepare_notify_insertion([title.field, message.field], bindings, &draft.values())
                 .ok_or_else(|| {
                     locale.label(Msg::Source(
-                        "Check the notification title and message bindings.",
-                        "Kiểm tra liên kết tiêu đề và nội dung thông báo.",
+                        "Check the title and the message.",
+                        "Hãy kiểm tra tiêu đề và nội dung.",
                     ))
                 })?;
             draft.insert_opaque_system_text(target, action, locale)?;
@@ -8497,25 +8496,13 @@ impl Studio {
                     .when(browse_offer, |view| {
                         let label =
                             locale.label(if filter.has_earlier_outputs && filter.browse_all {
-                                Msg::Source(
-                                    "Hide eligible sources · Alt+↓",
-                                    "Ẩn nguồn phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Hide the list · Alt+↓", "Ẩn danh sách · Alt+↓")
                             } else if filter.has_earlier_outputs {
-                                Msg::Source(
-                                    "Browse eligible sources · Alt+↓",
-                                    "Duyệt nguồn phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Show the list · Alt+↓", "Hiện danh sách · Alt+↓")
                             } else if filter.browse_all {
-                                Msg::Source(
-                                    "Hide eligible inputs · Alt+↓",
-                                    "Ẩn đầu vào phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Hide the list · Alt+↓", "Ẩn danh sách · Alt+↓")
                             } else {
-                                Msg::Source(
-                                    "Browse eligible inputs · Alt+↓",
-                                    "Duyệt đầu vào phù hợp · Alt+↓",
-                                )
+                                Msg::Source("Show the list · Alt+↓", "Hiện danh sách · Alt+↓")
                             });
                         let caption = locale.label(if filter.browse_all {
                             Msg::Source("Hide", "Ẩn")
@@ -9222,8 +9209,8 @@ impl Studio {
                 .is_some_and(|(id, _)| form.saved_text_destination(row) == Some(id))
         });
         let prior_warning = prior_warning.then_some(locale.label(Msg::Source(
-            "The staged source is no longer eligible for this destination. Choose a different source or destination, or use Value. Nothing has been applied.",
-            "Nguồn đã chọn không còn phù hợp với mục dữ liệu đích này. Chọn nguồn hoặc mục dữ liệu đích khác, hoặc dùng Giá trị. Chưa áp dụng thay đổi.",
+            "This data can no longer go into that result. Choose other data or another result, or type the value. Nothing is changed yet.",
+            "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
         for (i, row) in form.rows.iter().enumerate() {
@@ -10254,10 +10241,7 @@ impl Studio {
                 line = line.child(switch);
             }
             if let Some(painted) = clear_range {
-                let label = locale.label(Msg::Source(
-                    "Clear binding (Unset)",
-                    "Bỏ liên kết (Chưa đặt)",
-                ));
+                let label = locale.label(Msg::Source("Clear", "Xóa"));
                 let reason = locale.label(Msg::Source(
                     "Stage an omitted Range, not empty Text. Apply commits; Cancel discards. Switch back to recover the draft. Alt+Delete from the source mode.",
                     "Đặt Vùng thành chưa đặt, không phải Text rỗng. Áp dụng để lưu; Hủy để bỏ qua. Chuyển lại để khôi phục bản nhập. Alt+Delete từ chế độ nguồn.",
@@ -10442,8 +10426,8 @@ impl Studio {
                 && let Some(pin) = DraftPin::current(self)
             {
                 let title = locale.label(Msg::Source(
-                    "View Record declaration",
-                    "Xem khai báo Record",
+                    "Show what the record holds",
+                    "Xem bản ghi gồm những gì",
                 ));
                 let click = focus.clone();
                 let keyboard = focus.clone();

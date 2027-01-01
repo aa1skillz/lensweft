@@ -215,7 +215,7 @@ const INPUTS: &[Words] = words! {
     "http.request" "path": "Path" / "Đường dẫn trên máy chủ", "/orders?status=open" / "/orders?status=open";
     "http.request" "connection": "Connection" / "Kết nối";
     "http.request" "timeout": "Wait at most (seconds)" / "Chờ tối đa (giây)", "30" / "30";
-    "http.request" "projection": "How the answer becomes rows" / "Cách câu trả lời thành dòng";
+    "http.request" "projection": "How the answer becomes rows" / "Cách câu trả lời thành hàng";
     "data.map_columns" "table": "Table" / "Bảng";
     "data.map_columns" "mapping": "New column names" / "Tên cột mới";
     "data.lookup" "table": "Table" / "Bảng";
@@ -286,8 +286,8 @@ const TITLES: &[(&str, Msg)] = &[
     ("list.slice", Msg::Source("Take part of a list", "Lấy một phần danh sách")),
     ("list.reverse", Msg::Source("Turn a list around", "Đảo ngược danh sách")),
     ("var.set", Msg::Source("Set a value", "Đặt giá trị")),
-    ("data.map_columns", Msg::Source("Rename columns", "Đổi tên cột")),
-    ("data.lookup", Msg::Source("Find a row in a table", "Tìm một dòng trong bảng")),
+    ("data.map_columns", Msg::Source("Change columns", "Đổi các cột")),
+    ("data.lookup", Msg::Source("Find a row in a table", "Tìm một hàng trong bảng")),
     ("data.parse_json", Msg::Source("Read JSON text", "Đọc văn bản JSON")),
     ("data.extract_json", Msg::Source("Take a value out of JSON", "Lấy giá trị từ JSON")),
 ];

@@ -672,8 +672,8 @@ impl Batch {
                 ),
                 DraftEditError::Edit(EditError::InvalidBinding | EditError::InvalidScope) => {
                     Msg::Source(
-                        "This binding is not valid for all selected steps. Check the value and data item scope.",
-                        "Liên kết không hợp lệ cho tất cả các bước đã chọn. Kiểm tra giá trị và phạm vi mục dữ liệu.",
+                        "This does not fit every chosen step. Check the value, and where its data is made.",
+                        "Giá trị này không hợp với mọi bước đã chọn. Hãy kiểm tra giá trị và nơi tạo ra dữ liệu.",
                     )
                 }
                 _ => Msg::Source(

@@ -447,8 +447,8 @@ impl Manager {
 impl Edit {
     fn prepare(&self, cx: &mut App) -> Result<Change, Msg> {
         let invalid_name = Msg::Source(
-            "Enter a connection name up to 128 bytes.",
-            "Nhập tên kết nối tối đa 128 byte.",
+            "Enter a name for the connection. A very long one does not work.",
+            "Nhập tên cho kết nối. Tên quá dài sẽ không dùng được.",
         );
         let invalid_value = Msg::Source(
             "Enter a valid sign-in value.",

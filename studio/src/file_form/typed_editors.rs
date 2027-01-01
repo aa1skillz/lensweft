@@ -250,13 +250,13 @@ pub(super) const PDF_PAGE_LINES_REQUIRED: Msg = Msg::Source(
 );
 
 const BOUNDED_FILE_PATH_REQUIRED: Msg = Msg::Source(
-    "Enter a nonblank file path of at most 1,024 bytes.",
-    "Nhập đường dẫn tệp không để trống và tối đa 1.024 byte.",
+    "Enter a file path. A very long one does not work.",
+    "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 pub(super) const PDF_FOLDER_REQUIRED: Msg = Msg::Source(
-    "Enter a nonblank folder path of at most 1,024 bytes.",
-    "Nhập đường dẫn thư mục không để trống và tối đa 1.024 byte.",
+    "Enter a folder path. A very long one does not work.",
+    "Nhập đường dẫn thư mục. Đường dẫn quá dài sẽ không dùng được.",
 );
 
 /// This is a display notation only: the Editor owns typed List validation and wire.

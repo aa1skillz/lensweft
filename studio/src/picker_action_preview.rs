@@ -1535,7 +1535,7 @@ mod tests {
                 720.,
                 false,
                 "Close workbook",
-                "No earlier open Excel session is available at this insertion point.",
+                "Open an Excel workbook in an earlier step first.",
             ),
             (
                 Locale::Vi,
@@ -1543,7 +1543,7 @@ mod tests {
                 320.,
                 true,
                 "Đóng sổ làm việc",
-                "Không có phiên Excel đang mở nào trước vị trí chèn này.",
+                "Hãy mở một tệp Excel ở bước phía trước.",
             ),
         ] {
             let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
@@ -2313,7 +2313,7 @@ mod edit_search_tests {
 
     #[gpui::test]
     fn picker_same_visit_trim_retires_a_refusal_but_preserves_apply_error(cx: &mut TestAppContext) {
-        const REFUSAL: &str = "No earlier open Excel session is available at this insertion point.";
+        const REFUSAL: &str = "Open an Excel workbook in an earlier step first.";
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);

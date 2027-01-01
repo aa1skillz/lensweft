@@ -14,7 +14,7 @@ enum EditKind {
 impl EditKind {
     fn title(self, locale: Locale) -> &'static str {
         locale.label(match self {
-            Self::Json => Msg::Source("Edit JSON literal", "Sửa giá trị JSON"),
+            Self::Json => Msg::Source("Edit JSON", "Sửa JSON"),
             Self::Path => Msg::Source("Edit JSON path", "Sửa đường dẫn JSON"),
         })
     }

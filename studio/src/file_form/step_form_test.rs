@@ -176,9 +176,13 @@ fn a_brace_or_alt_b_in_a_text_field_chooses_data(app: &mut TestAppContext) {
             text.map(|text| text.read(c).value().to_owned())
         });
         // In the middle of a text it is a character as any other.
-        let kept = (!data).then(|| format!("{typed}{keys}"));
-        assert_eq!(text, kept, "{typed:?} then {keys}");
-        cx.simulate_keystrokes("escape escape");
+        let kept = match data {
+            true => String::new(),
+            false => format!("{typed}{keys}"),
+        };
+        assert_eq!(text, Some(kept), "{typed:?} then {keys}");
+        assert_eq!(form(&studio, cx, |form, _| form.list_open()), data);
+        cx.simulate_keystrokes("escape escape escape");
         frame(cx);
     }
 }

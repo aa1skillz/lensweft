@@ -4288,8 +4288,8 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
         assert_eq!(
             s.picker.as_ref().unwrap().error,
             Some(s.locale.label(Msg::Source(
-                "Values: add a Record in Data → Workflow input (Esc to close).",
-                "Giá trị: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
+                "Add a record in Data first, under Workflow input. Esc closes this form.",
+                "Hãy thêm một bản ghi ở Dữ liệu, mục Đầu vào quy trình, trước. Esc để đóng.",
             )))
         );
     });
@@ -8404,8 +8404,8 @@ fn assert_bounded_archive_pdf_file_path_retry(
         assert_eq!(
             s.picker.as_ref().unwrap().error,
             Some(s.locale.label(Msg::Source(
-                "Enter a nonblank file path of at most 1,024 bytes.",
-                "Nhập đường dẫn tệp không để trống và tối đa 1.024 byte.",
+                "Enter a file path. A very long one does not work.",
+                "Nhập đường dẫn tệp. Đường dẫn quá dài sẽ không dùng được.",
             )))
         );
     });
@@ -23624,8 +23624,8 @@ fn file_copy_factory_explicit_fail_round_trips_without_copying(app: &mut TestApp
             assert_eq!(
                 studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|p| p.error)),
                 Some(locale.label(Msg::Source(
-                    "Choose different FilePath bindings for the source and destination.",
-                    "Chọn liên kết FilePath khác nhau cho nguồn và đích.",
+                    "Choose two different files to read from and to save to.",
+                    "Chọn hai tệp khác nhau để đọc và để lưu.",
                 )))
             );
             activate(cx, 1, "file-copy-target-choice");
@@ -26197,7 +26197,7 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
         );
     });
     click(cx, "commit-insert");
-    assert_choose_file_picker_alert(&studio, cx, "Choose a FilePath destination");
+    assert_choose_file_picker_alert(&studio, cx, "Choose where to keep the file path");
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     click(cx, "cancel-insert");
@@ -27232,7 +27232,7 @@ fn inert_choose_folder_existing_output_roundtrips_and_wrong_scope_makes_a_value(
     click(cx, "library-system.choose_folder");
     says_only_that_it_cannot_run(&studio, cx);
     click(cx, "commit-insert");
-    assert_choose_file_picker_alert(&studio, cx, "Chọn mục dữ liệu FolderPath đích");
+    assert_choose_file_picker_alert(&studio, cx, "Chọn nơi giữ đường dẫn thư mục");
     assert_eq!(snapshot(&studio, cx), before);
     click(cx, "resource-choice-destination");
     assert!(
@@ -30269,8 +30269,8 @@ fn r4_saved_worksheet_refusal_follows_exact_field_and_retires_only_on_repair(
         assert!(cx.debug_bounds("configuration-refusal-0").is_none());
         click(cx, "commit-insert");
         let reason = locale.label(Msg::Source(
-            "Enter a nonblank worksheet name.",
-            "Nhập tên trang tính không để trống.",
+            "Enter the name of a worksheet.",
+            "Nhập tên trang tính.",
         ));
         let check_refusal = |cx: &mut VisualTestContext| {
             for _ in 0..2 {

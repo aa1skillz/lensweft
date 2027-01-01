@@ -266,8 +266,8 @@ fn refuse_after_close(
     search_picker(studio, cx, action);
     click(cx, offer);
     let reason = match locale {
-        Locale::En => "No earlier open Excel session is available at this insertion point.",
-        Locale::Vi => "Không có phiên Excel đang mở nào trước vị trí chèn này.",
+        Locale::En => "Open an Excel workbook in an earlier step first.",
+        Locale::Vi => "Hãy mở một tệp Excel ở bước phía trước.",
     };
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().expect("refused offer remains in Search");

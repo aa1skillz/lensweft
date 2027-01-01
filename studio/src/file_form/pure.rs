@@ -301,8 +301,8 @@ impl BindingForm {
             && lensweft_editor::workflow::json_pointer::JsonPointer::parse(raw).is_err()
         {
             return Err(locale.label(Msg::Source(
-                "Enter a valid JSON Pointer, e.g. /name.",
-                "Nhập con trỏ JSON hợp lệ, ví dụ /name.",
+                "Enter where the value is, like /name or /lines/0/price.",
+                "Nhập vị trí của giá trị, ví dụ /name hoặc /lines/0/price.",
             )));
         }
         if let Some(recipe) = lensweft_editor::recipe::find(self.entry.id, self.entry.version) {
@@ -356,8 +356,8 @@ impl BindingForm {
                 }
                 Input::Text(text) if text.len() > MAX_LIST_TEXT_BYTES => {
                     return Err(locale.label(Msg::Source(
-                        "Use at most 8192 UTF-8 bytes.",
-                        "Nhập tối đa 8192 byte UTF-8.",
+                        "This text is too long.",
+                        "Văn bản này quá dài.",
                     )));
                 }
                 _ => {}

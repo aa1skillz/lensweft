@@ -26,7 +26,7 @@ const NEW_NAME: Msg = Msg::Source("New name", "Tên mới");
 const GIVEN_NUMBER: Msg = Msg::Source("A number", "Một số");
 const PLAIN: CellCompare = CellCompare::Number(NumberFormat::PLAIN);
 
-pub(super) const NAME: Msg = Msg::Source("Map columns", "Ánh xạ cột");
+pub(super) const NAME: Msg = Msg::Source("Change columns", "Đổi các cột");
 pub(super) const GIVES: [Gives; 1] = [Gives {
     label: Msg::Source("Name for the result", "Tên của kết quả"),
     name: Msg::Source("New columns", "Cột mới"),

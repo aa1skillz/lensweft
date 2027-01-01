@@ -3274,8 +3274,8 @@ impl Studio {
             })
             .when(declared_extract, |dialog| {
                 let label = self.locale.label(Msg::Source(
-                    "Extract JSON value saves its result here. The value is not shown.",
-                    "Bước Trích xuất giá trị JSON lưu kết quả vào đây. Giá trị không được hiện.",
+                    "A step that takes a value out of JSON saves it here. The value is not shown.",
+                    "Bước Lấy giá trị từ JSON lưu kết quả vào đây. Giá trị không được hiện.",
                 ));
                 dialog.child(
                     div()

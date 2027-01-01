@@ -3153,8 +3153,8 @@ mod tests {
         // This is the shared generic Properties/Debugger/Lens boundary, not just a caption.
         assert!(binding_entry(&parsed).is_none());
         for (query, locale, title, destination) in [
-            ("Parse JSON", Locale::En, "Parse JSON", "JSON destination"),
-            ("phan tich json", Locale::Vi, "Phân tích JSON", "Đích JSON"),
+            ("Parse JSON", Locale::En, "Read JSON text", "Result"),
+            ("phan tich json", Locale::Vi, "Đọc văn bản JSON", "Kết quả"),
         ] {
             let found = Filter {
                 locale,

@@ -1240,8 +1240,8 @@ mod tests {
     #[test]
     fn date_format_insertion_offer_uses_existing_calendar_mask_in_both_locales() {
         for (locale, term, title) in [
-            (Locale::En, "Format date", "Format date"),
-            (Locale::Vi, "dinh dang ngay", "Định dạng ngày"),
+            (Locale::En, "Format date", "Turn a date into text"),
+            (Locale::Vi, "dinh dang ngay", "Đổi ngày thành văn bản"),
         ] {
             let filter = Filter {
                 locale,
