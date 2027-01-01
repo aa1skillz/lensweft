@@ -1299,6 +1299,11 @@ fn with_ready_results(cx: &mut VisualTestContext, open: impl FnOnce(&mut VisualT
     one_field_at_a_time::turn_off();
     open(cx);
     one_field_at_a_time::turn_on();
+    // The form is drawn in the other way from now on.
+    cx.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
 }
 
 #[cfg(debug_assertions)]
@@ -17244,7 +17249,7 @@ fn factory_date_add_historical_day_route_picker_library_reopen_undo_in_memory(
                 let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 let place =
                     studio.read_with(c, |s, _| s.library_place(s.document.editable().unwrap()));
-                let title = format!("Tính ngày. {place}");
+                let title = format!("Cộng ngày. {place}");
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == title
                 }));
@@ -26046,8 +26051,7 @@ fn inert_choose_file_preserves_omission_empty_opaque_text_and_exact_filter_refer
     with_ready_results(cx, |cx| open_inert_choose_file(&studio, cx));
     makes_a_value_for(&studio, cx, &unchanged);
     assert!(!cx.did_prompt_for_paths());
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    click(cx, "cancel-insert");
 
     let seed = resource_choice_seed(true);
     let raw = "  opaque/Đo\u{301}t\t*\n  ";

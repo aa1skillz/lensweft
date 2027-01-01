@@ -309,7 +309,7 @@ pub(crate) fn label(id: &str, field: &Field) -> Option<Msg> {
 }
 
 /// Shown in the empty field. Never the label again.
-pub(crate) fn example(id: &str, field: &Field) -> Example {
+pub fn example(id: &str, field: &Field) -> Example {
     find(id, field)?.example
 }
 

@@ -25,7 +25,7 @@ pub(crate) mod action_factory;
 #[path = "catalog/pure.rs"]
 mod pure;
 #[path = "catalog/words.rs"]
-pub(crate) mod words;
+pub mod words;
 pub(crate) use lensweft_editor::workflow::excel_session::excel_session_v1_fields;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -627,9 +627,9 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
     ]
 });
 
-pub(crate) const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
+pub const MONTH_BOUNDARIES: [MonthBoundary; 2] = [MonthBoundary::Start, MonthBoundary::End];
 
-pub(crate) fn month_boundary_field(field: &Field) -> bool {
+pub fn month_boundary_field(field: &Field) -> bool {
     matches!(
         (&field.role, field.key, &field.ty, field.required, &field.choices),
         (Role::Input, "which", FieldType::Text, true, Choices::Known(values))
@@ -1359,7 +1359,7 @@ pub(crate) fn csv_write_v1_fields() -> Option<[&'static Field; 4]> {
     Some([table, path, collision, file])
 }
 
-pub(crate) const WAIT_MILLISECONDS_LABEL: Msg = Msg::Source("Duration (ms)", "Thời lượng (ms)");
+pub const WAIT_MILLISECONDS_LABEL: Msg = Msg::Source("Duration (ms)", "Thời lượng (ms)");
 
 pub(crate) fn wait_v2_authoring_field() -> Option<&'static Field> {
     let descriptor = resolve(SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION)).ok()?;
@@ -1469,7 +1469,7 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
     Some([path, record])
 }
 
-pub(crate) fn http_fields(version: u32) -> &'static [Field] {
+pub fn http_fields(version: u32) -> &'static [Field] {
     let entry =
         resolve(lensweft_catalog::HTTP_REQUEST_ID, Some(version)).expect("HTTP GET descriptor");
     let Kind::Action(action) = &entry.kind else {
@@ -2101,10 +2101,15 @@ impl Entry {
             } else {
                 &path
             };
+        // The name of the catalog still finds an action that is called
+        // something plainer here.
+        let known = lensweft_catalog::lookup(self.id);
+        let known = known.map_or([""; 2], |entry| [entry.title.en, entry.title.vi]);
         let index = fold_search(&format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             self.id,
             self.title.search_text(),
+            known.join(" "),
             leaf_path,
             self.terms.join(" ")
         ));
