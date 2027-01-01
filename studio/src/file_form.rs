@@ -9244,11 +9244,14 @@ impl Studio {
             "Dữ liệu này không còn dùng được cho kết quả đó. Chọn dữ liệu khác hoặc kết quả khác, hoặc tự nhập. Chưa có gì thay đổi.",
         )));
         let lists = one_field::lists();
+        let mut mounted = stages::Mounted::default();
         if lists && !batch {
-            body = body.children(stages::render(form, locale, theme, window, cx));
+            let (view, fields) = stages::render(form, locale, theme, window, cx, refusal);
+            body = body.children(view);
+            mounted = fields;
         }
         for (i, row) in form.rows.iter().enumerate() {
-            if form.date_stage.is_some() && i < 3 {
+            if mounted.mounts(row.field) {
                 continue;
             }
             let offered = match lists {

@@ -7,19 +7,103 @@ mod scalar_stage;
 mod text_change;
 use crate::ui::form_controls::{Stage, stage_for};
 
+/// Only inputs actually represented by the returned view leave the row loop.
+/// The same key may also name an output (e.g. text.trim).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Mounted(&'static [&'static str]);
+
+impl Mounted {
+    pub(super) fn mounts(self, field: &Field) -> bool {
+        field.role == FieldRole::Input && self.0.contains(&field.key)
+    }
+}
+
+const DATE: Mounted = Mounted(&["value", "amount", "unit"]);
+
+#[derive(Clone, Copy)]
+struct Errors<'a> {
+    form: &'a BindingForm,
+    refusal: Option<(usize, &'static str)>,
+    theme: Theme,
+}
+
+impl Errors<'_> {
+    fn at(self, key: &str) -> Option<AnyElement> {
+        let (index, reason) = self.refusal?;
+        let field = self.form.rows.get(index)?.field;
+        (field.role == FieldRole::Input && field.key == key).then(|| {
+            inline_configuration_refusal::field_refusal(index, reason, self.theme)
+                .into_any_element()
+        })
+    }
+}
+
 pub(super) fn render(
     form: &BindingForm,
     locale: Locale,
     theme: Theme,
     window: &Window,
     cx: &Context<Studio>,
-) -> Option<AnyElement> {
-    match stage_for(form.entry.id, form.entry.version) {
+    refusal: Option<(usize, &'static str)>,
+) -> (Option<AnyElement>, Mounted) {
+    let errors = Errors {
+        form,
+        refusal,
+        theme,
+    };
+    let view = match stage_for(form.entry.id, form.entry.version) {
         Stage::TextChange => text_change::render(form, locale, theme, cx),
         Stage::Scalar => scalar_stage::render(form, locale, theme, cx),
-        Stage::Date => Some(form.date_stage.as_ref()?.view(locale, theme, window, cx)),
+        Stage::Date => {
+            let Some(date) = &form.date_stage else {
+                return (None, Mounted::default());
+            };
+            return (Some(date.view(locale, theme, window, cx, errors)), DATE);
+        }
         _ => None,
+    };
+    (view, Mounted::default())
+}
+
+#[test]
+fn every_catalog_input_has_one_owner() {
+    use lensweft_catalog::{ENTRIES, Kind, resolve};
+    let mut checked = 0;
+    for entry in ENTRIES {
+        for v in 1..=3 {
+            let Ok(profile) = resolve(entry.id, Some(v)) else {
+                continue;
+            };
+            let Kind::Action(action) = &profile.kind else {
+                continue;
+            };
+            let mounted = match (entry.id, v) {
+                ("date.add", 1) => DATE,
+                _ => Mounted::default(),
+            };
+            for key in mounted.0 {
+                assert_eq!(
+                    action
+                        .fields
+                        .iter()
+                        .filter(|f| f.role == FieldRole::Input && f.key == *key)
+                        .count(),
+                    1
+                );
+            }
+            for field in action.fields {
+                let stage_count = mounted
+                    .0
+                    .iter()
+                    .filter(|&&key| key == field.key && field.role == FieldRole::Input)
+                    .count();
+                let rows = usize::from(!mounted.mounts(field));
+                assert_eq!(stage_count + rows, 1, "{}@{v}.{}", entry.id, field.key);
+                checked += usize::from(field.role == FieldRole::Input);
+            }
+        }
     }
+    assert!(checked > 400);
 }
 use crate::ui::form_controls::field::{Draft as FieldDraft, Field as Spec, FieldEditor, Literal};
 use gpui_component::{
@@ -149,6 +233,7 @@ impl DateStage {
         theme: Theme,
         window: &Window,
         cx: &Context<Studio>,
+        errors: Errors<'_>,
     ) -> AnyElement {
         let day = Day::from_wire(self.day.read(cx).value());
         let amount = self.amount.read(cx).value().parse::<i64>().ok();
@@ -216,6 +301,7 @@ impl DateStage {
                     .child(div().text_color(rgb(theme.muted)).child("→"))
                     .child(date_pair(result, true, locale, theme)),
             )
+            .children(errors.at("value"))
             .when_some(day, |root, start| {
                 root.child(self.weeks(start, result.unwrap_or(start), locale, theme))
             })
@@ -260,6 +346,8 @@ impl DateStage {
                             })
                     })),
             )
+            .children(errors.at("amount"))
+            .children(errors.at("unit"))
             .into_any_element()
     }
 
@@ -433,12 +521,7 @@ fn mounted_date_stage(app: &mut gpui::TestAppContext) {
     studio.update_in(cx, |s, w, c| {
         s.home = None;
         s.locale = Locale::En;
-        s.replace_document(
-            Document::Editable(Box::new(Draft::new(flow))),
-            "",
-            w,
-            c,
-        );
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
         w.activate_window();
         c.notify();
     });
