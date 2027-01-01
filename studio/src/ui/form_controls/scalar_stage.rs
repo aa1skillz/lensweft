@@ -4,6 +4,31 @@ use super::instrument::*;
 use super::*;
 use lensweft_editor::scalar_ops::{ScalarLiteralRefusal as Refusal, ScalarOperation as Op};
 
+/// Freeze the scale for the gesture. Dropping outside the strip leaves the
+/// draft untouched, and a new form cannot receive a drag from an old editor.
+struct BoundDrag {
+    input: Entity<TextInput>,
+    low: i64,
+    high: i64,
+    next: Rc<std::cell::Cell<i64>>,
+}
+struct BoundLabel(Rc<std::cell::Cell<i64>>, Theme);
+impl gpui::Render for BoundLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .p_1()
+            .bg(rgb(self.1.panel))
+            .text_color(rgb(self.1.ink))
+            .child(self.0.get().to_string())
+    }
+}
+fn at_position(left: i64, right: i64, fraction: f32) -> i64 {
+    // Interpolate in i128, including the entire signed range.
+    let part = (fraction.clamp(0., 1.) * 1_000_000.).round() as i128;
+    (left as i128 + ((right as i128 - left as i128) * part + 500_000) / 1_000_000) as i64
+}
+
 #[derive(Debug, PartialEq)]
 enum Answer {
     Number(i64, Option<i64>),
@@ -145,45 +170,97 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
             let start = *lo.min(v) as i128;
             let span = (*hi.max(v) as i128 - start).max(1) as f32;
             let pos = |n: i64| 0.03 + 0.94 * (n as i128 - start) as f32 / span;
-            let handle = |n| {
-                div()
-                    .absolute()
-                    .left(gpui::relative(pos(n)))
-                    .ml(px(-6.))
-                    .top(px(-5.))
-                    .size(px(13.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(t.accent))
-                    .bg(rgb(t.panel))
+            let left = *lo.min(v);
+            let right = *hi.max(v);
+            let handle = |key: &'static str, n: i64, low: i64, high: i64| -> Option<_> {
+                let input = ui.row(key)?.1.literal()?.clone();
+                let drag = BoundDrag {
+                    input,
+                    low,
+                    high,
+                    next: Rc::new(std::cell::Cell::new(n)),
+                };
+                Some(
+                    div()
+                        .id(key)
+                        .cursor_pointer()
+                        .on_drag(drag, move |drag, _, _, c| {
+                            c.new(|_| BoundLabel(drag.next.clone(), t))
+                        })
+                        .absolute()
+                        .left(gpui::relative(pos(n)))
+                        .ml(px(-6.))
+                        .top(px(-5.))
+                        .size(px(13.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(rgb(t.accent))
+                        .bg(rgb(t.panel)),
+                )
             };
+            let strip = div()
+                .id("limit-strip")
+                .relative()
+                .h(px(28.))
+                .on_drag_move(move |e: &gpui::DragMoveEvent<BoundDrag>, _, c| {
+                    let drag = e.drag(c);
+                    let x = (e.event.position.x - e.bounds.left()) / e.bounds.size.width;
+                    let n = at_position(left, right, (x - 0.03) / 0.94);
+                    drag.next.set(n.clamp(drag.low, drag.high));
+                })
+                .on_drop(ui.cx.listener(|s, drag: &BoundDrag, w, c| {
+                    use gpui::EntityInputHandler;
+                    let Some(Phase::Bindings(f)) = s.picker.as_ref().map(|p| &p.phase) else {
+                        return;
+                    };
+                    if !w.is_window_active()
+                        || s.file_busy
+                        || f.composing(c)
+                        || !f
+                            .rows
+                            .iter()
+                            .any(|r| r.literal() == Some(&drag.input) && r.selected().is_none())
+                    {
+                        return;
+                    }
+                    w.focus(&drag.input.focus_handle(c), c);
+                    drag.input.update(c, |input, c| {
+                        let value = drag.next.get().to_string();
+                        if value != input.value() {
+                            input.replace_text_in_range(Some(0..input.value().len()), &value, w, c);
+                        }
+                    });
+                    c.notify();
+                }));
             layout = layout.child(
-                div()
-                    .mt(px(10.))
-                    .relative()
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(rgb(t.border))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(pos(*lo)))
-                            .w(gpui::relative(pos(*hi) - pos(*lo)))
-                            .h_full()
-                            .bg(rgb(t.accent)),
-                    )
-                    .child(handle(*lo))
-                    .child(handle(*hi))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(pos(*v)))
-                            .top(px(-13.))
-                            .ml(px(-1.))
-                            .w(px(2.))
-                            .h(px(24.))
-                            .bg(rgb(t.ink)),
-                    ),
+                strip.child(
+                    div()
+                        .mt(px(12.))
+                        .relative()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(t.border))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(pos(*lo)))
+                                .w(gpui::relative(pos(*hi) - pos(*lo)))
+                                .h_full()
+                                .bg(rgb(t.accent)),
+                        )
+                        .child(handle("min", *lo, left, *hi)?)
+                        .child(handle("max", *hi, *lo, right)?)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(pos(*v)))
+                                .top(px(-13.))
+                                .ml(px(-1.))
+                                .w(px(2.))
+                                .h(px(24.))
+                                .bg(rgb(t.ink)),
+                        ),
+                ),
             );
         }
         let mut bounds = line().items_start();
@@ -257,6 +334,9 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
 
 #[test]
 fn scalar_stage_checked_and_unknown() {
+    assert_eq!(at_position(i64::MIN, i64::MAX, 0.), i64::MIN);
+    assert_eq!(at_position(i64::MIN, i64::MAX, 1.), i64::MAX);
+    assert_eq!(at_position(-40, 80, 0.5), 20);
     let n = |x| Some(Input::Integer(x));
     let b = |x| Some(Input::Boolean(x));
     assert_eq!(

@@ -181,3 +181,23 @@ fn each_added_step_is_in_sight(app: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn a_yes_or_no_value_is_the_whole_condition_then_add_to_no(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    add(cx, "if");
+    choose(&studio, cx, part(0, Part::Column), 3);
+    assert!(cx.debug_bounds("condition-words").is_none());
+    press(cx, "condition-no-add");
+    assert_eq!(undo_depth(&studio, cx), 1);
+    studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().unwrap();
+        assert!(picker.searching());
+        let last = picker.target.slot.scope.last().unwrap();
+        assert!(last.branch == lensweft_editor::Branch::Else);
+        assert_eq!(
+            Some(&last.parent),
+            s.document.editable().unwrap().selected.as_ref()
+        );
+    });
+}
