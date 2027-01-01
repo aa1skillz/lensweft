@@ -13,6 +13,11 @@ use std::io::{BufRead, Read};
 
 #[cfg(all(test, windows))]
 mod fixture;
+#[cfg(test)]
+mod fixture_tls;
+#[cfg(test)]
+#[path = "../../../test-lab/support/loopback_tls.rs"]
+mod loopback_tls;
 #[cfg(any(test, windows))]
 mod origin;
 #[cfg(any(test, windows))]

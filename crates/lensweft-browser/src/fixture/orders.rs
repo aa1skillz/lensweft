@@ -783,14 +783,39 @@ fn uncertain() {
 #[test]
 #[ignore = "NOT TESTED outside hosted Windows with a disposable trusted root"]
 fn trusted_https() {
-    if parent("fixture::orders::trusted_https") {
+    use crate::{
+        fixture_tls::HOST,
+        loopback_tls::{windows::TestRoot, Authority},
+        windows::watchdog::parent_with,
+    };
+
+    const IDENTITY: &str = "LENSWEFT_EDGE_TLS_IDENTITY";
+    if parent_with(
+        "fixture::orders::trusted_https",
+        &[CANARY, PASSWORD, MARK],
+        |command, dir| {
+            let started = Instant::now();
+            let ca = Authority::new();
+            let leaf = ca.server(HOST, false);
+            std::fs::write(dir.join("leaf.der"), leaf.cert).unwrap();
+            std::fs::write(dir.join("leaf.pkcs8"), leaf.key.secret_der()).unwrap();
+            command.env(IDENTITY, dir);
+            // The watchdog parent owns trust through worker panic or forced termination.
+            let root = TestRoot::install(&ca.cert).expect("install temporary Edge TLS root");
+            eprintln!(
+                "Edge fixture trust ready: {} µs",
+                started.elapsed().as_micros()
+            );
+            root
+        },
+    ) {
         return;
     }
-    assert!(std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"));
-    trusted_shop(Mode::Normal, flow);
+
+    let dir = std::path::PathBuf::from(std::env::var_os(IDENTITY).unwrap());
+    trusted_shop(Mode::Normal, &dir, flow);
     #[cfg(feature = "live-note")]
-    trusted_shop(Mode::CallerPages, live_note_flow);
-    std::fs::write(std::env::var_os("FIXTURE_DONE").unwrap(), b"complete").unwrap();
+    trusted_shop(Mode::CallerPages, &dir, live_note_flow);
 }
 
 #[cfg(feature = "live-note")]
@@ -838,39 +863,33 @@ fn live_note_flow(site: &Site, n: &Counts) {
     assert_eq!(n.other.load(Ordering::SeqCst), 0);
 }
 
-fn trusted_shop(mode: Mode, check: impl FnOnce(&Site, &Counts)) {
+fn trusted_shop(mode: Mode, dir: &std::path::Path, check: impl FnOnce(&Site, &Counts)) {
+    use crate::{fixture_tls::BrowserTls, loopback_tls::Identity};
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+
     let (mut site, n) = shop(mode);
-    let root = tempfile::tempdir().unwrap();
-    let mut server = std::process::Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("../trusted-server.ps1"),
-        ])
-        .env(
-            "FIXTURE_PORT",
-            site.origin.base().rsplit(':').next().unwrap(),
-        )
-        .current_dir(root.path())
-        .spawn()
+    let started = Instant::now();
+    let identity = Identity {
+        cert: std::fs::read(dir.join("leaf.der")).unwrap().into(),
+        key: PrivatePkcs8KeyDer::from(std::fs::read(dir.join("leaf.pkcs8")).unwrap()).into(),
+    };
+    let port = site
+        .origin
+        .base()
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .parse::<u16>()
         .unwrap();
-    let end = Instant::now() + super::PWSH_START;
-    let port = root.path().join("port");
-    while !port.is_file() {
-        assert!(server.try_wait().unwrap().is_none(), "HTTPS fixture ended");
-        assert!(Instant::now() < end, "HTTPS fixture is not ready");
-        thread::sleep(Duration::from_millis(50));
-    }
-    site.origin = Origin::tls_fixture(std::fs::read_to_string(port).unwrap().parse().unwrap());
+    let backend = (std::net::Ipv4Addr::LOCALHOST, port).into();
+    let server = BrowserTls::start(identity, Some(backend));
+    eprintln!(
+        "Edge trusted TLS fixture ready: {} µs",
+        started.elapsed().as_micros()
+    );
+    site.origin = Origin::tls_fixture(server.address().port());
     check(&site, &n);
-    assert!(std::fs::read_to_string(root.path().join("sni")).unwrap() == "ok");
-    std::fs::write(root.path().join("stop"), []).unwrap();
-    let end = Instant::now() + Duration::from_secs(5);
-    while server.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < end);
-        thread::sleep(Duration::from_millis(30));
-    }
+    server.verify(false);
     site.verify();
 }
 

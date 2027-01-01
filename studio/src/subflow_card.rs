@@ -129,43 +129,99 @@ pub(super) fn reaches(document: &WorkflowDocument, call: &Node) -> Vec<Reached> 
     once
 }
 
-/// What a card that runs a subflow passes on to the next card, or a step to a
-/// card that runs one: only what the next one uses. After the last step it is
-/// what the workflow gives.
-pub(super) fn passed_on(
-    draft: &Draft,
-    node: &Node,
-    uses: &HashMap<&Id, data_page::Uses<'_>>,
-) -> Vec<(Id, String, Scalar)> {
-    let Some((steps, at)) = draft.root().locate(node.id()) else {
-        return Vec::new();
-    };
-    let next = steps.nodes.get(at + 1);
-    let runs = |node: &Node| matches!(node, Node::Call { .. });
-    if !(runs(node) || matches!(node, Node::Action { .. }) && next.is_some_and(runs)) {
-        return Vec::new();
+pub(super) type Passed = (Id, String, Scalar);
+pub(super) type Writers = HashMap<Id, Vec<Id>>;
+
+/// These relationships depend only on the authored workflow. The caller
+/// supplies run marks, highlighting, and geometry when drawing them.
+pub(super) struct CardData {
+    draft: Rc<()>,
+    revision: u64,
+    pub(super) writers: Writers,
+    passed: HashMap<Id, Vec<Passed>>,
+    reached: HashMap<Id, Vec<Reached>>,
+}
+
+impl CardData {
+    pub(super) fn for_draft(cache: &RefCell<Option<Rc<Self>>>, draft: &Draft) -> Rc<Self> {
+        let mut cache = cache.borrow_mut();
+        if let Some(data) = cache.as_ref()
+            && Rc::ptr_eq(&data.draft, &draft.debugger_draft)
+            && data.revision == draft.document().revision()
+        {
+            return data.clone();
+        }
+        let data = Rc::new(Self::new(draft));
+        cache.replace(data.clone());
+        data
     }
-    let document = draft.document();
-    let made = results::made_by(node);
-    let next_steps = next.map(|next| subflow_steps::all(std::slice::from_ref(next)));
-    let variables = document.variables();
-    let counts = file_form::name_counts(variables);
-    { variables.iter() }
-        .filter(|variable| made.contains(&&variable.id))
-        .filter(|variable| match &next_steps {
-            Some(next) => uses.get(&variable.id).is_some_and(|uses| {
-                let mut readers = uses.readers.iter();
-                readers.any(|reader| next.iter().any(|step| step.id() == reader.id()))
-            }),
-            None => {
-                variable.scope == lensweft_editor::Scope::Output && steps.nodes == document.body()
+
+    fn new(draft: &Draft) -> Self {
+        let document = draft.document();
+        let uses = data_page::uses(document);
+        let variables = document.variables();
+        let counts = file_form::name_counts(variables);
+        let mut passed = HashMap::new();
+        let mut reached = HashMap::new();
+        let mut pending = vec![(document.body(), true)];
+        while let Some((steps, root)) = pending.pop() {
+            for (at, node) in steps.iter().enumerate() {
+                let next = steps.get(at + 1);
+                let call = |node: &Node| matches!(node, Node::Call { .. });
+                if call(node) {
+                    reached.insert(node.id().clone(), reaches(document, node));
+                }
+                if call(node) || matches!(node, Node::Action { .. }) && next.is_some_and(call) {
+                    let made = results::made_by(node);
+                    let readers = next.map(|next| subflow_steps::all(std::slice::from_ref(next)));
+                    let names: Vec<_> = variables
+                        .iter()
+                        .filter(|variable| made.contains(&&variable.id))
+                        .filter(|variable| match &readers {
+                            Some(next) => uses.get(&variable.id).is_some_and(|uses| {
+                                uses.readers
+                                    .iter()
+                                    .any(|reader| next.iter().any(|step| step.id() == reader.id()))
+                            }),
+                            None => root && variable.scope == lensweft_editor::Scope::Output,
+                        })
+                        .map(|variable| {
+                            let name = file_form::variable_label(variable, &counts);
+                            (variable.id.clone(), name, variable.ty)
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        passed.insert(node.id().clone(), names);
+                    }
+                }
+                pending.extend(node.arms().map(|(_, nodes)| (nodes, false)));
             }
-        })
-        .map(|variable| {
-            let name = file_form::variable_label(variable, &counts);
-            (variable.id.clone(), name, variable.ty)
-        })
-        .collect()
+        }
+        let writers = uses
+            .into_iter()
+            .filter(|(_, uses)| !uses.writers.is_empty())
+            .map(|(id, uses)| {
+                let writers = uses.writers.into_iter().map(|node| node.id().clone());
+                (id.clone(), writers.collect())
+            })
+            .collect();
+        Self {
+            draft: draft.debugger_draft.clone(),
+            revision: document.revision(),
+            writers,
+            passed,
+            reached,
+        }
+    }
+
+    /// What goes into the next card, or out of the workflow at its end.
+    pub(super) fn passed_on(&self, step: &Id) -> &[Passed] {
+        self.passed.get(step).map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn reached(&self, step: &Id) -> &[Reached] {
+        self.reached.get(step).map_or(&[], Vec::as_slice)
+    }
 }
 
 pub(super) fn type_icon(ty: Scalar) -> Icon {

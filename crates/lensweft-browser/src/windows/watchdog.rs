@@ -50,6 +50,15 @@ pub fn parent(name: &str) -> bool {
 
 #[cfg(test)]
 pub fn checked_parent(name: &str, markers: &[&str]) -> bool {
+    parent_with(name, markers, |_, _| ())
+}
+
+#[cfg(test)]
+pub fn parent_with<T>(
+    name: &str,
+    markers: &[&str],
+    setup: impl FnOnce(&mut std::process::Command, &Path) -> T,
+) -> bool {
     let start = Instant::now();
     if let Some(root) = std::env::var_os(ROOT) {
         while !Path::new(&root).join("go").is_file() {
@@ -71,11 +80,11 @@ pub fn checked_parent(name: &str, markers: &[&str]) -> bool {
         let file = std::fs::File::create(&output).unwrap();
         command.stdout(file.try_clone().unwrap()).stderr(file);
     }
-    let mut worker = command
+    command
         .args(["--exact", name, "--nocapture", "--include-ignored"])
-        .env(ROOT, root.path())
-        .spawn()
-        .unwrap();
+        .env(ROOT, root.path());
+    let _setup = setup(&mut command, root.path());
+    let mut worker = command.spawn().unwrap();
     // SAFETY: owned job and child handles. The worker cannot start the
     // test until the assignment succeeds and the parent releases it.
     if unsafe { AssignProcessToJobObject(outer.as_raw_handle(), worker.as_raw_handle()) } == 0 {
