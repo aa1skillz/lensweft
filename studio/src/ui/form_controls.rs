@@ -255,8 +255,9 @@ mod tests {
             }
         }
         let inventory = include_str!("../../../docs/architecture/FORM_CONTROLS.md");
-        let table = inventory.split_once("|---|---|---|---|---|\n").unwrap().1;
-        let mut documented: Vec<_> = table.lines().collect();
+        let mut lines = inventory.lines();
+        assert!(lines.any(|line| line == "|---|---|---|---|---|"));
+        let mut documented: Vec<_> = lines.collect();
         documented.sort_unstable();
         rows.sort_unstable();
         assert_eq!(rows.len(), 403);
