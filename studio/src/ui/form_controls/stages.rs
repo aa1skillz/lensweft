@@ -697,40 +697,41 @@ pub(super) fn segments(
         return None;
     }
     let focus = op.focus.clone();
-    let group = ToggleGroup::new(("binding-segments", at))
-        .single()
-        .segmented()
-        .small()
-        .w_full()
-        .accessibility_label(form_label(form.entry, op.field, locale))
-        .children(titles.iter().enumerate().map(|(i, title)| {
-            let selected = op.index == i + 1;
-            Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
-                .flex_1()
-                .px_1()
-                .checked(selected)
-                .map(|toggle| {
-                    if signs {
-                        toggle.tooltip(title.clone()).child(sign(op.options[i]))
-                    } else {
-                        toggle.label(title.clone())
-                    }
-                })
-                .when(selected, |el| {
-                    el.bg(rgb(t.accent)).text_color(rgb(t.accent_on))
-                })
-        }))
-        .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
-            if let Some(i) = checks.iter().position(|v| *v) {
-                s.stage_binding_choice(
-                    at,
-                    &focus,
-                    BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
-                    w,
-                    c,
-                );
-            }
-        }));
+    let group = crate::ui::form_controls::field::segment_track(
+        t,
+        ToggleGroup::new(("binding-segments", at)),
+    )
+    .single()
+    .segmented()
+    .small()
+    .w_full()
+    .accessibility_label(form_label(form.entry, op.field, locale))
+    .children(titles.iter().enumerate().map(|(i, title)| {
+        let selected = op.index == i + 1;
+        Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
+            .flex_1()
+            .px_1()
+            .checked(selected)
+            .map(|toggle| {
+                if signs {
+                    toggle.tooltip(title.clone()).child(sign(op.options[i]))
+                } else {
+                    toggle.label(title.clone())
+                }
+            })
+            .map(|el| crate::ui::form_controls::field::segment(el, t, selected))
+    }))
+    .on_click(cx.listener(move |s, checks: &Vec<bool>, w, c| {
+        if let Some(i) = checks.iter().position(|v| *v) {
+            s.stage_binding_choice(
+                at,
+                &focus,
+                BindingChoiceIntent::Pick(one_field::Picked::Fixed(i + 1)),
+                w,
+                c,
+            );
+        }
+    }));
     Some(
         div()
             .id(("binding-signs", at))

@@ -3535,6 +3535,20 @@ impl BindingForm {
         controls
     }
 
+    pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {
+        for row in &self.rows {
+            if let Some(input) = row
+                .active_local()
+                .map(|own| &own.name)
+                .or_else(|| row.shown_input())
+                && input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.navigated(cx));
+                break;
+            }
+        }
+    }
+
     /// Where the keyboard starts.
     pub(super) fn first_focus(&self, cx: &App) -> FocusHandle {
         let first = self.controls(cx).into_iter().next();

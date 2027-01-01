@@ -250,7 +250,17 @@ impl Studio {
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
             },
         };
-        let width = (own.name.read(cx).value().chars().count() as f32 * 7.8 + 20.).clamp(48., 178.);
+        use crate::style::{Family, Icon};
+        let (family, icon) = match form.rows[index].field.ty {
+            FieldType::Boolean => (Family::Logic, Icon::Toggle),
+            FieldType::Integer | FieldType::Decimal => (Family::Number, Icon::Calculator),
+            FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
+            FieldType::DataTable => (Family::Table, Icon::Table),
+            FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
+            _ => (Family::Text, Icon::FormatText),
+        };
+        let tone = ui.0.tone(family);
+        let name = own.name.read(cx).value().to_owned();
         Some(
             field_anatomy::row()
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
@@ -271,10 +281,34 @@ impl Studio {
                             div()
                                 .relative()
                                 .flex_none()
-                                .w(px(width))
-                                .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                                .debug_selector(move || format!("r4-config-local-name-{index}"))
-                                .child(own.name.clone()),
+                                .flex()
+                                .items_center()
+                                .rounded_md()
+                                .bg(rgb(tone.fill))
+                                .pl_2()
+                                .child(icon.glyph(tone.ink))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .min_w(px(46.))
+                                        .max_w(px(178.))
+                                        .h(px(28.))
+                                        .children(
+                                            form.exact_control_reveal(&own.name.focus_handle(cx)),
+                                        )
+                                        .debug_selector(move || {
+                                            format!("r4-config-local-name-{index}")
+                                        })
+                                        .child(
+                                            div()
+                                                .opacity(0.)
+                                                .px(px(11.))
+                                                .whitespace_nowrap()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name),
+                                        )
+                                        .child(div().absolute().inset_0().child(own.name.clone())),
+                                ),
                         ),
                 )
                 .children(self.result_switch(index, form, ui, cx)),

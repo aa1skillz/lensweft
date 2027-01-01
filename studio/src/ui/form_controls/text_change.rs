@@ -201,7 +201,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                     .child(ui.field("delimiter")?.w(px(96.))),
             )
         }
-        "text.case" => body = body.child(ui.field("mode")?.w(px(156.))),
+        "text.case" => body = body.child(ui.field("mode")?),
         "text.compare" => {
             body = body.child(
                 line()

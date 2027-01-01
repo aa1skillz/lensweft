@@ -120,6 +120,7 @@ pub struct TextInput {
     /// One line that grows with the text, up to four.
     grows: bool,
     inline_slot: bool,
+    navigation_focus: bool,
     stage_number: Option<f32>,
     result_name: Option<crate::style::Family>,
     stage: Option<StageInk>,
@@ -184,6 +185,7 @@ impl TextInput {
             fit_lines: false,
             grows: false,
             inline_slot: false,
+            navigation_focus: false,
             stage_number: None,
             result_name: None,
             stage: None,
@@ -532,6 +534,7 @@ impl TextInput {
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
         } else {
@@ -540,6 +543,7 @@ impl TextInput {
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
         if self.selected_range.is_empty() {
             self.move_to(self.next_boundary(self.selected_range.end), window, cx);
         } else {
@@ -632,6 +636,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.navigation_focus = false;
         self.is_selecting = true;
 
         if event.modifiers.shift {
@@ -708,6 +713,11 @@ impl TextInput {
 
     pub(crate) fn dismiss_query(&mut self) {
         self.typed_brace = None;
+    }
+
+    pub(crate) fn navigated(&mut self, cx: &mut Context<Self>) {
+        self.navigation_focus = true;
+        cx.notify();
     }
 
     pub(crate) fn set_stage_number(&mut self, size: f32) {
@@ -1472,9 +1482,12 @@ impl Render for TextInput {
                 self.inline_slot,
                 |el| el.border_0().px_0(),
                 |el| {
-                    el.when(self.result_name.is_none() && self.stage.is_none() && self.stage_number.is_none(), |el| {
-                        el.focus(move |style| theme.typing(style))
-                    })
+                    el.when(
+                        self.result_name.is_none()
+                            && self.stage.is_none()
+                            && self.stage_number.is_none(),
+                        |el| el.focus(move |style| theme.typing(style)),
+                    )
                 },
             )
             .when_some(self.stage.as_ref(), |el, ink| {
@@ -1482,7 +1495,9 @@ impl Render for TextInput {
                     .border_color(gpui::transparent_black())
                     .when(!matches!(ink, StageInk::Plain), |el| el.text_size(px(16.)))
                     .when(
-                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })
@@ -1494,7 +1509,9 @@ impl Render for TextInput {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .border_color(gpui::transparent_black())
                     .when(
-                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })
@@ -1509,7 +1526,9 @@ impl Render for TextInput {
                     .border_color(gpui::transparent_black())
                     .bg(rgb(theme.panel))
                     .when(
-                        self.focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                        self.navigation_focus
+                            && self.focus_handle.is_focused(window)
+                            && window.last_input_was_keyboard(),
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })

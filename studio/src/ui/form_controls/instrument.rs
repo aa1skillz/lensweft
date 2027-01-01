@@ -92,6 +92,9 @@ impl Instrument<'_, '_> {
         let (i, row) = self.row(key)?;
         let (cx, t, locale, form) = (self.cx, self.t, self.locale, self.form);
         let name = form_label(form.entry, row.field, locale);
+        if let Some(view) = segments(form, i, locale, t, cx) {
+            return Some(div().w_full().child(view).children(self.errors.at(key)));
+        }
         let input = row.shown_input();
         let mut offered = self.studio.offered(form, i, locale);
         let literal = input.is_some();
