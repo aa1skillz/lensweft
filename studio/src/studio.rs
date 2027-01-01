@@ -4339,8 +4339,8 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|named| named.cut_in_the_middle());
         // A wide row names the result in a column of its own.
-        let named = named.filter(|_| columns > steps_place::Columns::Step);
-        let row_detail = match &named {
+        let row_named = named.as_deref().filter(|_| columns > steps_place::Columns::Step);
+        let row_detail = match row_named {
             Some(named) => named.goes_in().unwrap_or_default(),
             None => output_detail.clone(),
         };
@@ -4349,7 +4349,7 @@ impl Studio {
             Some(words) => format!("{row_detail} · {words}"),
             None => row_detail,
         };
-        let results = named.and_then(|named| {
+        let results = row_named.and_then(|named| {
             steps_place::results(id.as_str(), &named.results, columns, self.locale, theme)
         });
         // The whole text of a card that shortens it, and the word for its mark.
