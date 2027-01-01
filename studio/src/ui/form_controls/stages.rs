@@ -5,7 +5,10 @@ use super::*;
 mod instrument;
 #[path = "messages.rs"]
 mod messages;
+#[path = "questions.rs"]
+mod questions;
 pub(super) use instrument::prepare;
+pub(super) use questions::Questions;
 #[path = "scalar_stage.rs"]
 mod scalar_stage;
 #[path = "text_change.rs"]
@@ -65,6 +68,9 @@ pub(super) fn render(
         errors,
         cx,
     };
+    if let Some(view) = form.questions.as_ref().and_then(|q| q.view(&ui)) {
+        return (Some(view), Mounted(&["schema"]));
+    }
     let view = match stage_for(form.entry.id, form.entry.version) {
         Stage::Message => messages::render(&ui),
         Stage::TextChange => text_change::render(&ui),
