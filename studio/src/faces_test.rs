@@ -159,7 +159,9 @@ fn folding_hides_cards_and_unfolding_returns_them_without_a_workflow_edit(
     else {
         panic!("editable fixture");
     };
-    let (studio, cx) = mount_draft(app, Draft::new(workflow));
+    let mut draft = Draft::new(workflow);
+    draft.folded_blocks.clear();
+    let (studio, cx) = mount_draft(app, draft);
     let revision = |s: &Studio, _: &App| s.document.editable().unwrap().document().revision();
     let original = studio.read_with(cx, revision);
     for (fold, card) in [
