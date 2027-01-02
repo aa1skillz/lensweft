@@ -799,6 +799,49 @@ mod tests {
     }
 
     #[test]
+    fn a_final_loop_on_the_upper_arm_leaves_by_its_own_rail() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let each = Node::ForEach {
+            id: id("each"),
+            items: id("parts"),
+            item: id("part"),
+            cells: vec![],
+            body: logs("log", 2),
+        };
+        let vars = [("parts", Scalar::List), ("part", Scalar::Text)]
+            .into_iter()
+            .map(|(key, ty)| Variable {
+                id: id(key),
+                name: key.into(),
+                ty,
+                scope: Scope::Local,
+            })
+            .collect();
+        let body = vec![split(), check("check", vec![each], logs("other", 1))];
+        let doc = WorkflowDocument::with_variables(id("loop"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Across", EditorSession::new(doc)));
+        let graph = Graph::new(draft.root(), Orientation::Horizontal);
+        let exit = graph
+            .items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Branch(LOOP_EXIT_CAPTION)))
+            .unwrap();
+        let gap = graph
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind, Kind::Slot(t) if t.key() == "insert/check/then/each"))
+            .unwrap();
+        assert_eq!(gap.origin.1 + gap.size.1 / 2., exit.origin.1);
+        assert!(
+            graph
+                .segments
+                .iter()
+                .all(|s| s.from.0 != exit.origin.0 || s.from.1 == s.to.1)
+        );
+        assert_clear("loop at join", &graph);
+    }
+
+    #[test]
     fn loop_return_clears_empty_else_caption_at_minimum_zoom() {
         let id = |key: &str| Id::new(key).unwrap();
         let body = vec![
