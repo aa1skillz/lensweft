@@ -184,6 +184,17 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     keys(cx, "enter");
     assert!(cx.debug_bounds("data-name-wrong").is_some());
     capture("duplicate", cx);
+    keys(cx, "escape");
+    look_at(cx, "data-item-customer");
+    keys(cx, "f2");
+    cx.simulate_input("Mật khẩu");
+    settle(cx);
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        let row = &s.data.0.as_ref().unwrap().structure.loops[&id("row")];
+        assert!(row.masked.contains(&id("customer")));
+        assert!(!row.samples.contains_key(&id("customer")));
+    });
 }
 
 #[cfg(not(target_os = "linux"))]

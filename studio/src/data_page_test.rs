@@ -2265,22 +2265,10 @@ fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
     });
     assert_eq!(cells, ["Hidden", "Hidden", "Paris"]);
     click(cx, "data-explore");
-    let spoken = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
-    for marker in ["canary-Z198", "private-V561"] {
-        if let Some((prefix, _)) = spoken.split_once(marker) {
-            panic!(
-                "secret in accessibility tree after {:?}",
-                prefix
-                    .chars()
-                    .rev()
-                    .take(180)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect::<String>()
-            );
-        }
-    }
+    assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
+    click(cx, "data-facts");
+    assert!(says(cx, "Hidden"));
+    assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
 }
 
 #[gpui::test]
@@ -2375,4 +2363,21 @@ fn data_enter_inspects_without_edit(app: &mut TestAppContext) {
             .undo_depth()),
         1
     );
+}
+
+#[gpui::test]
+fn json_preview_hides_credentials_in_the_panel_and_overview(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let json = lensweft_editor::workflow::JsonValue::parse(
+        r#"{"items":[{"access_token":"CANARY028","city":"Paris"}]}"#,
+    )
+    .unwrap();
+    run(&studio, cx, vec![("footer", Value::Json(json))]);
+    click(cx, "data-tab");
+    look_at(cx, "data-item-footer");
+    let shown = studio.read_with(cx, |s, _| s.data_last_value(&id("footer")).unwrap());
+    assert!(shown.contains("Paris") && !shown.contains("CANARY028"));
+    assert!(says(cx, "Hidden"));
+    click(cx, "data-explore");
+    assert!(says(cx, "Paris") && !says(cx, "CANARY028"));
 }
