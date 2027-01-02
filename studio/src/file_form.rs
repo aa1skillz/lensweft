@@ -3737,15 +3737,17 @@ impl BindingForm {
         self.reveal_focus(window, cx);
     }
 
-    fn checked_change(
-        &self,
-        index: usize,
-        locale: Locale,
-        window: &mut Window,
-        cx: &mut Context<Studio>,
-    ) -> Result<Change, &'static str> {
-        let row = &self.rows[index];
-        let check = if one_field::lists()
+    pub(super) fn inline_web_error(&self, studio: &Studio, cx: &App) -> bool {
+        browser_target::page_form(self.entry)
+            && self
+                .inline_refusal
+                .as_ref()
+                .and_then(|inline| inline.visible(studio, self, studio.locale, cx))
+                .is_some()
+    }
+
+    fn check_row(&self, row: &Row, locale: Locale, cx: &App) -> Result<Change, &'static str> {
+        if one_field::lists()
             && browser_target::page_form(self.entry)
             && row.field.ty == FieldType::BrowserSession
             && row.selected().is_none()
@@ -3767,7 +3769,18 @@ impl BindingForm {
             )))
         } else {
             row.change(locale, cx)
-        };
+        }
+    }
+
+    fn checked_change(
+        &self,
+        index: usize,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Result<Change, &'static str> {
+        let row = &self.rows[index];
+        let check = self.check_row(row, locale, cx);
         check.inspect_err(|&reason| {
             if let Some(inline) = &self.inline_refusal {
                 inline.record(index, reason);
@@ -9214,7 +9227,11 @@ impl Studio {
                     .child(words)
             })
         };
-        let page_footer = one_field::lists() && !batch && browser_target::page_form(form.entry);
+        let page_footer = one_field::lists()
+            && !batch
+            && (browser_target::page_form(form.entry)
+                || form.entry.http_get()
+                || form.entry.excel_session_insert());
         let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
         let compact_parse_reference = compact
@@ -9270,6 +9287,7 @@ impl Studio {
             .when(compact && !compact_read_text, |body| body.py_1())
             .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
+            .when(page_footer, |body| body.pt_0())
             .child(
                 if let [row] = form.rows.as_slice()
                     && form.editing()
@@ -9551,7 +9569,10 @@ impl Studio {
             let show_heading = if form.editing() {
                 form.rows.len() > 1
             } else {
-                !page || row.field.role == FieldRole::Output || row.waits_for_a_value()
+                !page
+                    || !matches!(row.field.key, "session" | "url" | "target")
+                    || row.field.role == FieldRole::Output
+                    || row.waits_for_a_value()
             };
             let mut line = field_anatomy::row()
                 .when(setting, |line| {
@@ -10693,6 +10714,15 @@ impl Studio {
             }
             if let Some(local) = &form.saved_local {
                 line = line.child(self.saved_local_toggle(local, theme, locale, cx));
+            }
+            if excel_row == Some(ExcelSessionRow::Range)
+                && let Some(input) = row.literal()
+            {
+                line = line.children(excel_session_insert::range_map(
+                    input.read(cx).value(),
+                    locale,
+                    theme,
+                ));
             }
             body = if let Some((_, reason)) = current_refusal {
                 body.child(

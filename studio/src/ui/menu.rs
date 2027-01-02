@@ -46,6 +46,20 @@ pub(crate) fn choices(
     change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     choose: impl Fn(&str, &mut Window, &mut App) + 'static,
 ) -> Popover {
+    choices_with_icons(id, trigger, anchor, open, items, |_| None, change, choose)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn choices_with_icons(
+    id: impl Into<SharedString>,
+    trigger: (Stateful<Div>, &FocusHandle),
+    anchor: Anchor,
+    open: bool,
+    items: Vec<Option<Choice>>,
+    icon: fn(&str) -> Option<crate::style::Icon>,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
     let (trigger, focus) = trigger;
     let focus = focus.clone();
     let id = id.into();
@@ -82,6 +96,12 @@ pub(crate) fn choices(
                             .scrollable(true),
                         |menu, item| match item {
                             None => menu.separator(),
+                            Some(choice) if icon(&choice.key).is_some() => menu.menu_with_icon(
+                                choice.label.clone(),
+                                gpui_component::Icon::empty()
+                                    .path(icon(&choice.key).unwrap().asset()),
+                                Box::new(Choose(choice.key.clone())),
+                            ),
                             Some(Choice {
                                 key,
                                 label,

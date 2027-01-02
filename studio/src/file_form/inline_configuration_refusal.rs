@@ -26,6 +26,18 @@ impl InlineRefusal {
         cx: &mut Context<Studio>,
     ) -> Option<Box<Self>> {
         let (literals, edit) = match (mode, entry.id, entry.version) {
+            (FormMode::Insert, _, _) if one_field::lists() && browser_target::page_form(entry) => (
+                rows.iter()
+                    .flat_map(|row| {
+                        row.literal().into_iter().chain(
+                            row.browser_target
+                                .iter()
+                                .flat_map(|target| target.all_inputs()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
             _ if entry.typed_pure_form() => (
                 rows.iter()
                     .filter_map(|r| r.input.as_ref().map(LiteralEditor::entity))
@@ -147,7 +159,13 @@ impl InlineRefusal {
                     let Some(row) = form.rows.get(index) else {
                         return;
                     };
-                    if row.literal() != Some(&changed) || !inline.current(s, picker) {
+                    if (row.literal() != Some(&changed)
+                        && !row
+                            .browser_target
+                            .as_ref()
+                            .is_some_and(|t| t.all_inputs().contains(&&changed)))
+                        || !inline.current(s, picker)
+                    {
                         return;
                     }
                     if form.composing(cx) {
@@ -193,7 +211,9 @@ impl InlineRefusal {
         locale: Locale,
         cx: &App,
     ) -> Option<&'static str> {
-        if form.entry.typed_pure_form() {
+        if browser_target::page_form(form.entry) {
+            form.check_row(row, locale, cx).err()
+        } else if form.entry.typed_pure_form() {
             form.pure_refusal(row, draft?, locale, cx)
         } else if (form.entry.id, form.entry.version) == ("text.replace", 1) {
             text_literal_refusal(form.entry, row, locale, cx)

@@ -274,6 +274,15 @@ impl Studio {
         let locale = picker.filter.locale;
         let of = |entry: &'static Entry| {
             let name = locale.label(entry.title).to_owned();
+            if entry.id.starts_with("browser.") {
+                let tone = theme.tone(crate::style::Family::File);
+                return (
+                    library::tile_ground()
+                        .bg(rgb(tone.fill))
+                        .child(Icon::Globe.glyph(tone.ink)),
+                    name,
+                );
+            }
             (
                 self.comparison_tile(entry, theme)
                     .unwrap_or_else(|| library::entry_tile(entry, theme)),

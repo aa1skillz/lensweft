@@ -4,11 +4,7 @@ use super::*;
 use crate::ui::menu::{self, Choice};
 
 const ROLES: &[(&str, Msg, Icon)] = &[
-    (
-        "heading",
-        Msg::Source("Heading", "Tiêu đề"),
-        Icon::FormatText,
-    ),
+    ("heading", Msg::Source("Heading", "Tiêu đề"), Icon::Heading),
     ("link", Msg::Source("Link", "Liên kết"), Icon::Globe),
     (
         "button",
@@ -120,13 +116,14 @@ impl BrowserTargetDraft {
         let trigger = button_base(t, "web-role")
             .track_focus(focus)
             .border_0()
+            .pl_2()
             .bg(rgb(t.panel))
             .debug_selector(|| "web-role-menu".into())
             .aria_label(locale.label(label))
             .gap_1()
             .h(px(26.))
             .child(locale.label(label))
-            .child(Icon::Down.glyph(t.muted).size(px(14.)));
+            .child(Icon::Expanded.glyph(t.muted));
         let items = ROLES
             .iter()
             .enumerate()
@@ -142,12 +139,13 @@ impl BrowserTargetDraft {
         let toggle = weak.clone();
         let pin = focus.clone();
         let press = pin.clone();
-        let menu = menu::choices(
+        let menu = menu::choices_with_icons(
             "web-role-picker",
             (trigger, focus),
             gpui::Anchor::TopLeft,
             self.role_open.get(),
             items,
+            |key| ROLES.iter().find(|(k, _, _)| *k == key).map(|r| r.2),
             move |open, _, c| {
                 let _ = toggle.update(c, |s, c| {
                     if let Some((form, target)) = s.current_browser_target(index)
@@ -233,6 +231,9 @@ impl BrowserTargetDraft {
             .child(self.scope_control(form, index, parts, locale, expanded, cx))
             .when(expanded || self.website_only.get(), |el| {
                 el.child(field(&self.origin, Msg::Source("Website", "Trang web")))
+            })
+            .when(expanded, |el| {
+                el.child(self.strategy_field(form, index, parts, locale, cx))
             })
             .when(expanded, |el| {
                 el.child(

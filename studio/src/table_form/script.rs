@@ -155,6 +155,8 @@ pub(super) struct Script {
     /// One more input, one more result, the time, Try, the fix.
     focus: [FocusHandle; 5],
     interpreter_focus: Option<FocusHandle>,
+    details_focus: FocusHandle,
+    details_open: bool,
     can_try: bool,
     /// The user pressed Try, and there is no answer yet.
     pub(super) asked: bool,
@@ -315,6 +317,8 @@ impl Script {
             seconds: saved.map_or(DEFAULT_SECONDS, |saved| saved.seconds),
             next: 0,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            details_focus: cx.focus_handle().tab_stop(true),
+            details_open: false,
             interpreter_focus: (language == Language::Python)
                 .then(|| cx.focus_handle().tab_stop(true)),
             can_try: language == Language::JavaScript,
@@ -405,6 +409,12 @@ impl Script {
             blocks.push(stops);
         }
         blocks.push(vec![more_out.clone()]);
+        if !self.is_javascript() {
+            blocks.push(vec![self.details_focus.clone()]);
+            if !self.details_open {
+                return blocks;
+            }
+        }
         blocks.push(vec![time.clone()]);
         blocks.extend(
             self.interpreter_focus
@@ -1207,6 +1217,54 @@ impl Studio {
             .child(more)
             .children(wrong.map(|one| problem_line("script-problem", one.words, parts.theme)));
         blocks.push(block(first.take(), more.into_any_element()));
+        if !script.is_javascript() {
+            let open = script.details_open;
+            let label = say("Python and time limit", "Python và giới hạn thời gian");
+            let pin = script.details_focus.clone();
+            let toggle = move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                if !s.table_form_current(w, c) {
+                    return;
+                }
+                if let Some(script) = s
+                    .picker
+                    .as_mut()
+                    .and_then(|p| p.table_form.as_mut())
+                    .and_then(|form| form.script_mut())
+                    && script.details_focus == pin
+                    && !script.is_composing(c)
+                {
+                    script.details_open = !script.details_open;
+                    w.focus(&pin, c);
+                    c.notify();
+                }
+            };
+            let key = toggle.clone();
+            blocks.push(
+                parts
+                    .row("python-details", label, true)
+                    .px_0()
+                    .debug_selector(|| "python-details".into())
+                    .track_focus(&script.details_focus)
+                    .key_context("ActivateChoice")
+                    .aria_expanded(open)
+                    .child(div().flex_1().child(label))
+                    .child(parts.caption(format!("{} s", script.seconds)))
+                    .child(
+                        if open {
+                            Icon::Expanded
+                        } else {
+                            Icon::Collapsed
+                        }
+                        .glyph(parts.theme.muted),
+                    )
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c)))
+                    .on_click(cx.listener(move |s, _, w, c| toggle(s, w, c)))
+                    .into_any_element(),
+            );
+            if !open {
+                return blocks;
+            }
+        }
         let mut times = TIMES.to_vec();
         if !times.contains(&script.seconds) {
             times.push(script.seconds);
@@ -1565,6 +1623,20 @@ impl Studio {
                     .items_center()
                     .gap_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(language))
+                    .when(!script.is_javascript(), |el| {
+                        let hint = say(
+                            "Press Esc, then Tab to leave the editor.",
+                            "Nhấn Esc rồi Tab để rời trình soạn thảo.",
+                        );
+                        el.child(
+                            div()
+                                .id("script-help")
+                                .role(Role::Note)
+                                .aria_label(hint)
+                                .tooltip(commands::tip(theme, hint))
+                                .child(Icon::Info.glyph(theme.muted)),
+                        )
+                    })
                     .child(
                         parts
                             .note(rights)

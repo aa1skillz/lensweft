@@ -6,6 +6,49 @@ use lensweft_editor::{
 };
 use serde_json::{Value, json};
 
+// Reject the edit before the raw draft, accessible value, undo buffer or
+// suggestions can contain sensitive names. Check incomplete JSON too.
+fn safe_sample(text: &str) -> bool {
+    fn safe(s: &str) -> bool {
+        let folded: String = s
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        ![
+            "authorization",
+            "token",
+            "password",
+            "apikey",
+            "secret",
+            "cookie",
+            "passwd",
+        ]
+        .iter()
+        .any(|key| folded.contains(key))
+    }
+    if !safe(text) {
+        return false;
+    }
+    if !text.contains("\\u") {
+        return true;
+    }
+    // Decode each quoted string separately, including duplicate object keys.
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        rest = &rest[start..];
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let Some(Ok(word)) = stream.next() else {
+            return false;
+        };
+        if !safe(&word) {
+            return false;
+        }
+        rest = &rest[stream.byte_offset()..];
+    }
+    true
+}
+
 const SAMPLE_CHOICES: usize = 12;
 const SETTINGS: [(&str, &str, &str, &str); 7] = [
     ("max_rows", "Row limit", "Giới hạn số dòng", "20000"),
@@ -39,6 +82,8 @@ const SETTINGS: [(&str, &str, &str, &str); 7] = [
 
 pub(in crate::studio::file_form) struct Form {
     sample: Entity<TextInput>,
+    pages_open: Rc<std::cell::Cell<bool>>,
+    pages_focus: FocusHandle,
     list: Entity<TextInput>,
     columns: Entity<TextInput>,
     settings: Vec<Entity<TextInput>>,
@@ -74,6 +119,7 @@ impl Form {
         let sample_label = say("An example of the answer", "Một câu trả lời mẫu");
         let sample = cx.new(|c| {
             TextInput::multiline(theme, "", r#"[{"id": 42, "name": "Ann"}]"#, sample_label, c)
+                .guarded(safe_sample)
         });
         let list_label = say(
             "Where the rows are, empty for the whole answer",
@@ -136,12 +182,14 @@ impl Form {
                 })
             })
             .collect();
-        let watch = [&sample, &list, &settings[1]]
+        let watch = [&sample, &list, &settings[0], &settings[1], &columns]
             .into_iter()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
             .collect();
         Self {
             sample,
+            pages_open: Rc::default(),
+            pages_focus: cx.focus_handle().tab_stop(true),
             list,
             columns,
             settings,
@@ -202,7 +250,13 @@ impl Form {
                     .take(choices.columns.len())
                     .cloned(),
             )
-            .chain(inputs)
+            .chain(inputs.by_ref().take(1).collect::<Vec<_>>())
+            .chain([self.pages_focus.clone()])
+            .chain(inputs.take(if self.pages_open.get() {
+                SETTINGS.len()
+            } else {
+                0
+            }))
             .collect()
     }
 
@@ -278,6 +332,21 @@ impl Form {
             say("An example of the answer", "Một câu trả lời mẫu"),
             &self.sample,
         ));
+        if self.sample.read(cx).refused_edit() {
+            ui = ui.child(div().text_color(rgb(theme.danger)).child(say(
+                "Remove private fields before pasting the sample.",
+                "Bỏ các trường riêng tư trước khi dán mẫu.",
+            )));
+        }
+        let parsed = JsonValue::parse(self.sample.read(cx).value()).ok();
+        let first = parsed.as_ref().and_then(|raw| {
+            JsonPointer::parse(self.list.read(cx).value())
+                .ok()?
+                .resolve(raw.as_value())
+                .ok()?
+                .as_array()?
+                .first()
+        });
         for (index, path) in options.lists.into_iter().enumerate() {
             let caption = if path.is_empty() {
                 say("The whole answer", "Cả câu trả lời").into()
@@ -308,7 +377,21 @@ impl Form {
                 .next()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("value");
-            let caption = format!("+ {path}");
+            let example = first
+                .and_then(|row| JsonPointer::parse(&path).ok()?.resolve(row).ok())
+                .map(|item| match item {
+                    Value::String(text) => text.chars().take(24).collect::<String>(),
+                    Value::Bool(_) | Value::Number(_) => item.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let picked = self
+                .columns
+                .read(cx)
+                .value()
+                .lines()
+                .any(|line| line.splitn(3, '|').nth(2).is_some_and(|p| p.trim() == path));
+            let caption = format!("{}  {name}     {example}", if picked { "✓" } else { "+" });
             let config = format!("{ty} | {} | {path}", name.replace('|', " "));
             ui = ui.child(choice(
                 theme,
@@ -325,7 +408,47 @@ impl Form {
                 "text, integer, decimal, boolean, json, or unix_date with UTC offset in minutes (e.g. unix_date 420).",
                 "text, integer, decimal, boolean, json hoặc unix_date kèm độ lệch UTC theo phút (ví dụ unix_date 420).",
             )));
+        let open = self.pages_open.get();
+        let fold = self.pages_open.clone();
+        let toggle = move |_: &mut Window, c: &mut Context<Studio>| {
+            fold.set(!open);
+            c.notify();
+        };
+        let label = say("Rows and pages", "Dòng và trang");
         let count = if self.paging(cx) { SETTINGS.len() } else { 2 };
+        let summary = if !self.paging(cx) {
+            say("1 page", "1 trang").to_owned()
+        } else {
+            self.settings[1].read(cx).value().to_owned()
+        };
+        let parts = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact);
+        ui = ui.child(
+            parts
+                .row("web-pages", label, true)
+                .px_0()
+                .track_focus(&self.pages_focus)
+                .key_context("ActivateChoice")
+                .aria_expanded(open)
+                .child(div().flex_1().child(label))
+                .child(parts.caption(summary))
+                .child(
+                    if open {
+                        Icon::Expanded
+                    } else {
+                        Icon::Collapsed
+                    }
+                    .glyph(theme.muted),
+                )
+                .debug_selector(|| "web-pages".into())
+                .on_action(cx.listener({
+                    let toggle = toggle.clone();
+                    move |_, _: &ActivateChoice, w, c| toggle(w, c)
+                }))
+                .on_click(cx.listener(move |_, _, w, c| toggle(w, c))),
+        );
+        if !open {
+            return ui;
+        }
         for (&(key, en, vi, _), input) in SETTINGS[..count].iter().zip(&self.settings) {
             ui = ui.child(labelled(key, say(en, vi), input));
         }
@@ -354,7 +477,14 @@ fn choice(
     let input = input.clone();
     let apply = move |w: &mut Window, cx: &mut App| {
         input.update(cx, |input, cx| {
-            let value = if append && !input.value().is_empty() {
+            let value = if append && input.value().lines().any(|line| line == value) {
+                input
+                    .value()
+                    .lines()
+                    .filter(|line| *line != value)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if append && !input.value().is_empty() {
                 format!("{}\n{value}", input.value())
             } else {
                 value.clone()
@@ -435,6 +565,98 @@ fn fields(value: &Value, path: &str, depth: usize, columns: &mut Vec<(String, &'
 mod tests {
     use super::*;
     use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn mounted_wave_api(app: &mut gpui::TestAppContext) {
+        let _renderer = crate::ui::form_controls::field::gallery::renderer(app);
+        app.update(|cx| {
+            crate::ui::init_studio_kit(cx);
+            bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let entry = crate::catalog::registered_entry(
+            lensweft_catalog::HTTP_REQUEST_ID,
+            lensweft_catalog::HTTP_TABLE_VERSION,
+        )
+        .unwrap();
+        for locale in [Locale::En, Locale::Vi] {
+            let target_id = Id::new("orders").unwrap();
+            let workflow = WorkflowDocument::with_variables(
+                Id::new("order_flow").unwrap(),
+                0,
+                vec![],
+                vec![Variable {
+                    id: target_id.clone(),
+                    name: "Orders".into(),
+                    ty: Scalar::DataTable,
+                    scope: Scope::Output,
+                }],
+            )
+            .unwrap();
+            let draft = Draft::new(WorkflowDraft::new("Orders", EditorSession::new(workflow)));
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(1440.), px(900.)));
+            cx.simulate_accessibility_activation();
+            studio.update_in(cx, |studio, w, cx| {
+                studio.home = None;
+                studio.locale = locale;
+                studio.replace_document(Document::Editable(Box::new(draft)), "", w, cx);
+                w.activate_window();
+                let target = studio.document.editable().unwrap().target_after_selection();
+                studio.open_picker(target, None, true, w, cx);
+                studio.configure_bindings(entry, FormMode::Insert, w, cx);
+            });
+            studio.update_in(cx, |studio, w, c| {
+                let Phase::Bindings(form) = &studio.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                for row in &form.rows {
+                    if let Some(input) = row.literal() {
+                        let text = match row.field.key {
+                            "host" => "orders.example",
+                            "path" => "/orders?state=open",
+                            _ => continue,
+                        };
+                        input.update(c, |i, c| i.restore_value(text, w, c));
+                    }
+                    if let Some(p) = &row.projection {
+                        p.sample.update(c, |i, c| {
+                            i.restore_value(r#"[{"record":{"access_token":"hidden"}}]"#, w, c);
+                            assert!(i.value().is_empty());
+                            i.restore_value(
+                                r#"[{"order":"A-1042","total":84.50,"paid":true}]"#,
+                                w,
+                                c,
+                            );
+                        });
+                        p.columns
+                            .update(c, |i, c| i.restore_value("text | order | /order", w, c));
+                        assert_eq!(p.options(c).columns.len(), 3);
+                    }
+                }
+                w.focus(&form.rows[0].focus, c);
+                c.notify();
+            });
+            crate::studio::capture_wave_three(&studio, cx, "api", locale);
+            assert!(studio.read_with(cx, |s, _| {
+                s.document.editable().unwrap().document().body().is_empty()
+            }));
+        }
+    }
+
+    #[test]
+    fn sample_rejects_sensitive_names_at_any_depth() {
+        for raw in [
+            r#"{"Authorization":"x"}"#,
+            r#"[{"items":[{"aCcEsS_token":"x"}]}]"#,
+            r#"{"sub":{"pass\u0077ord":"x"}}"#,
+            r#"{"headers":{"x-api-key":"x"}}"#,
+        ] {
+            assert!(!safe_sample(raw));
+        }
+        assert!(safe_sample(r#"[{"order":"A-1042","paid":true}]"#));
+    }
 
     #[gpui::test]
     fn http_table_keyboard_journey_en_and_vi(app: &mut gpui::TestAppContext) {
@@ -524,6 +746,19 @@ mod tests {
             focus("projection", "columns", cx);
             cx.simulate_keystrokes("ctrl-a");
             cx.simulate_input("unix_date 420 | Date | /epoch ");
+            studio.update_in(cx, |s, w, c| {
+                let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                let p = form
+                    .rows
+                    .iter()
+                    .find_map(|r| r.projection.as_ref())
+                    .unwrap();
+                w.focus(&p.pages_focus, c);
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
             focus("projection", "mode", cx);
             cx.simulate_input("page");
             studio.update_in(cx, |s, w, cx| {

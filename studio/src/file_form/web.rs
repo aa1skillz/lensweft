@@ -133,6 +133,9 @@ pub(super) fn configure(
             row.web_connection = Some(field);
         }
         "path" => {
+            if let Some(input) = row.literal() {
+                input.update(cx, |i, _| i.stage_ink(crate::input::StageInk::PageName));
+            }
             let target = if let Some(node) = current.and_then(|_| draft.selected_node()) {
                 PriorTextTarget::Saved {
                     workflow: draft.document().id(),
@@ -355,6 +358,10 @@ impl Studio {
         let mut controls = div().flex().flex_wrap().gap_2().items_center().child(
             parts
                 .choice_field("http-connection-choice", title, caption, false)
+                .flex_1()
+                .min_w(px(112.))
+                .bg(rgb(theme.panel))
+                .border_0()
                 .track_focus(&choose)
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {

@@ -638,3 +638,35 @@ fn excel_session_read_repairs_the_exact_refused_worksheet_or_range_before_add(
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn mounted_wave_excel(app: &mut TestAppContext) {
+    let _renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    app.update(|c| {
+        ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    crate::studio::step_shown::one_field_at_a_time::turn_on();
+    crate::studio::step_shown::one_field_at_a_time::with_ready_results();
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        mount(&studio, cx, seed(), locale);
+        create(&studio, cx, locale);
+        click(cx, "commit-insert");
+        let before = state(&studio, cx);
+        search_picker(&studio, cx, READ);
+        click(cx, "picker-excel.read_range");
+        focus_row(&studio, cx, READ, 0, false);
+        click(cx, "excel-session-read-range-session");
+        type_row(&studio, cx, 1, "Orders");
+        type_row(&studio, cx, 2, "B2:D4");
+        focus_row(&studio, cx, READ, 0, false);
+        assert!(cx.debug_bounds("excel-range-map").is_some());
+        crate::studio::capture_wave_three(&studio, cx, "excel", locale);
+        assert_eq!(state(&studio, cx), before);
+    }
+}

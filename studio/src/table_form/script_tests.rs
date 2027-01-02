@@ -188,6 +188,7 @@ fn python_typed_bindings_round_trip_and_edit_once(app: &mut TestAppContext) {
     choose(&studio, cx, part(1, Part::Column), 0);
     choose(&studio, cx, part(0, Part::Reading), 1);
     fill_in(cx, "script-0-to", "Độ dài");
+    presses::press(cx, "python-details");
     choose(&studio, cx, Open::Option(0), 1);
     let source = "output = {\"result\": len(input[\"startDay\"])}\n";
     code(&studio, cx, source);
@@ -672,4 +673,30 @@ fn form_switch_javascript_keep_falls_back_after_the_focused_field_is_removed(
         w.focused(c)
             .is_some_and(|f| f.is_rendered(w) && f != former)
     }));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn mounted_wave_python(app: &mut TestAppContext) {
+    let _renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = python(app, locale);
+        let before = revision(&studio, cx);
+        presses::press(cx, "script-add-input");
+        choose(&studio, cx, part(1, Part::Column), 0);
+        choose(&studio, cx, part(0, Part::Reading), 1);
+        fill_in(
+            cx,
+            "script-0-to",
+            if locale == Locale::En { "Day" } else { "Ngày" },
+        );
+        code(
+            &studio,
+            cx,
+            "date = input[\"startDay\"].strip()\nyear, month, day = date.split(\"-\")\n\noutput = {\"result\": int(day)}\n",
+        );
+        assert!(cx.debug_bounds("script-code").is_some());
+        crate::studio::capture_wave_three(&studio, cx, "python", locale);
+        assert_eq!(revision(&studio, cx), before);
+    }
 }

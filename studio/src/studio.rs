@@ -6050,7 +6050,7 @@ impl Studio {
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
-            .when_some(picker.error, |form, error| {
+            .when_some(picker.error.filter(|_| !matches!(&picker.phase, Phase::Bindings(binding) if binding.inline_web_error(self,cx))), |form, error| {
                 form.child(
                     div()
                         .id("picker-error")
@@ -6958,5 +6958,35 @@ mod literal_condition_tests {
         assert_eq!(conditions.get(&id("root")), Some(&true));
         assert_eq!(conditions.get(&id("nested")), Some(&false));
         assert!(!conditions.contains_key(&id("dynamic")));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn capture_wave_three(
+    studio: &Entity<Studio>,
+    cx: &mut gpui::VisualTestContext,
+    stem: &str,
+    locale: Locale,
+) {
+    use crate::ui::form_controls::field::gallery::draw;
+    let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") else {
+        return;
+    };
+    cx.simulate_mouse_move(point(px(30.), px(30.)), None, Default::default());
+    for dark in [false, true] {
+        studio.update(cx, |s, c| {
+            s.apply_theme(dark, c);
+            c.notify();
+        });
+        draw(cx);
+        let name = format!(
+            "{stem}-{}-{}.png",
+            if locale == Locale::En { "en" } else { "vi" },
+            if dark { "dark" } else { "light" }
+        );
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(&dir).join(name))
+            .unwrap();
     }
 }

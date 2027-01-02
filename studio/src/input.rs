@@ -110,6 +110,8 @@ pub struct TextInput {
     path_focus: Option<[gpui::Subscription; 2]>,
     /// A file: its name stands first while nobody types here.
     names_file: bool,
+    accept_edit: Option<fn(&str) -> bool>,
+    refused_edit: bool,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
     log_query: bool,
@@ -177,6 +179,8 @@ impl TextInput {
             accessible_name: None,
             path_focus: None,
             names_file: false,
+            accept_edit: None,
+            refused_edit: false,
             selected_range: 0..0,
             typed_brace: None,
             log_query: false,
@@ -232,6 +236,32 @@ impl TextInput {
     }
 
     /// Start with a value beside a placeholder that says how to type one.
+    pub(crate) fn guarded(mut self, check: fn(&str) -> bool) -> Self {
+        self.accept_edit = Some(check);
+        self
+    }
+
+    pub(crate) fn refused_edit(&self) -> bool {
+        self.refused_edit
+    }
+
+    fn accepts(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(check) = self.accept_edit else {
+            return true;
+        };
+        let next = [
+            &self.content[..range.start],
+            text,
+            &self.content[range.end..],
+        ]
+        .concat();
+        self.refused_edit = !check(&next);
+        if self.refused_edit {
+            cx.notify();
+        }
+        !self.refused_edit
+    }
+
     pub(crate) fn with_value(mut self, value: &str) -> Self {
         self.content = value.to_owned().into();
         self.selected_range = value.len()..value.len();
@@ -504,7 +534,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_composing() || self.value() == value {
+        if self.is_composing()
+            || !self.accepts(0..self.content.len(), value, cx)
+            || self.value() == value
+        {
             return;
         }
         self.history.clear();
@@ -990,6 +1023,9 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
+        if !self.accepts(range.clone(), &new_text, cx) {
+            return;
+        }
         let starts_query = if self.log_query {
             self.marked_range.is_none()
                 && new_text
@@ -1037,6 +1073,9 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
+        if !self.accepts(range.clone(), &new_text, cx) {
+            return;
+        }
         self.remember_stage_edit();
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()

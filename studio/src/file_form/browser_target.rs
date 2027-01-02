@@ -47,7 +47,7 @@ impl LocatorKind {
     fn label(self) -> Msg {
         match self {
             Self::TestId => Msg::Source("Test ID", "Test ID"),
-            Self::RoleName => Msg::Source("Role and name", "Vai trò và tên"),
+            Self::RoleName => Msg::Source("What it is and its words", "Loại và chữ trên trang"),
             Self::Text => Msg::Source("Visible text", "Văn bản hiển thị"),
         }
     }
@@ -309,8 +309,11 @@ impl BrowserTargetDraft {
                     })
                     .map(|(input, _, _)| input.focus_handle(cx)),
             )
-            .chain(self.place_first.then(|| self.strategy_focus().clone()))
             .chain(std::iter::once(self.scope_focus.clone()))
+            .chain(
+                (self.place_first && self.scope_expanded(cx))
+                    .then(|| self.strategy_focus().clone()),
+            )
             .chain(
                 (self.website_only.get() && !self.scope_expanded(cx))
                     .then(|| self.origin.focus_handle(cx)),
@@ -619,50 +622,67 @@ impl BrowserTargetDraft {
         let collapse = focus.clone();
         let weak = cx.entity().downgrade();
         let weak_collapse = weak.clone();
-        let control = parts
-            .disclosure(SELECTOR, label, expanded)
-            .debug_selector(|| SELECTOR.into())
-            .track_focus(focus)
-            .when(!expanded, |control| {
-                control
-                    .aria_description(description.clone())
-                    .tooltip(commands::tip(parts.theme, &description))
-                    .child(
-                        div()
-                            .debug_selector(|| "browser-target-scope-details".into())
-                            .flex()
-                            .flex_wrap()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_x_2()
-                            .justify_end()
-                            .child(parts.caption(origin).min_w_0().truncate())
-                            .when(!page, |el| {
-                                el.child(
-                                    parts
-                                        .caption(format!("{tab} · {scope}"))
-                                        .min_w_0()
-                                        .truncate(),
-                                )
-                            }),
-                    )
-            })
-            .key_context("ActivateChoice")
-            .on_click(cx.listener(move |s, _, w, c| {
-                s.set_browser_scope(index, &click, !expanded, w, c);
-            }))
-            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                c.stop_propagation();
-                s.set_browser_scope(index, &key, !expanded, w, c);
-            }))
-            .on_a11y_action(AccessibleAction::Expand, move |_, w, c| {
-                let _ = weak.update(c, |s, c| s.set_browser_scope(index, &expand, true, w, c));
-            })
-            .on_a11y_action(AccessibleAction::Collapse, move |_, w, c| {
-                let _ = weak_collapse.update(c, |s, c| {
-                    s.set_browser_scope(index, &collapse, false, w, c);
-                });
+        let control = if page {
+            parts
+                .row(SELECTOR, label, true)
+                .px_0()
+                .aria_expanded(expanded)
+                .child(div().flex_none().child(label))
+        } else {
+            parts.disclosure(SELECTOR, label, expanded)
+        }
+        .debug_selector(|| SELECTOR.into())
+        .track_focus(focus)
+        .when(!expanded, |control| {
+            control
+                .aria_description(description.clone())
+                .tooltip(commands::tip(parts.theme, &description))
+                .child(
+                    div()
+                        .debug_selector(|| "browser-target-scope-details".into())
+                        .flex()
+                        .flex_wrap()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_x_2()
+                        .justify_end()
+                        .child(parts.caption(origin).min_w_0().truncate())
+                        .when(!page, |el| {
+                            el.child(
+                                parts
+                                    .caption(format!("{tab} · {scope}"))
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                        }),
+                )
+        })
+        .when(page, |el| {
+            el.justify_between().child(
+                if expanded {
+                    Icon::Expanded
+                } else {
+                    Icon::Collapsed
+                }
+                .glyph(parts.theme.muted),
+            )
+        })
+        .key_context("ActivateChoice")
+        .on_click(cx.listener(move |s, _, w, c| {
+            s.set_browser_scope(index, &click, !expanded, w, c);
+        }))
+        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+            c.stop_propagation();
+            s.set_browser_scope(index, &key, !expanded, w, c);
+        }))
+        .on_a11y_action(AccessibleAction::Expand, move |_, w, c| {
+            let _ = weak.update(c, |s, c| s.set_browser_scope(index, &expand, true, w, c));
+        })
+        .on_a11y_action(AccessibleAction::Collapse, move |_, w, c| {
+            let _ = weak_collapse.update(c, |s, c| {
+                s.set_browser_scope(index, &collapse, false, w, c);
             });
+        });
         div()
             .relative()
             .min_w_0()
@@ -680,7 +700,11 @@ impl BrowserTargetDraft {
     ) -> Div {
         const SELECT: &str = "browser-target-find-by";
         let theme = parts.theme;
-        let label = locale.label(FIND_BY);
+        let label = locale.label(if self.place_first {
+            Msg::Source("How to find it", "Cách tìm")
+        } else {
+            FIND_BY
+        });
         let selected = self.kind.get();
         let cursor = self.cursor.get();
         let focus = &self.strategy;
@@ -751,7 +775,7 @@ impl BrowserTargetDraft {
                             .items_center()
                             .justify_between()
                             .child(parts.caption(label))
-                            .child(trigger.border_0().h(px(28.)).w(px(174.))),
+                            .child(trigger.border_0().h(px(28.)).w(px(200.))),
                     )
                 } else {
                     group
@@ -1024,7 +1048,15 @@ mod dismiss_test;
 pub(super) fn page_form(entry: &Entry) -> bool {
     matches!(
         (entry.id, entry.version),
-        ("browser.navigate" | "browser.get_text", 1)
+        (
+            "browser.navigate"
+                | "browser.get_text"
+                | "browser.wait"
+                | "browser.extract_table"
+                | "browser.launch"
+                | "browser.close",
+            1
+        )
     )
 }
 
@@ -1052,9 +1084,17 @@ pub(super) fn prepare(
             target.place_first = true;
             if insert {
                 target.kind.set(LocatorKind::RoleName);
-                target
-                    .role
-                    .update(cx, |i, c| i.restore_value("heading", window, c));
+                target.role.update(cx, |i, c| {
+                    i.restore_value(
+                        match form.entry.id {
+                            "browser.extract_table" => "table",
+                            "browser.wait" => "button",
+                            _ => "heading",
+                        },
+                        window,
+                        c,
+                    )
+                });
                 target.website_only.set(true);
             }
             target
@@ -1122,7 +1162,7 @@ pub(super) fn session(
             row.selected().map(|_| Scalar::BrowserSession),
             theme,
         ))
-        .child(Icon::Down.glyph(theme.muted).size(px(14.)));
+        .child(Icon::Expanded.glyph(theme.muted));
     div()
         .flex()
         .items_center()
@@ -1187,7 +1227,11 @@ impl BrowserTargetDraft {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(locale.label(Msg::Source("What to read", "Nội dung cần đọc")))
+                    .child(locale.label(match form.entry.id {
+                        "browser.wait" => Msg::Source("What to wait for", "Đối tượng cần chờ"),
+                        "browser.extract_table" => Msg::Source("Table to read", "Bảng cần đọc"),
+                        _ => Msg::Source("What to read", "Nội dung cần đọc"),
+                    }))
                     .child(
                         div()
                             .id("web-place-info")
@@ -1198,6 +1242,5 @@ impl BrowserTargetDraft {
                     ),
             )
             .child(card)
-            .child(self.strategy_field(form, index, parts, locale, cx))
     }
 }

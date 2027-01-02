@@ -238,3 +238,137 @@ pub(super) fn prepare(
         .map_err(|error| locale.label(crate::model::bounded_authoring_error(error)))?;
     Ok(true)
 }
+
+/// A bounded schematic of ordinary A1 addresses. Other range expressions
+/// stay editable and go through the existing authoring checks unchanged.
+fn cell(address: &str) -> Option<(usize, usize)> {
+    let a = address.strip_prefix('$').unwrap_or(address);
+    let split = a.find(|c: char| !c.is_ascii_alphabetic())?;
+    if !(1..=3).contains(&split) {
+        return None;
+    }
+    let (letters, digits) = a.split_at(split);
+    let digits = digits.strip_prefix('$').unwrap_or(digits);
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let col = letters.bytes().fold(0usize, |n, b| {
+        n * 26 + usize::from(b.to_ascii_uppercase() - b'A' + 1)
+    });
+    let row = digits.parse::<usize>().ok()?;
+    (col <= 16384 && row <= 1048576).then_some((col, row))
+}
+
+fn column_name(mut n: usize) -> String {
+    let mut label = String::new();
+    while n > 0 {
+        n -= 1;
+        label.insert(0, (b'A' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    label
+}
+
+pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<Div> {
+    let value = value.trim();
+    let (a, b) = value.split_once(':').unwrap_or((value, value));
+    let (x, y) = cell(a)?;
+    let (end, bottom) = cell(b)?;
+    if end < x || bottom < y {
+        return None;
+    }
+    let cols = end - x + 1;
+    let rows = bottom - y + 1;
+    let title = locale.label(Msg::Source("Map of the cells", "Sơ đồ vùng ô"));
+    let tone = t.tone(crate::style::Family::Table);
+    let axis = |start: usize, last: usize, limit: usize| {
+        let mut labels = Vec::new();
+        if start > 1 {
+            labels.push(start - 1)
+        }
+        if last - start > 3 {
+            labels.extend([start, start + 1, 0, last]);
+        } else {
+            labels.extend(start..=last);
+        }
+        if last < limit {
+            labels.push(last + 1)
+        }
+        labels
+    };
+    let letters = axis(x, end, 16384);
+    let numbers = axis(y, bottom, 1048576);
+    let label = |text: String| {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(18.))
+            .child(text)
+    };
+    let mut map = div()
+        .debug_selector(|| "excel-range-map".into())
+        .flex()
+        .flex_col()
+        .flex_none()
+        .rounded(px(8.))
+        .p_2()
+        .bg(rgb(t.panel))
+        .text_size(px(metrics::CAPTION))
+        .text_color(rgb(t.muted))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .child(title)
+                .child(format!("{rows} × {cols}")),
+        )
+        .child(
+            div()
+                .flex()
+                .pl(px(58.))
+                .children(letters.iter().map(|&col| {
+                    label(if col == 0 {
+                        "…".into()
+                    } else {
+                        column_name(col)
+                    })
+                    .flex_1()
+                })),
+        );
+    for n in numbers {
+        map = map.child(
+            div()
+                .flex()
+                .child(label(if n == 0 { "…".into() } else { n.to_string() }).w(px(58.)))
+                .children(letters.iter().map(|&col| {
+                    let marked = (n == 0 || (y..=bottom).contains(&n))
+                        && (col == 0 || (x..=end).contains(&col));
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(18.))
+                        .when(marked, |el| el.bg(rgb(tone.fill)))
+                        .child(
+                            div()
+                                .size(px(if marked { 5. } else { 2. }))
+                                .rounded_full()
+                                .bg(rgb(if marked { tone.ink } else { t.border })),
+                        )
+                })),
+        );
+    }
+    Some(map)
+}
+
+#[test]
+fn map_handles_excel_limits_and_opaque_expressions() {
+    assert_eq!(cell("$b$2"), Some((2, 2)));
+    assert_eq!(cell("XFD1048576"), Some((16384, 1048576)));
+    assert_eq!(column_name(16384), "XFD");
+    for value in ["A0", "XFE1", "A1048577", "A1:B", "opaque", "1", ""] {
+        assert_eq!(cell(value), None);
+    }
+}
