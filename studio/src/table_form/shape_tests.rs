@@ -12,6 +12,8 @@ fn open_shape(cx: &mut VisualTestContext) {
     picker(cx);
     click(cx, "picker-map-columns-authorized");
     assert!(cx.debug_bounds("table-form").is_some());
+    presses::press(cx, "shape-add-calculation");
+    presses::press(cx, "shape-more");
 }
 
 fn opened<'a>(
@@ -213,7 +215,9 @@ fn texts_new_names_and_the_order_of_the_columns(app: &mut TestAppContext) {
     // A column that keeps its name, and moves before the text.
     presses::press(cx, "shape-add-column");
     choose(&studio, cx, part(7, Part::Column), 1);
-    presses::press(cx, "shape-8-earlier");
+    click(cx, "shape-8-earlier");
+    cx.simulate_keystrokes("alt-up");
+    settle(cx);
     assert_eq!(sort_tests::rows(&studio, cx).0[0], "Le,Le / A-1");
     // Every other column is one press.
     presses::press(cx, "shape-add-others");

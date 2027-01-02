@@ -38,8 +38,15 @@ fn open_in<'a>(
     });
     settle(cx);
     picker(cx);
-    if selector == "picker-compare-authorized" && cx.debug_bounds(selector).is_none() {
-        cx.simulate_input(locale.label(join::compare::NAME));
+    if cx.debug_bounds(selector).is_none() {
+        let named = match selector {
+            "picker-compare-authorized" => join::compare::NAME,
+            "picker-choose-columns-authorized" => Msg::Source("Choose columns", "Chọn cột"),
+            "picker-rename-columns-authorized" => Msg::Source("Rename columns", "Đổi tên cột"),
+            "picker-add-column-authorized" => Msg::Source("Add a column", "Thêm cột"),
+            _ => panic!("missing {selector}"),
+        };
+        cx.simulate_input(locale.label(named));
         settle(cx);
     }
     click(cx, selector);
@@ -150,30 +157,32 @@ fn mounted_w2_map_columns(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-map-columns-authorized", true);
+    let (studio, cx) = open(app, dir.path(), "picker-choose-columns-authorized", true);
     let before = studio.read_with(cx, |s, _| snapshot(s));
-    presses::press(cx, "shape-2-remove");
-    presses::press(cx, "shape-leave-out");
-    presses::press(cx, "shape-add-column");
-    choose(&studio, cx, part(3, Part::Column), 2);
-    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500");
+    presses::press(cx, "shape-source-tick-1");
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,1500");
     capture(&studio, cx, "choose-columns");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 
-    shape_tests::write_in(&studio, cx, |shape| &shape.items[0].name, "Order total");
-    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500");
+    let (studio, cx) = open(app, dir.path(), "picker-rename-columns-authorized", true);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    shape_tests::write_in(&studio, cx, |shape| &shape.items[2].name, "Order total");
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,North,1500");
     capture(&studio, cx, "rename-columns");
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 
-    presses::press(cx, "shape-add-others");
-    presses::press(cx, "shape-add-calculation");
-    let left = form(&studio, cx, |form, _| {
-        let Kind::Shape(shape) = &form.kind else {
-            panic!("Map columns is open");
-        };
-        shape.first_piece(shape.items.len() - 1)
-    });
-    choose(&studio, cx, part(left, Part::Column), 3);
-    choose(&studio, cx, part(left + 1, Part::Column), 3);
-    assert_eq!(sort_tests::rows(&studio, cx).0[0], "1500,A-1,North,2250000");
+    let (studio, cx) = open(app, dir.path(), "picker-add-column-authorized", true);
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    choose(&studio, cx, part(0, Part::Column), 3);
+    choose(&studio, cx, part(1, Part::Column), 0);
+    shape_tests::write_in(
+        &studio,
+        cx,
+        |shape| &shape.items[0].what.pieces()[1].given,
+        "1.1",
+    );
+    shape_tests::write_in(&studio, cx, |shape| &shape.items[0].name, "Total");
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,North,1500,1650.0");
     capture(&studio, cx, "add-column");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }

@@ -236,6 +236,7 @@ struct Job {
     sample_sources: Vec<Id>,
     sort_key: Option<(String, CellCompare)>,
     pairs: Option<([Id; 2], [String; 2], [String; 2])>,
+    shape_source: Option<Id>,
     /// The two tables to find the columns in that belong together. The settings
     /// are only there to read the tables then.
     guess: Option<[Id; 2]>,
@@ -272,6 +273,7 @@ struct Made {
     sort_ties: Option<bool>,
     pairs: Option<paired_rows::Sample>,
     compare_changes: Vec<Vec<String>>,
+    shape_source: Vec<(String, String)>,
 }
 
 enum Ending {
@@ -332,7 +334,9 @@ impl Job {
             sort_ties: None,
             pairs: None,
             compare_changes: Vec::new(),
+            shape_source: Vec::new(),
         };
+        let shape_id = self.shape_source.as_ref();
         kept.sample_tables(std::mem::take(&mut self.sample_sources));
         let deadline = Deadline::after(self.longest).expect("valid fixed duration");
         let control = self.stop.control();
@@ -452,6 +456,9 @@ impl Job {
         // Counting the cells has the same time as everything else.
         let late = || deadline.remaining().is_zero();
         let stopped = || control.check().is_err() || late();
+        if let Some(table) = shape_id.and_then(|id| kept.verified_table(id)) {
+            made.shape_source = first_values(table);
+        }
         if let Some(summary) = made.cells.first().and_then(|step| step.compare.as_ref()) {
             made.compare_changes = made.tables[0][0]
                 .rows()
@@ -1010,6 +1017,16 @@ fn grouped_rows(
 
 /// Every row with its new columns, or as it comes in while the settings are not
 /// finished.
+fn first_values(table: &DataTable) -> Vec<(String, String)> {
+    table.rows().first().map_or_else(Vec::new, |row| {
+        table
+            .columns()
+            .zip(row.cells())
+            .map(|(column, value)| (column.name.to_owned(), value.chars().take(72).collect()))
+            .collect()
+    })
+}
+
 fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
     let table = &made.tables[0][0];
     let count = table.rows().len();
@@ -1038,7 +1055,11 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
     let rows = locale.quantity(count);
     Shown {
         diagram: None,
-        effect: effect::Effect::default(),
+        effect: effect::Effect {
+            column_values: first_values(table),
+            source_values: made.shape_source,
+            ..Default::default()
+        },
         total: match (shaped, locale) {
             (false, _) => rows_in(count, locale),
             (true, Locale::En) if count == 1 => format!("1 row, {columns} columns"),
@@ -1818,6 +1839,9 @@ impl Studio {
             inputs,
             columns,
             rules,
+            shape_source: matches!(form.kind, Kind::Shape(_))
+                .then(|| sample_sources.first().cloned())
+                .flatten(),
             sample_sources,
             sort_key,
             pairs,
@@ -2114,7 +2138,7 @@ impl Studio {
                 }
                 if sampled {
                     let most = locale.quantity(StepPreview::SAMPLE_ROWS);
-                    let words = match (locale, form.join().is_some()) {
+                    let words = match (locale, matches!(form.kind, Kind::Join(_))) {
                         (Locale::En, false) => format!("Preview of the first {most} rows."),
                         (Locale::En, true) => {
                             format!("Preview of up to the first {most} rows of each table.")

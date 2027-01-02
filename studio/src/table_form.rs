@@ -97,6 +97,7 @@ use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
 use script::Script;
 pub(super) use script::{holds_script, kind_words as script_kind_words};
+pub(super) use shape::Opening as ShapeOpening;
 use shape::Shape;
 use sort::Sort;
 use view::REMOVE;
@@ -789,6 +790,7 @@ impl Studio {
         // The first thing that has to be chosen.
         let first = match &form.kind {
             Kind::Join(join) => join.first_focus(),
+            Kind::Shape(shape) if saved.is_none() => shape.opening_focus(cx),
             Kind::Script(script) => Some(script.editor_focus(cx)),
             _ => form.kind.wrong_part(0, cx),
         };

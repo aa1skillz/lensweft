@@ -1504,7 +1504,7 @@ impl Studio {
                 .when(!comparing, |line| line.gap_2())
         };
         let gap = || div().w(px(REMOVE)).flex_none();
-        effect::sentence(format!("pair-{key}"), name)
+        effect::sentence(format!("pair-{key}"), name.clone())
             .child(
                 line()
                     .child(column(0))

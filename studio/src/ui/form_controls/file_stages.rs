@@ -331,7 +331,7 @@ fn table_sample(table: &lensweft_runtime::csv::DataTable, theme: Theme) -> Div {
     let number: Vec<_> = table
         .columns()
         .take(4)
-        .map(|column| matches!(column.ty, Scalar::Integer | Scalar::Decimal))
+        .map(|column| column.ty == Scalar::Integer)
         .collect();
     let cells = |words: Vec<&str>| {
         div()

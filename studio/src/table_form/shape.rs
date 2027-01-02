@@ -13,7 +13,7 @@ use lensweft_editor::workflow::{
 };
 use one_table::{Chosen, ItemField, OneTable};
 use rules::{plain_value, readings, shown_value, stray_point, wrong_words};
-use view::{Choices, Named, Pick, item_card, problem_line};
+use view::{Choices, Named, Pick, problem_line};
 
 /// The blocks of the settings above the first item.
 const BEFORE_ITEMS: usize = 2;
@@ -86,6 +86,7 @@ pub(super) struct ItemRow {
     saved: Option<String>,
     /// It was saved as a text with nothing in it.
     empty: bool,
+    enabled: bool,
     /// Move up, Remove, the operator, the decimals, one more column, more text.
     focus: [FocusHandle; 6],
 }
@@ -99,6 +100,18 @@ pub(super) struct Shape {
     /// Keep, leave out, one more calculation, text, column, every other column,
     /// stop, leave empty.
     focus: [FocusHandle; 8],
+    source_focus: Vec<[FocusHandle; 3]>,
+    details: bool,
+    details_focus: FocusHandle,
+    opening: Opening,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::studio) enum Opening {
+    #[default]
+    Choose,
+    Rename,
+    Add,
 }
 
 fn new_stop(cx: &mut Context<Studio>) -> FocusHandle {
@@ -234,13 +247,9 @@ impl What {
 }
 
 impl ItemRow {
-    fn stops(&self, first: bool, cx: &App) -> Vec<FocusHandle> {
+    fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let [up, remove, operator, decimals, add_cell, add_text] = self.focus.clone();
-        let mut stops = Vec::new();
-        if !first {
-            stops.push(up);
-        }
-        stops.push(remove);
+        let mut stops = vec![up, remove];
         match &self.what {
             What::Cell(piece) => stops.push(piece.focus[0].clone()),
             What::Text(parts) => {
@@ -256,14 +265,20 @@ impl ItemRow {
             What::Calculation { sides, .. } => {
                 for (at, side) in sides.iter().enumerate() {
                     if at == 1 {
-                        stops.extend([operator.clone(), decimals.clone()]);
+                        stops.push(operator.clone());
                     }
                     stops.push(side.focus[0].clone());
-                    match side.cell {
-                        true => stops.push(side.focus[1].clone()),
-                        false => stops.extend(side.given.stops(cx)),
+                    if !side.cell {
+                        stops.extend(side.given.stops(cx));
                     }
                 }
+                stops.extend(
+                    sides
+                        .iter()
+                        .filter(|side| side.cell)
+                        .map(|side| side.focus[1].clone()),
+                );
+                stops.push(decimals);
             }
         }
         stops.push(self.name.input.focus_handle(cx));
@@ -282,6 +297,11 @@ impl ItemRow {
 
 impl Shape {
     fn new(table: OneTable, cx: &mut Context<Studio>) -> Self {
+        let source_focus = table
+            .columns
+            .iter()
+            .map(|_| std::array::from_fn(|_| new_stop(cx)))
+            .collect();
         Self {
             table,
             items: Vec::new(),
@@ -289,6 +309,10 @@ impl Shape {
             unfit: UnfitResult::Refuse,
             next_key: 0,
             focus: std::array::from_fn(|_| new_stop(cx)),
+            source_focus,
+            details: false,
+            details_focus: new_stop(cx),
+            opening: Opening::Choose,
         }
     }
 
@@ -296,6 +320,12 @@ impl Shape {
         let rows = self.items.iter();
         let written: Vec<_> = rows.map(|row| (row.key, row.what.written())).collect();
         let before = std::mem::replace(&mut self.table, table);
+        self.source_focus = self
+            .table
+            .columns
+            .iter()
+            .map(|_| std::array::from_fn(|_| new_stop(cx)))
+            .collect();
         for piece in self.items.iter_mut().flat_map(|row| row.what.pieces_mut()) {
             let kind = piece.chosen.follow(&before, &self.table, locale);
             let ways = kind.map(formats).unwrap_or_default();
@@ -350,6 +380,7 @@ impl Shape {
             && matches!(&what, What::Text(parts) if !parts.is_empty() && parts.iter().all(blank));
         let row = ItemRow {
             empty,
+            enabled: true,
             key: self.fresh_key(),
             what,
             name: ValueField::named(shown, locale.label(COLUMN_NAME), cx),
@@ -363,6 +394,52 @@ impl Shape {
 
     fn item_mut(&mut self, key: usize) -> Option<&mut ItemRow> {
         self.items.iter_mut().find(|row| row.key == key)
+    }
+
+    /// The default column policy already passes these columns through, in their
+    /// source order. Make them explicit when a user edits a row in that list.
+    fn list_kept_columns(&mut self, locale: Locale, cx: &mut Context<Studio>) -> bool {
+        if self.others == OtherColumns::LeaveOut {
+            return true;
+        }
+        let unlisted = self.unlisted();
+        if self.items.len() + unlisted.len() > MAX_LISTED_COLUMNS {
+            return false;
+        }
+        let count = unlisted.len();
+        for at in unlisted {
+            self.add_source_column(at, locale, cx);
+        }
+        self.items.rotate_right(count);
+        self.others = OtherColumns::LeaveOut;
+        true
+    }
+
+    fn add_source_column(&mut self, at: usize, locale: Locale, cx: &mut Context<Studio>) -> usize {
+        let mut piece = self.piece(None, locale, cx);
+        let column = &self.table.columns[at];
+        piece.chosen.set(column);
+        let name = column.caption.clone();
+        self.add(What::Cell(Box::new(piece)), Some(&name), locale, cx)
+    }
+
+    fn item_for_source(&self, source: usize) -> Option<usize> {
+        let reference = &self.table.columns.get(source)?.reference;
+        self.items.iter().position(|row| {
+            matches!(&row.what, What::Cell(piece)
+            if piece.chosen.column.as_ref().is_some_and(|column| column.same_column(reference)))
+        })
+    }
+
+    pub(super) fn opening_focus(&self, cx: &App) -> Option<FocusHandle> {
+        match self.opening {
+            Opening::Choose => self.source_focus.first().map(|row| row[1].clone()),
+            Opening::Rename => self
+                .items
+                .first()
+                .map(|row| row.name.input.focus_handle(cx)),
+            Opening::Add => self.wrong_part(0, cx),
+        }
     }
 
     fn piece_mut(&mut self, key: usize) -> Option<&mut Piece> {
@@ -562,12 +639,19 @@ impl Shape {
     /// that a calculation cannot work with.
     pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         let [keep, leave, calculation, text, column, others, stop, empty] = self.focus.clone();
-        let mut blocks = vec![Vec::new(), vec![keep, leave]];
-        let items = self.items.iter().enumerate();
-        blocks.extend(items.map(|(at, row)| row.stops(at == 0, cx)));
-        let mut add = vec![calculation, text, column];
-        if self.offers_others() {
-            add.push(others);
+        let sources = self
+            .unlisted()
+            .into_iter()
+            .flat_map(|at| self.source_focus[at].clone())
+            .collect();
+        let mut blocks = vec![Vec::new(), sources];
+        blocks.extend(self.items.iter().map(|row| row.stops(cx)));
+        let mut add = vec![calculation, self.details_focus.clone()];
+        if self.details {
+            add.extend([text, column, keep, leave]);
+            if self.offers_others() {
+                add.push(others);
+            }
         }
         blocks.push(add);
         if self.calculates() {
@@ -649,6 +733,9 @@ impl Shape {
     pub(super) fn config(&self, locale: Locale, cx: &App) -> Result<TypedTableConfig, Problem> {
         let mut columns = Vec::with_capacity(self.items.len());
         for (at, row) in self.items.iter().enumerate() {
+            if !row.enabled {
+                continue;
+            }
             let value = self.value(row, cx).map_err(|words| Problem {
                 at: Spot::Item(at),
                 words: locale.label(words),
@@ -738,7 +825,16 @@ impl Shape {
         let TypedTableApplyIssue::Config(error) = issue else {
             return Problem::form(STALE, locale);
         };
-        let at = error.at.map_or(Spot::Form, Spot::Item);
+        let at = error
+            .at
+            .and_then(|at| {
+                self.items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.enabled)
+                    .nth(at)
+            })
+            .map_or(Spot::Form, |(at, _)| Spot::Item(at));
         let (at, words) = match error.issue {
             E::DuplicateKey => (
                 at,
@@ -883,13 +979,172 @@ fn line() -> Div {
     div().flex().items_center().gap_2()
 }
 
+fn shown_value_for(form: &TableForm, name: &str, source: bool) -> Option<String> {
+    let effect = &form.preview.shown.as_ref()?.effect;
+    let values = if source {
+        &effect.source_values
+    } else {
+        &effect.column_values
+    };
+    values
+        .iter()
+        .find(|(column, _)| column == name)
+        .map(|(_, value)| run_results::readable(value))
+}
+
+fn source_key(at: usize) -> usize {
+    usize::MAX - at
+}
+
+fn reorder_columns(
+    form: &mut TableForm,
+    key: usize,
+    change: effect::Reorder,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    let locale = form.place.locale;
+    let Some(shape) = form.shape_mut() else {
+        return;
+    };
+    if !shape.list_kept_columns(locale, cx) {
+        return;
+    }
+    let position = |key| {
+        shape
+            .items
+            .iter()
+            .position(|row| row.key == key)
+            .or_else(|| shape.item_for_source(usize::MAX - key))
+    };
+    let Some(at) = position(key) else { return };
+    let to = match change {
+        effect::Reorder::Earlier => at.saturating_sub(1),
+        effect::Reorder::Later => (at + 1).min(shape.items.len() - 1),
+        effect::Reorder::Before(key) => {
+            let Some(to) = position(key) else { return };
+            to - usize::from(to > at)
+        }
+    };
+    if to != at {
+        let row = shape.items.remove(at);
+        shape.items.insert(to, row);
+    }
+    let focus = shape.items[to].focus[0].clone();
+    window.focus(&focus, cx);
+    form.scroll.scroll_to_item(BEFORE_ITEMS + to);
+}
+
 impl Studio {
+    fn shape_source_row(
+        &self,
+        form: &TableForm,
+        shape: &Shape,
+        at: usize,
+        position: usize,
+        unlisted: usize,
+        parts: Parts<'static>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = form.place.locale;
+        let column = &shape.table.columns[at];
+        let name = run_results::readable(&column.caption);
+        let kept = shape.others == OtherColumns::Keep;
+        let can_list = if kept {
+            shape.items.len() + unlisted <= MAX_LISTED_COLUMNS
+        } else {
+            shape.items.len() < MAX_LISTED_COLUMNS
+        };
+        let [grip, tick, name_focus] = &shape.source_focus[at];
+        let edit = move |rename| {
+            move |form: &mut TableForm, window: &mut Window, cx: &mut Context<Self>| {
+                let Some(shape) = form.shape_mut() else {
+                    return;
+                };
+                if !can_list || !shape.list_kept_columns(locale, cx) {
+                    return;
+                }
+                let row = shape
+                    .item_for_source(at)
+                    .unwrap_or_else(|| shape.add_source_column(at, locale, cx));
+                let item = &mut shape.items[row];
+                if kept && !rename {
+                    item.enabled = false;
+                }
+                let focus = if rename {
+                    item.name.input.focus_handle(cx)
+                } else {
+                    item.focus[1].clone()
+                };
+                window.focus(&focus, cx);
+                form.scroll.scroll_to_item(BEFORE_ITEMS + row);
+            }
+        };
+        let tag = locale.label(Msg::Source("Keep", "Giữ"));
+        let limit = locale.label(Msg::Source(
+            "This step can list up to 128 columns",
+            "Bước này liệt kê tối đa 128 cột",
+        ));
+        let state = if can_list {
+            State::Rest
+        } else {
+            State::Disabled(limit)
+        };
+        let tick = parts
+            .state(state)
+            .check(
+                SharedString::from(format!("shape-source-tick-{at}")),
+                "",
+                kept,
+            )
+            .debug_selector(move || format!("shape-source-tick-{at}"))
+            .aria_label(format!("{tag} {name}"))
+            .track_focus(tick)
+            .w(px(28.))
+            .flex_none()
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.change_table_form(window, cx, edit(false))
+            }));
+        let title = parts
+            .state(state)
+            .button(
+                SharedString::from(format!("shape-source-name-{at}")),
+                Button::Quiet,
+                name.clone(),
+                None,
+            )
+            .debug_selector(move || format!("shape-source-name-{at}"))
+            .track_focus(name_focus)
+            .flex_1()
+            .min_w_0()
+            .justify_start()
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.change_table_form(window, cx, edit(true))
+            }));
+        let reorder = (kept && can_list).then(|| {
+            self.rule_grip(
+                form,
+                (format!("shape-source-grip-{at}"), name),
+                (source_key(at), position, unlisted + shape.items.len()),
+                grip,
+                reorder_columns,
+                cx,
+            )
+        });
+        line().children(reorder).child(tick).child(title).children(
+            shown_value_for(form, &column.caption, true)
+                .map(|value| parts.caption(value).max_w(px(77.))),
+        )
+    }
+
     /// Open the form for a step at the place of the popup, or for the saved
     /// step that the popup was opened for.
     pub(in crate::studio) fn open_shape_form(
         &mut self,
         offer: &Rc<Offer>,
         saved: Option<&CatalogAction>,
+        opening: Opening,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -906,6 +1161,7 @@ impl Studio {
             return;
         };
         let mut shape = Shape::new(table, cx);
+        shape.opening = opening;
         if let Some(list) = list {
             shape.others = list.others;
             shape.unfit = list.unfit;
@@ -918,9 +1174,11 @@ impl Studio {
                 let name = one.name.unwrap_or_default();
                 shape.add(what, Some(&name), locale, cx);
             }
-        } else {
+        } else if matches!(opening, Opening::Add) {
             let what = shape.new_calculation(locale, cx);
             shape.add(what, None, locale, cx);
+        } else if matches!(opening, Opening::Rename) {
+            shape.list_kept_columns(locale, cx);
         }
         self.show_table_form(
             Place::of(offer),
@@ -970,7 +1228,8 @@ impl Studio {
         });
         let source = self
             .source_block(form, &shape.table.source, parts, cx)
-            .children(renamed);
+            .children(renamed)
+            .children(effect::settings(form, theme));
         let keeps = shape.others == OtherColumns::Keep;
         let others = self.two_choices(
             say("Other columns", "Các cột khác"),
@@ -994,11 +1253,20 @@ impl Studio {
             ],
             theme,
         );
-        let mut blocks = vec![source.into_any_element(), others.into_any_element()];
+        let unlisted = shape.unlisted();
+        let source_rows =
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(unlisted.iter().enumerate().map(|(position, &at)| {
+                    self.shape_source_row(form, shape, at, position, unlisted.len(), parts, cx)
+                }));
+        let mut blocks = vec![source.into_any_element(), source_rows.into_any_element()];
         let items = shape.items.iter().enumerate();
         let items = items.map(|(at, row)| self.shape_card(form, shape, at, row, parts, cx));
         blocks.extend(items.map(IntoElement::into_any_element));
-        blocks.push(self.shape_adds(form, shape, cx).into_any_element());
+        blocks.push(self.shape_adds(form, shape, others, cx).into_any_element());
         if shape.calculates() {
             let stops = shape.unfit == UnfitResult::Refuse;
             let unfit = self.two_choices(
@@ -1037,7 +1305,7 @@ impl Studio {
     }
 
     /// The buttons that put one more item at the end.
-    fn shape_adds(&self, form: &TableForm, shape: &Shape, cx: &Context<Self>) -> Div {
+    fn shape_adds(&self, form: &TableForm, shape: &Shape, choices: Div, cx: &Context<Self>) -> Div {
         type New = fn(&mut Shape, Locale, &mut Context<Studio>) -> What;
 
         let locale = form.place.locale;
@@ -1093,18 +1361,29 @@ impl Studio {
                 cx,
             )
         });
-        div()
+        let label = if shape.details {
+            say("Fewer column options", "Bớt tùy chọn cột")
+        } else {
+            say("More column options", "Thêm tùy chọn cột")
+        };
+        let settings = Parts::new(self.theme(), Density::Compact)
+            .button("shape-more", Button::Quiet, label, None)
+            .debug_selector(|| "shape-more".into())
+            .track_focus(&shape.details_focus)
+            .child(label)
+            .on_click(cx.listener(|studio, _, window, cx| {
+                studio.change_table_form(window, cx, |form, _, _| {
+                    if let Some(shape) = form.shape_mut() {
+                        shape.details = !shape.details;
+                    }
+                });
+            }));
+        let advanced = div()
             .flex()
             .flex_none()
             .flex_wrap()
             .gap_x_2()
             .gap_y_1()
-            .child(more(
-                "shape-add-calculation",
-                say("Calculation", "Phép tính"),
-                calculation,
-                Shape::new_calculation,
-            ))
             .child(more(
                 "shape-add-text",
                 say("Text from columns", "Ghép chữ"),
@@ -1117,7 +1396,21 @@ impl Studio {
                 column,
                 |shape, locale, cx| What::Cell(Box::new(shape.piece(None, locale, cx))),
             ))
-            .children(every)
+            .child(choices.w_full())
+            .children(every);
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(more(
+                "shape-add-calculation",
+                say("Add a column", "Thêm cột"),
+                calculation,
+                Shape::new_calculation,
+            ))
+            .child(settings)
+            .children(shape.details.then_some(advanced))
     }
 
     fn shape_card(
@@ -1154,13 +1447,23 @@ impl Studio {
             } => {
                 let [left, right] = sides.each_ref().map(|side| {
                     let column = self.piece_column(card, side, true, cx);
-                    let beside = match side.cell {
-                        true => self.side_reading(card, side, cx),
-                        false => self.given_field(card, side, Scalar::Integer, cx),
-                    };
-                    line().child(column).child(beside)
+                    column.children(
+                        (!side.cell).then(|| self.given_field(card, side, Scalar::Integer, cx)),
+                    )
                 });
-                vec![left, self.work_line(card, *operator, *decimals, cx), right]
+                let (operator, rounding) = self.work_controls(card, *operator, *decimals, cx);
+                let readings = sides
+                    .iter()
+                    .filter(|side| side.cell)
+                    .map(|side| self.side_reading(card, side, cx));
+                vec![
+                    line()
+                        .items_start()
+                        .child(left)
+                        .child(operator)
+                        .child(right),
+                    line().children(readings).child(rounding),
+                ]
             }
         };
         let label = locale.label(match row.what {
@@ -1175,20 +1478,97 @@ impl Studio {
             .flex_1()
             .min_w_0()
             .child(row.name.input.clone());
-        item_card(
-            format!("shape-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
+        let body = match &row.what {
+            What::Cell(piece) if let Some(original) = piece.caption(&shape.table) => {
+                let shown = row.typed_name(cx);
+                let result = if shown.is_empty() { original } else { &shown };
+                let old =
+                    (result != original).then(|| parts.caption(run_results::readable(original)));
+                let grip = self.shape_grip(card, at, key, &row.focus[0], cx);
+                let description = format!("{} {original}", card.say("Keep", "Giữ"));
+                let tick = parts
+                    .check(
+                        SharedString::from(format!("shape-{key}-tick")),
+                        "",
+                        row.enabled,
+                    )
+                    .debug_selector(move || format!("shape-{key}-tick"))
+                    .aria_label(description)
+                    .track_focus(&row.focus[1])
+                    .flex_none()
+                    .w(px(28.))
+                    .on_click(cx.listener(move |studio, _, window, cx| {
+                        studio.change_table_form(window, cx, |form, _, cx| {
+                            let Some(shape) = form.shape_mut() else {
+                                return;
+                            };
+                            if shape.list_kept_columns(locale, cx)
+                                && let Some(row) = shape.item_mut(key)
+                            {
+                                row.enabled = !row.enabled;
+                            }
+                        });
+                    }));
+                let sample = shown_value_for(form, result, false)
+                    .or_else(|| shown_value_for(form, original, true));
+                let sample = sample.map(|text| parts.caption(text).max_w(px(78.)));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(line().child(grip).child(tick).child(field).children(sample))
+                    .children(old.map(|old| old.pl(px(62.))))
+                    .children(shape.details.then_some(lines).into_iter().flatten())
+            }
+            _ => {
+                let label = if matches!(&row.what, What::Calculation { .. }) {
+                    card.say("as", "thành")
+                } else {
+                    label
+                };
+                let name = row.typed_name(cx);
+                let sample = shown_value_for(form, &name, false)
+                    .map(|text| parts.caption(text).max_w(px(78.)));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.shape_head(card, at, title, cx))
+                    .children(lines)
+                    .child(
+                        line()
+                            .child(div().flex_none().text_color(rgb(theme.muted)).child(label))
+                            .child(field)
+                            .children(sample),
+                    )
+            }
+        };
+        effect::sentence(format!("shape-{key}"), name)
+            .child(body)
+            .children(problem.map(|problem| problem_line("shape-problem", problem.words, theme)))
+    }
+
+    fn shape_grip(
+        &self,
+        card: Card<'_>,
+        at: usize,
+        key: usize,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let before = if card.shape.others == OtherColumns::Keep {
+            card.shape.unlisted().len()
+        } else {
+            0
+        };
+        self.rule_grip(
+            card.form,
+            (format!("shape-{key}-earlier"), card.name.to_owned()),
+            (key, before + at, before + card.shape.items.len()),
+            focus,
+            reorder_columns,
+            cx,
         )
-        .child(self.shape_head(card, at, title, cx))
-        .children(lines)
-        .child(
-            line()
-                .child(div().flex_none().text_color(rgb(theme.muted)).child(label))
-                .child(field),
-        )
-        .children(problem.map(|problem| problem_line("shape-problem", problem.words, theme)))
     }
 
     /// What the item is, Move up and Remove.
@@ -1203,31 +1583,7 @@ impl Studio {
         let name = card.name;
         let key = card.row.key;
         let [up, remove, ..] = &card.row.focus;
-        let earlier = (at > 0).then(|| {
-            self.item_button(
-                format!("shape-{key}-earlier"),
-                format!("{} {name}", card.say("Move up", "Chuyển lên")),
-                Icon::Down
-                    .glyph(theme.ink)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))),
-                up,
-                move |form, window, cx| {
-                    let Some(shape) = form.shape_mut() else {
-                        return;
-                    };
-                    let at = shape.items.iter().position(|row| row.key == key);
-                    let Some(at) = at.filter(|at| *at > 0) else {
-                        return;
-                    };
-                    shape.items.swap(at, at - 1);
-                    // The first item has no such button any more.
-                    let row = &shape.items[at - 1];
-                    window.focus(&row.focus[usize::from(at == 1)], cx);
-                    form.scroll.scroll_to_item(BEFORE_ITEMS + at - 1);
-                },
-                cx,
-            )
-        });
+        let grip = self.shape_grip(card, at, key, up, cx);
         let remove = self.item_button(
             format!("shape-{key}-remove"),
             format!("{} {name}", card.say("Remove", "Bỏ")),
@@ -1253,7 +1609,7 @@ impl Studio {
             .min_w_0()
             .font_weight(FontWeight::MEDIUM)
             .child(title);
-        line().child(title).children(earlier).child(remove)
+        line().child(grip).child(title).child(remove)
     }
 
     /// The columns of the table. A side of a calculation has a number to type
@@ -1343,13 +1699,13 @@ impl Studio {
     }
 
     /// The operator, and the places that the result is rounded to.
-    fn work_line(
+    fn work_controls(
         &self,
         card: Card<'_>,
         operator: Operator,
         decimals: Option<u8>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, Div) {
         let locale = card.form.place.locale;
         let key = card.row.key;
         let name = card.name;
@@ -1359,7 +1715,7 @@ impl Studio {
             place: Open::Rule(key, Part::Operator),
             id: format!("shape-{key}-operator").into(),
             label: format!("{name}, {}", card.say("what to work out", "tính gì")).into(),
-            words: operator_words(operator, locale).into(),
+            words: sign(operator).into(),
             chosen: Operator::ALL.iter().position(|one| *one == operator),
             items: words.collect(),
         };
@@ -1407,9 +1763,10 @@ impl Studio {
         let [_, _, operator, decimals, ..] = &card.row.focus;
         let operators = self.choice(card.form, operators, operator, card.parts, choose, cx);
         let rounds = self.choice(card.form, rounds, decimals, card.parts, pick, cx);
-        line()
-            .child(div().flex_1().min_w_0().child(operators))
-            .child(div().w(px(164.)).flex_none().child(rounds))
+        (
+            div().w(px(58.)).flex_none().child(operators),
+            div().flex_1().min_w_0().child(rounds),
+        )
     }
 
     /// Something typed, or a variable of this type.

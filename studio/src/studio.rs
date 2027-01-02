@@ -975,8 +975,10 @@ struct Picker {
     grouping: Option<grouping_picker::GroupingPicker>,
     grouping_offer_focus: FocusHandle,
     grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
-    predicate_offer_focus: [FocusHandle; 7],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 7]>,
+    predicate_offer_focus: [FocusHandle; predicate_picker::NATIVE_OFFER_COUNT],
+    predicate_offer_epoch: std::cell::RefCell<
+        [Option<Rc<predicate_picker::Offer>>; predicate_picker::NATIVE_OFFER_COUNT],
+    >,
     columns_offer_focus: FocusHandle,
     columns_offer_epoch: std::cell::RefCell<Option<Rc<predicate_picker::ColumnsOffer>>>,
     preview_edit_search: FocusHandle,

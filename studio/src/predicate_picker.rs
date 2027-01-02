@@ -32,16 +32,23 @@ enum Offered {
     Sort,
     Group,
     MapColumns,
+    ChooseColumns,
+    RenameColumns,
+    AddColumn,
     Compare,
     Join,
     Validate,
 }
 
-const OFFERED: [Offered; 7] = [
+pub(super) const NATIVE_OFFER_COUNT: usize = 10;
+const OFFERED: [Offered; NATIVE_OFFER_COUNT] = [
     Offered::Filter,
     Offered::Sort,
     Offered::Group,
     Offered::MapColumns,
+    Offered::ChooseColumns,
+    Offered::RenameColumns,
+    Offered::AddColumn,
     Offered::Compare,
     Offered::Join,
     Offered::Validate,
@@ -84,6 +91,9 @@ impl Offered {
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
             Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
             Self::MapColumns => Msg::Source("Change columns", "Đổi các cột"),
+            Self::ChooseColumns => Msg::Source("Choose columns", "Chọn cột"),
+            Self::RenameColumns => Msg::Source("Rename columns", "Đổi tên cột"),
+            Self::AddColumn => Msg::Source("Add a column", "Thêm cột"),
             Self::Compare => Msg::Source("Compare tables", "So sánh bảng"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
@@ -95,7 +105,9 @@ impl Offered {
             Self::Filter => "data.filter",
             Self::Sort => "data.sort",
             Self::Group => "data.group",
-            Self::MapColumns => "data.map_columns",
+            Self::MapColumns | Self::ChooseColumns | Self::RenameColumns | Self::AddColumn => {
+                "data.map_columns"
+            }
             Self::Join | Self::Compare => "data.join",
             Self::Validate => "data.validate",
         }
@@ -107,6 +119,9 @@ impl Offered {
             Self::Sort => "picker-sort-authorized",
             Self::Group => "picker-group-authorized",
             Self::MapColumns => "picker-map-columns-authorized",
+            Self::ChooseColumns => "picker-choose-columns-authorized",
+            Self::RenameColumns => "picker-rename-columns-authorized",
+            Self::AddColumn => "picker-add-column-authorized",
             Self::Compare => "picker-compare-authorized",
             Self::Join => "picker-join-authorized",
             Self::Validate => "picker-validate-authorized",
@@ -131,6 +146,14 @@ impl Offered {
     /// Whether the search is for this step: its name, its ID or a word that the
     /// catalog knows it by.
     fn found_by(self, query: &str, locale: Locale) -> bool {
+        if matches!(
+            self,
+            Self::ChooseColumns | Self::RenameColumns | Self::AddColumn
+        ) {
+            let query = fold_search(query);
+            return !query.is_empty()
+                && fold_search(locale.label(self.title())).starts_with(&query);
+        }
         if self == Self::Compare {
             let version = lensweft_catalog::COMPARE_VERSION;
             return crate::catalog::registered_entry(self.id(), version).is_some_and(|entry| {
@@ -1015,7 +1038,7 @@ impl Studio {
                                 "One row for each value, with counts and totals. The workflow changes when you apply.",
                                 "Một hàng cho mỗi giá trị, kèm số đếm và tổng. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
-                            Offered::MapColumns => Msg::Source(
+                            Offered::MapColumns | Offered::ChooseColumns | Offered::RenameColumns | Offered::AddColumn => Msg::Source(
                                 "Add calculated columns, put texts together, rename or leave out columns. The workflow changes when you apply.",
                                 "Thêm cột tính, ghép chữ, đổi tên hoặc bỏ cột. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
@@ -1102,7 +1125,15 @@ impl Studio {
             Offered::Filter => self.open_filter_form(offer, None, w, cx),
             Offered::Sort => self.open_sort_form(offer, None, w, cx),
             Offered::Group => self.open_group_form(offer, None, w, cx),
-            Offered::MapColumns => self.open_shape_form(offer, None, w, cx),
+            Offered::MapColumns | Offered::ChooseColumns => {
+                self.open_shape_form(offer, None, table_form::ShapeOpening::Choose, w, cx)
+            }
+            Offered::RenameColumns => {
+                self.open_shape_form(offer, None, table_form::ShapeOpening::Rename, w, cx)
+            }
+            Offered::AddColumn => {
+                self.open_shape_form(offer, None, table_form::ShapeOpening::Add, w, cx)
+            }
             Offered::Compare => self.begin_compare(w, cx),
             Offered::Join => self.begin_join(offer, w, cx),
             Offered::Validate => self.start_predicate_form(offer, w, cx),
@@ -1130,8 +1161,21 @@ impl Studio {
             Offered::Filter => return self.open_filter_form(&offer, Some(node), w, cx),
             Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
             Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
-            Offered::MapColumns => return self.open_shape_form(&offer, Some(node), w, cx),
-            Offered::Compare | Offered::Join | Offered::Validate => {}
+            Offered::MapColumns => {
+                return self.open_shape_form(
+                    &offer,
+                    Some(node),
+                    table_form::ShapeOpening::Choose,
+                    w,
+                    cx,
+                );
+            }
+            Offered::Compare
+            | Offered::Join
+            | Offered::Validate
+            | Offered::ChooseColumns
+            | Offered::RenameColumns
+            | Offered::AddColumn => {}
         }
         let (input, outputs) = ("schema", ["valid", "errors"]);
         let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {

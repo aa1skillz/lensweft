@@ -149,7 +149,11 @@ impl BindingForm {
 }
 
 impl Studio {
-    pub(super) fn sample_chosen_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn sample_chosen_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = self.open_binding_form() else {
             return;
         };

@@ -16,6 +16,8 @@ pub(super) struct Effect {
     pub(super) bars: Option<Bars>,
     pub(super) empty_keys: Option<bool>,
     pub(super) join_counts: Option<[usize; 2]>,
+    pub(super) column_values: Vec<(String, String)>,
+    pub(super) source_values: Vec<(String, String)>,
 }
 
 pub(super) struct Bars {
@@ -87,7 +89,7 @@ impl Bars {
                             .child(
                                 div()
                                     .h_full()
-                                    .w(gpui::percentage(fraction))
+                                    .w(gpui::relative(fraction))
                                     .rounded_md()
                                     .bg(rgb(theme.tone(crate::style::Family::Table).ink)),
                             ),
@@ -233,9 +235,11 @@ impl Studio {
                 |drag, _, _, cx| cx.new(|_| drag.clone()),
             )
             .drag_over::<Drag>(move |style, drag, _, _| {
-                style.when(Rc::ptr_eq(&target, &drag.own) && drag.key != key, |drop| {
-                    drop.bg(rgb(theme.selection))
-                })
+                if Rc::ptr_eq(&target, &drag.own) && drag.key != key {
+                    style.bg(rgb(theme.selection))
+                } else {
+                    style
+                }
             })
             .on_drop(cx.listener(move |studio, drag: &Drag, w, cx| {
                 if Rc::ptr_eq(&origin, &drag.own) && drag.key != key {
