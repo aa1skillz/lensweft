@@ -2373,7 +2373,9 @@ impl Studio {
                     .child(self.direction_button(theme, cx))
                     .child(
                         footer::group()
-                            .children(toggle)
+                            .children(
+                                toggle.map(|button| button.child(Icon::Canvas.glyph(theme.ink))),
+                            )
                             .children(parent)
                             .when_some(partial, |bar, (message, _)| {
                                 bar.child(

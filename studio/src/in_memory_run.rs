@@ -2002,6 +2002,16 @@ impl Studio {
                 python.is_some_and(python_run::Outcome::uncertain),
                 self.locale,
             );
+            // A failed final step has no Completed event. Only time a start
+            // observed during this run, up to receipt of its terminal report.
+            if matches!(finished.terminal, runtime_v1::Terminal::Failed(_))
+                && let Some(last) = finished.events.last()
+                && let Some(start) = active.card_starts.remove(&last.node)
+            {
+                active
+                    .card_times
+                    .insert(last.node.clone(), took.saturating_sub(start));
+            }
             let ended = results::Ended {
                 identity: active.identity,
                 started: active.entry.started(),

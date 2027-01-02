@@ -1235,7 +1235,6 @@ impl Studio {
             .aria_label(label)
             .aria_expanded(current.is_some())
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Canvas.glyph(theme.ink))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !toggle.is_rendered(window)
                     || !window.is_window_active()

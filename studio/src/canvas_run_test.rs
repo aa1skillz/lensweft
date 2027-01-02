@@ -72,6 +72,41 @@ mod canvas_run {
         }
     }
     #[gpui::test]
+    fn failed_step_has_a_clock_and_later_steps_never_ran(app: &mut TestAppContext) {
+        let wire = flow(
+            json!([]),
+            json!([
+                step(
+                    "check",
+                    "queue.raise_business",
+                    json!({"code":typed("Text","CHECK"),"message":typed("Text","Missing order")}),
+                    json!({})
+                ),
+                step(
+                    "ready",
+                    "system.log",
+                    json!({"message":typed("Text","Order ready")}),
+                    json!({})
+                )
+            ]),
+        );
+        let (studio, cx) = mount(app, &wire, Locale::En, false);
+        start(&studio, cx);
+        assert!(matches!(
+            terminal(&studio, cx),
+            runtime_v1::Terminal::Failed(_)
+        ));
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let nodes = &draft.root().nodes;
+            assert!(s.canvas_evidence(&nodes[0]).unwrap().time.is_some());
+            let skipped = s.canvas_evidence(&nodes[1]).unwrap();
+            assert!(skipped.skipped && skipped.time.is_none());
+            assert_eq!(skipped.row.unwrap().1, "Not run");
+        });
+    }
+
+    #[gpui::test]
     fn completed_work_before_a_workflow_stop_is_named(app: &mut TestAppContext) {
         let mut wire = output("depot", "North");
         wire["body"]

@@ -989,7 +989,6 @@ impl Studio {
                     .when(shape, |d| d.w_full().flex_col().gap_1().py_2())
                     .when(zoom, |row| {
                         row.min_h(px(height))
-                            .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
                             .when(reason.is_some(), |row| row.opacity(0.7))
                     })
                     .aria_label(label.clone())
@@ -1086,7 +1085,7 @@ impl Studio {
                     let lines = entries.split_off(entries.len() - segments);
                     let rest = entries.split_off(2);
                     list.child(div().flex().flex_none().gap_1().children(entries))
-                        .children(overview.map(|button| button.w_full().justify_start().px_2().gap_2()
+                        .children(overview.map(|button| button.w_full().flex_none().h(px(height)).justify_start().px_2()
                             .child(self.locale.label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ")))))
                         .children(rest)
                         .when(segments>0,|d|d.child(div().flex().flex_none().items_center().gap_1().pl_2()

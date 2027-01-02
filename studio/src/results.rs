@@ -1983,8 +1983,10 @@ impl Studio {
         let mark = results.summary.terminal_mark(id);
         let stop = self.canvas_stop_id() == Some(id);
         let skipped = matches!(mark, Some(TerminalMark::NotTaken))
-            || (report.terminal == Terminal::WorkflowStopped
-                && results.until.is_none()
+            || (matches!(
+                report.terminal,
+                Terminal::WorkflowStopped | Terminal::Failed(_)
+            ) && results.until.is_none()
                 && mark.is_none()
                 && !report.events.iter().any(|event| &event.node == id));
         let row = if skipped {

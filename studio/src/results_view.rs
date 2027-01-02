@@ -761,22 +761,19 @@ impl Studio {
             .min_w_0()
             .items_center()
             .gap(px(8.))
-            .when(
-                !open || status != ExecutionStatus::Succeeded || went_on,
-                |row| {
-                    row.child(
-                        div()
-                            .id("run-results-mark")
-                            .flex_none()
-                            .tooltip(rail::status_tip(theme, &spoken))
-                            .child(if went_on {
-                                Icon::Warning.glyph(theme.warning)
-                            } else {
-                                status.icon().glyph(status.tone(theme))
-                            }),
-                    )
-                },
-            )
+            .when(!open || went_on, |row| {
+                row.child(
+                    div()
+                        .id("run-results-mark")
+                        .flex_none()
+                        .tooltip(rail::status_tip(theme, &spoken))
+                        .child(if went_on {
+                            Icon::Warning.glyph(theme.warning)
+                        } else {
+                            status.icon().glyph(status.tone(theme))
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("run-results-status")
@@ -893,7 +890,7 @@ impl Studio {
                         }))
                         .cursor_pointer()
                         .rounded(px(crate::style::metrics::CHIP_RADIUS))
-                        .px_1()
+                        .pr_1()
                         .h(px(28.))
                         .flex()
                         .items_center()

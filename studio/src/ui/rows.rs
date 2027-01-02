@@ -520,7 +520,12 @@ impl TableDelegate for Grid {
         let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
             Some(at) => {
-                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning);
+                // Align figures with the header text before Kit's sort button
+                // (12 px icon with 2 px padding on each side).
+                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning)
+                    .when(self.numbers[at] && self.reader.is_some(), |value| {
+                        value.pr(px(16.))
+                    });
                 if let Some((_, max)) = self.measure.filter(|(i, _)| *i == at) {
                     let ratio = self.raw(row, at).parse::<f32>().unwrap_or_default() / max;
                     div()
