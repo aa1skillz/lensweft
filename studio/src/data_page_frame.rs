@@ -195,7 +195,7 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
     };
     let previous = studio.read_with(cx, |s, _| (s.locale, s.theme().ink));
     for (locale, lang) in [(Locale::En, "en"), (Locale::Vi, "vi")] {
-        if matches!(name, "page" | "facts" | "wide") {
+        if matches!(name, "page" | "facts" | "wide" | "record") {
             studio.update_in(cx, |s, w, c| {
                 s.close_variables(w, c);
                 s.locale = locale;
@@ -267,4 +267,72 @@ fn data_page_overview_keyboard_and_wide_table(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("data-facts").is_none());
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-overview").is_none());
+}
+
+#[gpui::test]
+fn file_check_and_record_in_data(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("orders.csv");
+    std::fs::write(&csv, "Order,Customer\nA-1001,Ava Lee\n").unwrap();
+    let wire = json!({"schema_version":1,"workflow_id":"files","name":"Check daily files","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[
+            {"id":"source","name":"Orders file","type":"FilePath","scope":"input"},
+            {"id":"found","name":"Has receipts file","type":"Boolean","scope":"output"},
+            {"id":"facts","name":"Orders file details","type":"Record","scope":"output"}],
+        "body":[
+            {"kind":"action","id":"check","action":"file.exists","version":1,
+             "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":dir.path().join("receipts.csv")}}},"outputs":{"exists":"found"}},
+            {"kind":"action","id":"info","action":"file.info","version":1,
+             "inputs":{"path":{"kind":"variable","id":"source"}},"outputs":{"info":"facts"}}]});
+    let file = dir.path().join("Check daily files.lwflow");
+    std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
+    let source = lensweft_runtime::SelectedFile::hold_up_to(
+        csv.to_str().unwrap().to_owned(),
+        1024 * 1024,
+        Arc::new(StopSignal::default().control()),
+        lensweft_wait::Deadline::after(Duration::from_secs(3)).unwrap(),
+    )
+    .unwrap()
+    .remember()
+    .unwrap();
+    let given = HashMap::from([(id("info"), dropped_run::GivenFile::Known(source))]);
+    studio.update_in(cx, |s, w, c| {
+        s.load_file(file, w, c);
+        w.focus(&s.focus, c);
+        s.run_with(in_memory_run::Reach::All, None, Some(&given), w, c);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    click(cx, "run-file-confirm-0");
+    click(cx, "runtime-v1-submit");
+    for _ in 0..200 {
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(40));
+        settle(cx);
+    }
+    studio.read_with(cx, |s, _| {
+        let report = s.last_report().unwrap();
+        assert!(matches!(report.outputs[0].1, Value::Boolean(false)));
+        assert!(matches!(report.outputs[1].1, Value::Record(_)));
+    });
+    if cx.debug_bounds("data-list").is_none() {
+        click(cx, "data-tab");
+    }
+    look_at(cx, "data-item-found");
+    capture_data(&studio, "missing", cx);
+    look_at(cx, "data-item-facts");
+    click(cx, "data-explore");
+    assert!(says(cx, "size_bytes"));
+    capture_data(&studio, "record", cx);
 }
