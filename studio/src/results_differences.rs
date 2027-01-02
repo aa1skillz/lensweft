@@ -2148,3 +2148,19 @@ impl Studio {
 #[cfg(test)]
 #[path = "results_differences_test.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+impl Differences {
+    pub(super) fn assert_text_values(&self, cx: &App) {
+        let g = self.table.read(cx).delegate();
+        let pair = &g.facts.pairs[0];
+        for row in 0..43 {
+            let raw = g.cell(row, pair.first);
+            assert_eq!(g.value(row, pair.first, pair.apart), raw);
+            assert_eq!(
+                g.drawn(row, 0, Some(&|_, _| true)),
+                Drawn::One(raw.to_owned())
+            );
+        }
+    }
+}

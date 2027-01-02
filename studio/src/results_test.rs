@@ -1706,7 +1706,7 @@ fn full_table_view_opens_by_keyboard_and_returns_to_the_same_result(app: &mut Te
 }
 
 #[gpui::test]
-fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppContext) {
+fn full_table_csv_follows_visible_order_without_changing_report(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     let csv = b"Amount,Customer\n9.20,Nguyen\n1.10,Tran\n2.30,Pham\n";
     give(
@@ -1743,8 +1743,8 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
     choose_entry(cx, "run-export-save");
     finish(cx, &after);
     assert_eq!(
-        std::fs::read(&before).unwrap(),
-        std::fs::read(&after).unwrap()
+        std::fs::read_to_string(&after).unwrap(),
+        "\u{feff}Amount,Customer\r\n9.20,Nguyen\r\n2.30,Pham\r\n1.10,Tran\r\n"
     );
     assert_eq!(
         studio.read_with(cx, |s, _| {

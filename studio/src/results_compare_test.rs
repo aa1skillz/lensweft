@@ -797,3 +797,132 @@ fn compare_scroll_and_switch_on_one_thousand_by_thirty(app: &mut gpui::TestAppCo
     );
     eprintln!("1000 x 30, three frames per action: scroll {scroll:?}, filter {elapsed:?}");
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn press_result(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn comparison_copy_and_csv_distinguish_missing_from_empty(app: &mut gpui::TestAppContext) {
+    let (_, cx) = window_of(
+        app,
+        "key,value\nA,\" \"\nB,\" \"\nC,ok\n",
+        "key,value\nB,\"\"\nC,ok\n",
+    );
+    draw(cx);
+    press_result(cx, "copy-result");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("view.csv");
+    press_result(cx, "results-export-menu");
+    press_result(cx, "run-export-visible");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        draw(cx);
+        if path.is_file() {
+            break;
+        }
+    }
+    let saved = std::fs::read_to_string(path).unwrap();
+    for (data, sep) in [(&copied, "\t"), (&saved, ",")] {
+        assert!(
+            data.lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("{sep}status")),
+            "{data}"
+        );
+        for (key, state) in [("A", "Only in a"), ("B", "Different"), ("C", "Same")] {
+            assert!(
+                data.lines()
+                    .any(|r| r.starts_with(key) && r.ends_with(&format!("{sep}{state}"))),
+                "{data}"
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn comparison_text_stays_distinct_in_grid_and_detail(app: &mut gpui::TestAppContext) {
+    let mut csv = String::from("key,value\n");
+    for i in 0..40 {
+        csv += &format!("k{i},12345\n");
+    }
+    for (i, gap) in ['\u{2009}', '\u{a0}', '\u{202f}'].into_iter().enumerate() {
+        csv += &format!("x{i},12{gap}345\n");
+    }
+    let (studio, cx) = window_of(app, &csv, &csv);
+    for locale in [super::super::Locale::En, super::super::Locale::Vi] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c)
+        });
+        draw(cx);
+        studio.read_with(cx, |s, c| {
+            s.results
+                .as_ref()
+                .unwrap()
+                .differences()
+                .unwrap()
+                .assert_text_values(c)
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn full_comparison_speaks_the_selected_kind_and_count(app: &mut gpui::TestAppContext) {
+    let (studio, cx) = window_of(app, "key,value\nA,1\nB,2\n", "key,value\nA,3\nB,2\n");
+    draw(cx);
+    press_result(cx, "difference-kind-0");
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    draw(cx);
+    let ax = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(
+        ax.lines().any(
+            |line| line.contains("Different, a and b, matched by key, 1 row")
+                && line.to_lowercase().contains("table")
+        ),
+        "{ax}"
+    );
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn switching_language_relabels_finished_action_chips(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let rule = rule("a", "Amount", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[rule], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nA,1100\nB,200\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    for name in ["Filter rows", "Read CSV"] {
+        if name == "Read CSV" {
+            press_result(cx, "result-check");
+        }
+        for locale in [super::super::Locale::En, super::super::Locale::Vi] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.results_change_language(w, c)
+            });
+            draw(cx);
+            let text = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+            assert_eq!(
+                text.contains(name),
+                locale == super::super::Locale::En,
+                "{text}"
+            );
+        }
+    }
+}
