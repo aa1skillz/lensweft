@@ -848,7 +848,14 @@ impl Studio {
         if let Some(at) = there.iter().position(|(_, one)| one.id == *id) {
             let row = data_list_row(&there, at);
             if page.long_list.item_count() > row {
-                page.long_list.scroll_to_reveal_item(row);
+                if page.long_list.bounds_for_item(row).is_none() {
+                    page.long_list.scroll_to(gpui::ListOffset {
+                        item_ix: row,
+                        offset_in_item: px(0.),
+                    });
+                } else {
+                    page.long_list.scroll_to_reveal_item(row);
+                }
             }
             page.scroll.scroll_to_item(row);
         }

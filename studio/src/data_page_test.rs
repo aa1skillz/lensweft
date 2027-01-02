@@ -129,6 +129,17 @@ fn settle_type_picker(cx: &mut VisualTestContext) {
 fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
     click(cx, "data-port-type-select");
     settle_type_picker(cx);
+    let menu = cx.debug_bounds("dropdown-menu").unwrap();
+    let target = cx.debug_bounds(selector).unwrap().center();
+    if !menu.contains(&target) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: menu.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), menu.center().y - target.y)),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    assert!(menu.contains(&cx.debug_bounds(selector).unwrap().center()));
     click(cx, selector);
     settle_type_picker(cx);
     assert!(cx.debug_bounds(selector).is_none());
@@ -2132,7 +2143,14 @@ fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContex
         );
     });
     keys(cx, "ctrl-z");
-    assert_eq!(snapshot(cx), original);
+    // Undo restores the document while the revision advances to fence stale edits.
+    let (bytes, depth) = snapshot(cx);
+    let mut restored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let initial: serde_json::Value = serde_json::from_slice(&original.0).unwrap();
+    assert_eq!(depth, original.1);
+    assert_eq!(restored["revision"], 2);
+    restored["revision"] = initial["revision"].clone();
+    assert_eq!(restored, initial);
 }
 
 #[gpui::test]
@@ -2198,7 +2216,12 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
             s.choose_data(&id(&format!("v{}", count - 1)), w, c)
         });
         settle(cx);
-        assert!(cx.debug_bounds(last).is_some());
+        assert!(
+            cx.debug_bounds(last).is_some(),
+            "{count}, {:?}, {:?}",
+            list.logical_scroll_top(),
+            list.viewport_bounds()
+        );
         assert!(cx.debug_bounds("data-item-v0").is_none());
     }
 }

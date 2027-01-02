@@ -1221,7 +1221,7 @@ impl Studio {
                         .field_group(
                             "data-port-default-value",
                             label,
-                            div().w(px(160.)).child(editor.clone()),
+                            div().w(px(120.)).child(editor.clone()),
                             None,
                         )
                         // A spin button can only expose a numeric value. Keep
@@ -1231,7 +1231,7 @@ impl Studio {
                                 && !raw.is_empty()
                                 && raw.parse::<i64>().is_err()
                             {
-                                group.aria_description(raw)
+                                group.aria_label(format!("{label} · {raw}"))
                             } else {
                                 group
                             }

@@ -488,7 +488,7 @@ impl Studio {
             .when(on, |group| {
                 group
                     .group("chosen-data")
-                    .rounded(px(10.))
+                    .rounded(px(metrics::CARD_RADIUS))
                     .bg(rgb(theme.selection))
             })
             .child(
@@ -815,7 +815,7 @@ impl Studio {
                 Parts::new(theme, Density::Compact)
                     .tile(icon, family)
                     .size(px(21.))
-                    .rounded(px(5.)),
+                    .rounded(px(metrics::CHIP_RADIUS)),
             )
             .on_hover(cx.listener(move |s, on: &bool, _, cx| {
                 if let Some(page) = &mut s.data.0 {
@@ -990,7 +990,7 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .when_some(count.clone(), |v, count| {
                                 v.min_w(px(86.))
-                                    .text_size(px(19.))
+                                    .text_size(px(metrics::HEADING))
                                     .line_height(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.ink))
