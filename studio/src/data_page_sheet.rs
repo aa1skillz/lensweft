@@ -372,7 +372,8 @@ impl Studio {
                     w.focus(&stops[(at + step) % stops.len()], c);
                     w.prevent_default();
                     c.stop_propagation();
-                } else if tree.is_focused(w) && e.keystroke.modifiers == Modifiers::default() {
+                } else if tree.is_focused(w) && e.keystroke.modifiers == gpui::Modifiers::default()
+                {
                     let action = match e.keystroke.key.as_str() {
                         "up" => "ui::SelectUp",
                         "down" => "ui::SelectDown",
