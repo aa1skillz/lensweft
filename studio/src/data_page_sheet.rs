@@ -133,14 +133,14 @@ impl Studio {
             let Some(item) = tree.read(c).selected_item().filter(|i| !i.is_folder()) else {
                 return;
             };
-            if let Ok(id) = Id::new(item.id.to_string()) {
+            if let Ok(id) = Id::new(&item.id) {
                 s.inspect_data(id, w, c);
             }
         });
         form.overview = Some(Overview {
             tree: tree.clone(),
             _watch: watch,
-            back: form.cancel.clone(),
+            back: c.focus_handle().tab_stop(true),
             toggle: c.focus_handle().tab_stop(true),
             selected: None,
             rows: None,
