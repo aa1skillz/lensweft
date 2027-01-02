@@ -215,6 +215,9 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
                     c.notify();
                 });
                 settle(cx);
+                if name == "drag" {
+                    start_note_drag(cx);
+                }
                 let suffix = if dark { "dark" } else { "light" };
                 cx.update(|w, _| w.render_to_image())
                     .unwrap()
@@ -223,6 +226,14 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
                             .join(format!("{name}-{lang}-{suffix}-{width}.png")),
                     )
                     .unwrap();
+                if name == "drag" {
+                    cx.simulate_mouse_up(
+                        point(px(450.), px(240.)),
+                        MouseButton::Left,
+                        Default::default(),
+                    );
+                    settle(cx);
+                }
             }
         }
     }
@@ -284,34 +295,25 @@ fn file_check_and_record_in_data(app: &mut TestAppContext) {
     let wire = json!({"schema_version":1,"workflow_id":"files","name":"Check daily files","revision":1,
         "resources":[],"subflows":[],"layout":{"positions":{}},
         "variables":[
-            {"id":"source","name":"Orders file","type":"FilePath","scope":"input"},
             {"id":"found","name":"Has receipts file","type":"Boolean","scope":"output"},
             {"id":"facts","name":"Orders file details","type":"Record","scope":"output"}],
         "body":[
             {"kind":"action","id":"check","action":"file.exists","version":1,
              "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":dir.path().join("receipts.csv")}}},"outputs":{"exists":"found"}},
             {"kind":"action","id":"info","action":"file.info","version":1,
-             "inputs":{"path":{"kind":"variable","id":"source"}},"outputs":{"info":"facts"}}]});
+             "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":csv}}},"outputs":{"info":"facts"}}]});
     let file = dir.path().join("Check daily files.lwflow");
     std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
-    let source = lensweft_runtime::SelectedFile::hold_up_to(
-        csv.to_str().unwrap().to_owned(),
-        1024 * 1024,
-        Arc::new(StopSignal::default().control()),
-        lensweft_wait::Deadline::after(Duration::from_secs(3)).unwrap(),
-    )
-    .unwrap()
-    .remember()
-    .unwrap();
-    let given = HashMap::from([(id("info"), dropped_run::GivenFile::Known(source))]);
     studio.update_in(cx, |s, w, c| {
         s.load_file(file, w, c);
         w.focus(&s.focus, c);
-        s.run_with(in_memory_run::Reach::All, None, Some(&given), w, c);
     });
+    settle(cx);
+    keys(cx, "ctrl-f5");
     cx.executor().advance_clock(Duration::from_secs(1));
     settle(cx);
     click(cx, "run-file-confirm-0");
+    click(cx, "run-file-confirm-1");
     click(cx, "runtime-v1-submit");
     for _ in 0..200 {
         if studio.read_with(cx, |s, _| s.last_report().is_some()) {

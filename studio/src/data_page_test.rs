@@ -2118,19 +2118,10 @@ fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContex
         })
     };
     let original = snapshot(cx);
-    let start = in_sight(cx, "data-item-note");
-    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(
-        start + point(px(16.), px(0.)),
-        MouseButton::Left,
-        Default::default(),
-    );
-    settle(cx);
-    let target = cx.debug_bounds("data-drop-0").unwrap().center();
-    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
-    settle(cx);
-    assert_eq!(snapshot(cx), original);
     frame::capture_data(&studio, "drag", cx);
+    assert_eq!(snapshot(cx), original);
+    let target = start_note_drag(cx);
+    assert_eq!(snapshot(cx), original);
     cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
     settle(cx);
     studio.read_with(cx, |s, _| {
@@ -2204,7 +2195,9 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
         if count == 60 {
             frame::capture_data(&studio, "sixty", cx);
         }
-        if let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") {
+        if let Some(dir) = std::env::var_os("LENSWEFT_DATA_TIMING")
+            .or_else(|| std::env::var_os("LENSWEFT_DATA_GALLERY"))
+        {
             let mut times = vec![];
             for _ in 0..40 {
                 let started = std::time::Instant::now();
@@ -2234,4 +2227,19 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
         );
         assert!(cx.debug_bounds("data-item-v0").is_none());
     }
+}
+
+fn start_note_drag(cx: &mut VisualTestContext) -> Point<Pixels> {
+    let start = in_sight(cx, "data-item-note");
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        start + point(px(16.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    settle(cx);
+    let target = cx.debug_bounds("data-drop-0").unwrap().center();
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    settle(cx);
+    target
 }
