@@ -328,7 +328,7 @@ impl Studio {
             .unwrap_or_default();
         let icons: HashMap<_, _> = vars
             .iter()
-            .map(|v| (v.id.as_str().to_owned(), view::type_tile(v.ty)))
+            .map(|v| (v.id.as_str().to_owned(), view::type_tile(self.data_kind(v))))
             .collect();
         let tree = tree(&page.tree, move |i, entry, on, _, _| {
             let item = entry.item();
@@ -365,8 +365,12 @@ impl Studio {
             .flex_col()
             .p_2()
             .bg(rgb(theme.panel))
-            .child(div().flex_1().min_h_0().child(tree))
-            .child(in_memory_run::pressed(back, cx, Self::close_variables));
+            .child(div().flex().items_center().child(in_memory_run::pressed(
+                back,
+                cx,
+                Self::close_variables,
+            )))
+            .child(div().flex_1().min_h_0().child(tree));
         let mut body = div()
             .size_full()
             .flex()
@@ -445,7 +449,7 @@ impl Studio {
             } else {
                 let mut details = DescriptionList::new().columns(1).item(
                     say(locale, "Type", "Kiểu"),
-                    type_words(v.ty, locale),
+                    type_words(self.data_kind(v), locale),
                     1,
                 );
                 let report = self.last_run().map(|(r, _)| r);
@@ -488,6 +492,7 @@ impl Studio {
                     let link = parts
                         .button(("data-go", i), Button::Quiet, label.clone(), None)
                         .track_focus(focus)
+                        .text_size(px(metrics::BODY))
                         .flex_none()
                         .debug_selector(move || format!("data-go-{i}"));
                     links = links.child(in_memory_run::pressed(link, cx, move |s, w, c| {
@@ -502,6 +507,8 @@ impl Studio {
         }
         div()
             .id("data-overview")
+            .text_size(px(metrics::BODY))
+            .line_height(px(metrics::BODY_LINE))
             .debug_selector(|| "data-overview".into())
             .size_full()
             .occlude()

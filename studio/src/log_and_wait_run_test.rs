@@ -157,7 +157,7 @@ mod log_and_wait {
             assert_eq!(state(cx), (before, true, false));
             let row = cx.debug_bounds(selector).unwrap();
             let at = if selector == "data-port-kind-0" {
-                let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+                let toggle = cx.debug_bounds("data-port-default-set").unwrap();
                 let overlap = row.intersect(&checkbox);
                 assert!(
                     overlap.size.width > px(0.) && overlap.size.height > px(0.),
@@ -319,7 +319,7 @@ mod log_and_wait {
     }
 
     #[gpui::test]
-    fn narrow_data_input_keeps_the_default_checkbox_reachable(app: &mut TestAppContext) {
+    fn narrow_data_input_keeps_the_default_button_reachable(app: &mut TestAppContext) {
         for (locale, name, boolean, default_label) in [
             (
                 Locale::En,
@@ -376,7 +376,7 @@ mod log_and_wait {
                 aria.clone()
                     .any(|a| a["role"] == "MenuItemRadio" && a["label"] == boolean)
             );
-            assert!(aria.any(|a| a["role"] == "CheckBox" && a["label"] == default_label));
+            assert!(aria.any(|a| a["role"] == "Button" && a["label"] == default_label));
 
             cx.simulate_keystrokes("escape");
             cx.executor().advance_clock(Duration::from_millis(400));
@@ -390,10 +390,10 @@ mod log_and_wait {
                 source: gpui::ScrollSource::Pointer,
             });
             loop_draw(cx);
-            let checkbox = cx.debug_bounds("data-port-default-set").unwrap();
+            let toggle = cx.debug_bounds("data-port-default-set").unwrap();
             let field = cx.debug_bounds("data-port-type-select").unwrap();
-            assert_eq!(fields.intersect(&checkbox), checkbox, "{locale:?}");
-            assert!(checkbox.right() <= field.right(), "{locale:?}");
+            assert_eq!(fields.intersect(&toggle), toggle, "{locale:?}");
+            assert!(toggle.right() <= field.right(), "{locale:?}");
             assert!(fields.bottom() <= cx.debug_bounds("data-port-apply").unwrap().top());
 
             click_on(cx, "data-port-default-set");

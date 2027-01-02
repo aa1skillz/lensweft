@@ -479,7 +479,7 @@ impl Studio {
                     .flex()
                     .flex_none()
                     .flex_col()
-                    .px_2()
+                    .pl_2()
                     .pt_1()
                     .child(header)
                     .when_some(port, |section, port| {
@@ -834,7 +834,7 @@ impl Studio {
         } else {
             last.or_else(|| sample.cloned()).or(shown)
         };
-        let (icon, family) = type_tile(variable.ty);
+        let (icon, family) = type_tile(self.data_kind(variable));
         let lit = id.clone();
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
@@ -1018,7 +1018,7 @@ impl Studio {
         {
             format!(
                 "{}, {}",
-                type_words(variable.ty, locale),
+                type_words(self.data_kind(variable), locale),
                 say(locale, "unsaved changes", "chưa lưu thay đổi")
             )
         } else {
@@ -1028,6 +1028,12 @@ impl Studio {
         let count = self
             .data_rows(&variable.id)
             .map(|n| results::row_words(n, locale));
+        let scalar = matches!(
+            self.data_kind(variable),
+            Scalar::Boolean | Scalar::Date | Scalar::Integer | Scalar::Text
+        )
+        .then(|| self.data_last_value(&variable.id))
+        .flatten();
         let writes = self.data_rename(page, &variable.id, theme, cx);
         let rows = page.kept.then(|| {
             let id = variable.id.clone();
@@ -1059,6 +1065,22 @@ impl Studio {
                     .items_center()
                     .flex_wrap()
                     .gap_1()
+                    .when_some(scalar.clone(), |row, value| {
+                        row.child(
+                            div()
+                                .id("data-value")
+                                .debug_selector(|| "data-value".into())
+                                .role(Role::Label)
+                                .aria_label(value.clone())
+                                .min_w_0()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(metrics::HEADING))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value),
+                        )
+                    })
                     .child(
                         div()
                             .id("data-words")
@@ -1085,7 +1107,9 @@ impl Studio {
                     .children(rows),
             )
             .when(
-                !note.is_empty() && matches!(variable.ty, Scalar::DataTable | Scalar::Record),
+                scalar.is_some()
+                    || (!note.is_empty()
+                        && matches!(self.data_kind(variable), Scalar::DataTable | Scalar::Record)),
                 |group| {
                     let status =
                         format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note);
@@ -1102,7 +1126,9 @@ impl Studio {
             .children(self.saved_value_view(page, variable, theme, cx))
             .children(self.use_data_menu(page, variable, theme, cx))
             .child(self.data_around(draft, all, variable, theme, cx))
-            .children(self.data_body(page, variable, theme, cx))
+            .when(scalar.is_none(), |group| {
+                group.children(self.data_body(page, variable, theme, cx))
+            })
             .children(
                 self.delete_port_button(page, variable, theme, cx)
                     .map(|delete| div().flex().pt_2().ml(px(-8.)).child(delete)),
@@ -1125,7 +1151,7 @@ impl Studio {
             };
             return format!("{}, {columns}{from}", results::row_words(rows, locale));
         }
-        let kind = type_words(variable.ty, locale);
+        let kind = type_words(self.data_kind(variable), locale);
         let draft = self.document.editable();
         let words = match draft.map(|draft| {
             let uses = uses(draft.document());

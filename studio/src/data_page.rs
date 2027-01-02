@@ -1102,6 +1102,19 @@ impl Studio {
             DataRun::Current
         }
     }
+    fn data_kind(&self, variable: &Variable) -> Scalar {
+        if self
+            .data
+            .0
+            .as_ref()
+            .is_some_and(|p| p.structure.loops.contains_key(&variable.id))
+        {
+            Scalar::Record
+        } else {
+            variable.ty
+        }
+    }
+
     fn hidden_data(&self, id: &Id) -> bool {
         if self.data.0.as_ref().is_some_and(|page| {
             page.structure

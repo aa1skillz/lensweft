@@ -641,7 +641,11 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let selected = view == Some(own);
+            let selected = view == Some(own)
+                && !self
+                    .variables
+                    .as_ref()
+                    .is_some_and(|form| form.overview.is_some());
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))

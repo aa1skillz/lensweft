@@ -113,7 +113,7 @@ impl Studio {
             pin: DraftPin::for_draft(&self.document_session, draft),
             target,
             value: variable.id.clone(),
-            kind: variable.ty,
+            kind: self.data_kind(variable),
         };
         let name = variable.name.clone();
         let owner = cx.entity();
@@ -185,7 +185,7 @@ impl Studio {
             pin: DraftPin::for_draft(&self.document_session, draft),
             target: draft.binding_target()?,
             value: variable.id.clone(),
-            kind: variable.ty,
+            kind: self.data_kind(variable),
         };
         let choices = drag
             .fields(self, cx)?
@@ -357,7 +357,7 @@ impl Studio {
             .variables()
             .iter()
             .find(|v| v.id == drag.value)?;
-        let (icon, family) = view::type_tile(variable.ty);
+        let (icon, family) = view::type_tile(drag.kind);
         let mut targets = div()
             .flex()
             .flex_wrap()

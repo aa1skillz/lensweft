@@ -15,6 +15,27 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use view::say;
 
+fn port_line(
+    parts: Parts,
+    id: &'static str,
+    label: &'static str,
+    words: &'static str,
+    field: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Group)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap_1()
+        .w_full()
+        .min_w_0()
+        .child(parts.caption(words).w(px(68.)).flex_none())
+        .child(div().flex_1().min_w_0().child(field))
+}
+
 const NARROW_PORT_FORM: f32 = 300.;
 
 const OUTPUT_TYPES: &[Scalar] = &[
@@ -310,9 +331,11 @@ impl Studio {
             Port::Output => output_name(draft.document(), say(locale, "Output", "Đầu ra")),
         };
         let name = cx.new(|cx| {
-            TextInput::single_line(theme, "", label, cx)
+            let mut input = TextInput::single_line(theme, "", label, cx)
                 .with_offered_value(&suggested)
-                .for_a_form(12.)
+                .for_a_form(12.);
+            input.stage_ink(crate::input::StageInk::Plain);
+            input
         });
         let watch = TextInput::observe_committed_changes(&name, cx, |s, cx| {
             if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut()) {
@@ -435,7 +458,11 @@ impl Studio {
                     Scalar::Date => "YYYY-MM-DD",
                     _ => say(locale, "Empty text", "Văn bản trống"),
                 };
-                let input = cx.new(|cx| TextInput::new(theme, hint, label, cx).for_a_form(12.));
+                let input = cx.new(|cx| {
+                    let mut input = TextInput::new(theme, hint, label, cx).for_a_form(12.);
+                    input.stage_ink(crate::input::StageInk::Plain);
+                    input
+                });
                 let watch = TextInput::observe_committed_changes(&input, cx, |s, cx| {
                     if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut())
                         && let Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) =
@@ -882,7 +909,7 @@ impl Studio {
                 div()
                     .id("data-port-fields")
                     .debug_selector(|| "data-port-fields".into())
-                    .flex_1()
+                    .flex_initial()
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scroll()
@@ -913,25 +940,33 @@ impl Studio {
                                         .aria_label(heading),
                                 ),
                             )
-                            .child(
-                                p.state(error.map_or(State::Rest, State::Error))
-                                    .field_group(
-                                        "data-port-name",
-                                        label,
-                                        form.name.input.clone(),
-                                        None,
-                                    )
-                                    .debug_selector(|| "data-port-name".into()),
-                            )
-                            .child(
-                                p.field_group(
-                                    "data-port-type",
-                                    say(locale, "Value type", "Kiểu giá trị"),
-                                    self.add_port_type_view(form, p, theme, width, cx),
-                                    (matches!(form.port, Port::Input)
-                                        && !SavedValue::TYPES.contains(&form.ty))
-                                    .then(|| details.into()),
-                                ),
+                            .child(port_line(
+                                p,
+                                "data-port-name",
+                                label,
+                                say(locale, "Name", "Tên"),
+                                form.name.input.clone(),
+                            ))
+                            .when_some(error, |group, message| {
+                                group.child(
+                                    p.note(message)
+                                        .id("data-name-error")
+                                        .role(Role::Alert)
+                                        .aria_label(message)
+                                        .text_color(rgb(theme.danger)),
+                                )
+                            })
+                            .child(port_line(
+                                p,
+                                "data-port-type",
+                                say(locale, "Value type", "Kiểu giá trị"),
+                                say(locale, "Kind", "Kiểu"),
+                                self.add_port_type_view(form, p, theme, width, cx),
+                            ))
+                            .when(
+                                matches!(form.port, Port::Input)
+                                    && !SavedValue::TYPES.contains(&form.ty),
+                                |group| group.child(p.note(details)),
                             )
                             .when(
                                 matches!(form.port, Port::Input)
@@ -979,6 +1014,7 @@ impl Studio {
         };
         parts
             .choice_field(FIELD, label, words, open)
+            .border_0()
             .relative()
             .when(narrow, |field| field.px_1().gap_1())
             .debug_selector(|| FIELD.into())
@@ -1182,24 +1218,21 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let label = say(locale, "Default value", "Giá trị mặc định");
-        let toggle_label = if narrow {
-            say(locale, "Set default", "Đặt mặc định")
+        let setting = form.default.is_none();
+        let toggle_label = if setting {
+            say(locale, "Asks at Run", "Hỏi khi chạy")
         } else {
-            say(locale, "Set a default", "Đặt giá trị mặc định")
+            say(locale, "Clear", "Xóa")
         };
         let toggle = parts
-            .check(
-                "data-port-default-set",
-                toggle_label,
-                form.default.is_some(),
-            )
-            .when(narrow, |toggle| {
-                toggle.gap_1().max_w_full().aria_label(say(
-                    locale,
-                    "Set default for input",
-                    "Đặt mặc định cho đầu vào",
-                ))
+            .button("data-port-default-set", Button::Quiet, toggle_label, None)
+            .when(narrow, |v| v.px_1())
+            .aria_label(if setting {
+                say(locale, "Set default for input", "Đặt mặc định cho đầu vào")
+            } else {
+                say(locale, "Clear default", "Xóa mặc định")
             })
+            .aria_description(toggle_label)
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);
         let choice = if form.default.is_some() {
@@ -1217,9 +1250,16 @@ impl Studio {
             .flex_col()
             .items_start()
             .gap_1()
-            .child(in_memory_run::pressed(toggle, cx, move |s, w, c| {
-                s.choose_port_default(choice, w, c);
-            }))
+            .w_full()
+            .child(port_line(
+                parts,
+                "data-port-start",
+                label,
+                say(locale, "Start value", "Giá trị đầu"),
+                in_memory_run::pressed(toggle, cx, move |s, w, c| {
+                    s.choose_port_default(choice, w, c);
+                }),
+            ))
             .map(|fields| match &form.default {
                 Some(PortDefault::Number(editor, _watch)) => fields.child(
                     parts
@@ -1312,7 +1352,7 @@ impl Studio {
                         ),
                     )
                 }
-                None => fields.child(parts.note(say(locale, "Asks at Run", "Hỏi khi chạy"))),
+                None => fields,
             })
     }
 
