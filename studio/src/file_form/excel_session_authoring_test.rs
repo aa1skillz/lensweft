@@ -661,7 +661,17 @@ fn mounted_wave_excel(app: &mut TestAppContext) {
         search_picker(&studio, cx, READ);
         click(cx, "picker-excel.read_range");
         focus_row(&studio, cx, READ, 0, false);
-        click(cx, "excel-session-read-range-session");
+        studio.update_in(cx, |s, w, c| {
+            let handle = form(s, READ).rows[0].focus.clone();
+            s.stage_binding_choice(
+                0,
+                &handle,
+                BindingChoiceIntent::Pick(one_field::Picked::Data(0)),
+                w,
+                c,
+            );
+            assert!(form(s, READ).rows[0].selected().is_some());
+        });
         type_row(&studio, cx, 1, "Orders");
         type_row(&studio, cx, 2, "B2:D4");
         focus_row(&studio, cx, READ, 0, false);

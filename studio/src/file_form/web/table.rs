@@ -116,7 +116,7 @@ impl Form {
             _ => &Value::Null,
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let sample_label = say("An example of the answer", "Một câu trả lời mẫu");
+        let sample_label = say("Answer sample", "Mẫu phản hồi");
         let sample = cx.new(|c| {
             TextInput::multiline(theme, "", r#"[{"id": 42, "name": "Ann"}]"#, sample_label, c)
                 .guarded(safe_sample)
@@ -188,7 +188,7 @@ impl Form {
             .collect();
         Self {
             sample,
-            pages_open: Rc::default(),
+            pages_open: Rc::new(std::cell::Cell::new(value.is_some())),
             pages_focus: cx.focus_handle().tab_stop(true),
             list,
             columns,
@@ -212,7 +212,9 @@ impl Form {
             return options;
         };
         let raw = sample.as_value();
-        candidates(raw, "", 0, &mut options.lists);
+        if !raw.is_array() || !self.list.read(cx).value().is_empty() {
+            candidates(raw, "", 0, &mut options.lists);
+        }
         if let Some(rows) = JsonPointer::parse(self.list.read(cx).value())
             .ok()
             .and_then(|path| path.resolve(raw).ok())
@@ -238,26 +240,19 @@ impl Form {
 
     pub(in crate::studio::file_form) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         let choices = self.options(cx);
-        let mut inputs = self.inputs(cx).map(|input| input.focus_handle(cx));
-        let sample = inputs.next().into_iter();
-        let list = inputs.next().into_iter();
-        sample
-            .chain(self.list_choices.iter().take(choices.lists.len()).cloned())
-            .chain(list)
-            .chain(
-                self.column_choices
-                    .iter()
-                    .take(choices.columns.len())
-                    .cloned(),
-            )
-            .chain(inputs.by_ref().take(1).collect::<Vec<_>>())
-            .chain([self.pages_focus.clone()])
-            .chain(inputs.take(if self.pages_open.get() {
-                SETTINGS.len()
-            } else {
-                0
-            }))
-            .collect()
+        let mut stops = vec![self.sample.focus_handle(cx)];
+        stops.extend(self.list_choices.iter().take(choices.lists.len()).cloned());
+        stops.extend(
+            self.column_choices
+                .iter()
+                .take(choices.columns.len())
+                .cloned(),
+        );
+        stops.push(self.pages_focus.clone());
+        if self.pages_open.get() {
+            stops.extend(self.inputs(cx).skip(1).map(|input| input.focus_handle(cx)));
+        }
+        stops
     }
 
     pub(in crate::studio::file_form) fn composing(&self, cx: &App) -> bool {
@@ -329,7 +324,7 @@ impl Form {
         let options = self.options(cx);
         let mut ui = div().flex().flex_col().gap_2().child(labelled(
             "web-sample",
-            say("An example of the answer", "Một câu trả lời mẫu"),
+            say("Answer sample", "Mẫu phản hồi"),
             &self.sample,
         ));
         if self.sample.read(cx).refused_edit() {
@@ -360,17 +355,9 @@ impl Form {
                 &self.list_choices[index],
                 &self.list,
                 path,
-                false,
+                None,
             ));
         }
-        ui = ui.child(labelled(
-            "web-list",
-            say(
-                "Where the rows are, empty for the whole answer",
-                "Vị trí các dòng, để trống nếu là cả câu trả lời",
-            ),
-            &self.list,
-        ));
         for (index, (path, ty)) in options.columns.into_iter().enumerate() {
             let name = path
                 .rsplit('/')
@@ -385,14 +372,18 @@ impl Form {
                     _ => String::new(),
                 })
                 .unwrap_or_default();
+            let config = format!("{ty} | {} | {path}", name.replace('|', " "));
             let picked = self
                 .columns
                 .read(cx)
                 .value()
                 .lines()
-                .any(|line| line.splitn(3, '|').nth(2).is_some_and(|p| p.trim() == path));
-            let caption = format!("{}  {name}     {example}", if picked { "✓" } else { "+" });
-            let config = format!("{ty} | {} | {path}", name.replace('|', " "));
+                .any(|line| line == config);
+            let caption = if path.matches('/').count() > 1 {
+                path.clone()
+            } else {
+                name.to_owned()
+            };
             ui = ui.child(choice(
                 theme,
                 ("web-column", index),
@@ -400,14 +391,9 @@ impl Form {
                 &self.column_choices[index],
                 &self.columns,
                 config,
-                true,
+                Some((picked, example)),
             ));
         }
-        ui = ui.child(labelled("web-columns", say("Columns: type | name | place", "Các cột: kiểu | tên | vị trí"), &self.columns))
-            .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(say(
-                "text, integer, decimal, boolean, json, or unix_date with UTC offset in minutes (e.g. unix_date 420).",
-                "text, integer, decimal, boolean, json hoặc unix_date kèm độ lệch UTC theo phút (ví dụ unix_date 420).",
-            )));
         let open = self.pages_open.get();
         let fold = self.pages_open.clone();
         let toggle = move |_: &mut Window, c: &mut Context<Studio>| {
@@ -416,11 +402,26 @@ impl Form {
         };
         let label = say("Rows and pages", "Dòng và trang");
         let count = if self.paging(cx) { SETTINGS.len() } else { 2 };
-        let summary = if !self.paging(cx) {
+        let pages = if !self.paging(cx) {
             say("1 page", "1 trang").to_owned()
         } else {
             self.settings[1].read(cx).value().to_owned()
         };
+        let cols = self
+            .columns
+            .read(cx)
+            .value()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let summary = format!(
+            "{cols} {} · {pages}",
+            match (locale, cols) {
+                (Locale::En, 1) => "column",
+                (Locale::En, _) => "columns",
+                _ => "cột",
+            }
+        );
         let parts = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact);
         ui = ui.child(
             parts
@@ -449,6 +450,19 @@ impl Form {
         if !open {
             return ui;
         }
+        ui = ui.child(labelled(
+            "web-list",
+            say(
+                "Where the rows are, empty for the whole answer",
+                "Vị trí các dòng, để trống nếu là cả câu trả lời",
+            ),
+            &self.list,
+        ));
+        ui = ui.child(labelled("web-columns", say("Columns: type | name | place", "Các cột: kiểu | tên | vị trí"), &self.columns))
+            .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(say(
+                "text, integer, decimal, boolean, json, or unix_date with UTC offset in minutes (e.g. unix_date 420).",
+                "text, integer, decimal, boolean, json hoặc unix_date kèm độ lệch UTC theo phút (ví dụ unix_date 420).",
+            )));
         for (&(key, en, vi, _), input) in SETTINGS[..count].iter().zip(&self.settings) {
             ui = ui.child(labelled(key, say(en, vi), input));
         }
@@ -472,8 +486,9 @@ fn choice(
     focus: &FocusHandle,
     input: &Entity<TextInput>,
     value: String,
-    append: bool,
+    column: Option<(bool, String)>,
 ) -> impl IntoElement {
+    let append = column.is_some();
     let input = input.clone();
     let apply = move |w: &mut Window, cx: &mut App| {
         input.update(cx, |input, cx| {
@@ -493,20 +508,30 @@ fn choice(
         });
     };
     let keyboard = apply.clone();
-    div()
-        .id((id, index))
+    let parts = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact);
+    let control = if let Some((checked, example)) = column {
+        parts
+            .check((id, index), caption, checked)
+            .px_0()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_right()
+                    .truncate()
+                    .text_color(rgb(theme.muted))
+                    .child(example),
+            )
+    } else {
+        parts
+            .row((id, index), caption.clone(), true)
+            .child(div().min_w_0().truncate().child(caption))
+    };
+    control
         .debug_selector(move || format!("{id}-{index}"))
         .track_focus(focus)
         .key_context("ActivateChoice")
-        .role(Role::Button)
-        .aria_label(caption.clone())
-        .cursor_pointer()
-        .px_2()
-        .py_1()
-        .border_1()
-        .border_color(rgb(theme.border))
-        .focus_visible(move |style| theme.focus_ring(style))
-        .child(caption)
         .on_action(move |_: &ActivateChoice, w, cx| keyboard(w, cx))
         .on_click(move |_, w, cx| apply(w, cx))
 }
@@ -743,9 +768,6 @@ mod tests {
             cx.simulate_keystrokes("enter");
             focus("projection", "column choice", cx);
             cx.simulate_keystrokes("enter");
-            focus("projection", "columns", cx);
-            cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("unix_date 420 | Date | /epoch ");
             studio.update_in(cx, |s, w, c| {
                 let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                     panic!()
@@ -759,6 +781,9 @@ mod tests {
             });
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
+            focus("projection", "columns", cx);
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("unix_date 420 | Date | /epoch ");
             focus("projection", "mode", cx);
             cx.simulate_input("page");
             studio.update_in(cx, |s, w, cx| {

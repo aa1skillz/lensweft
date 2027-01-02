@@ -116,7 +116,7 @@ impl BrowserTargetDraft {
         let trigger = button_base(t, "web-role")
             .track_focus(focus)
             .border_0()
-            .pl_2()
+            .pl(px(13.))
             .bg(rgb(t.panel))
             .debug_selector(|| "web-role-menu".into())
             .aria_label(locale.label(label))

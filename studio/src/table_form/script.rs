@@ -1530,7 +1530,12 @@ impl Studio {
                         format!("script-{key}-name"),
                         theme,
                     )))
-                    .child(div().w(px(130.)).flex_none().child(kind))
+                    .child(
+                        div()
+                            .w(px(if script.is_javascript() { 130. } else { 153. }))
+                            .flex_none()
+                            .child(kind),
+                    )
                     .child(remove),
             )
             .child(

@@ -9287,7 +9287,7 @@ impl Studio {
             .when(compact && !compact_read_text, |body| body.py_1())
             .when(!compact || compact_read_text, |body| body.py_2())
             .when(batch, |body| body.px_4().py_3().gap_2())
-            .when(page_footer, |body| body.pt_0())
+            .when(page_footer, |body| body.pt_0().gap(px(9.)))
             .child(
                 if let [row] = form.rows.as_slice()
                     && form.editing()
@@ -9566,7 +9566,9 @@ impl Studio {
                 && row.choices.is_empty()
                 && row.field.role == FieldRole::Input;
             let page = lists && !batch && browser_target::page_form(form.entry);
-            let show_heading = if form.editing() {
+            let show_heading = if form.entry.http_get() && row.projection.is_some() {
+                false
+            } else if form.editing() {
                 form.rows.len() > 1
             } else {
                 !page
@@ -9649,6 +9651,27 @@ impl Studio {
                     self.reset_by_key(form, i, line, cx)
                         .child(self.changed_heading(form, i, heading, theme, cx))
                 });
+            if lists && !batch && excel_row == Some(ExcelSessionRow::ClosePolicy) {
+                let focus = row.focus.clone();
+                let key = focus.clone();
+                let check = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact)
+                    .check(
+                        ("close-excel", i),
+                        locale.label(excel_session_insert::CLOSE_WITHOUT_SAVING),
+                        row.index == 1,
+                    )
+                    .track_focus(&row.focus)
+                    .key_context("ActivateChoice")
+                    .debug_selector(|| "excel-session-close-save-false".into())
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.stage_binding_choice(i, &key, BindingChoiceIntent::Cycle, w, c)
+                    }))
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.stage_binding_choice(i, &focus, BindingChoiceIntent::Cycle, w, c)
+                    }));
+                body = body.child(line.child(check));
+                continue;
+            }
             if let Some(needed) = self.needed_first(i, row, (theme, locale), cx) {
                 body = body.child(line.child(needed));
                 continue;

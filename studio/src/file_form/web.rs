@@ -132,6 +132,13 @@ pub(super) fn configure(
             row.index = field.refresh(selected, catalog);
             row.web_connection = Some(field);
         }
+        "host" => {
+            row.choices.clear();
+            row.index = 0;
+            if let Some(input) = row.literal() {
+                input.update(cx, |i, _| i.stage_ink(crate::input::StageInk::Plain));
+            }
+        }
         "path" => {
             if let Some(input) = row.literal() {
                 input.update(cx, |i, _| i.stage_ink(crate::input::StageInk::PageName));

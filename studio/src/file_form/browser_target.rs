@@ -1095,7 +1095,7 @@ pub(super) fn prepare(
                         c,
                     )
                 });
-                target.website_only.set(true);
+                target.website_only.set(false);
             }
             target
                 .scope_expanded
