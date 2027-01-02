@@ -1,12 +1,40 @@
 //! Typed Input and Output operations on the current Data draft.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts, State, Surface};
+use crate::ui::form_controls::field::{Draft as FieldDraft, Field, FieldEditor, Literal};
+use crate::ui::parts::{Button, Density, Parts, Surface};
 use gpui::{AccessibleAction, ContentMask, PromptButton, PromptLevel};
+use gpui_component::{
+    Sizable,
+    button::{Button as KitButton, ButtonVariants},
+    calendar::{Calendar, CalendarEvent, CalendarState, Matcher},
+    popover::Popover,
+};
 use lensweft_editor::workflow::DraftEditError;
 use lensweft_editor::{Command, EditError, SavedValue, WORKFLOW_INPUT_TYPES};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use view::say;
+
+fn port_line(
+    parts: Parts,
+    id: &'static str,
+    label: &'static str,
+    words: &'static str,
+    field: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Group)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap_1()
+        .w_full()
+        .min_w_0()
+        .child(parts.caption(words).w(px(68.)).flex_none())
+        .child(div().flex_1().min_w_0().child(field))
+}
 
 const NARROW_PORT_FORM: f32 = 300.;
 
@@ -132,9 +160,14 @@ impl AddPort {
     }
 
     pub(super) fn reveal_focus(&self, cx: &App) {
-        if let Some(PortDefault::Typed(field)) = &self.default
-            && self.last_focus == field.input.focus_handle(cx)
-        {
+        let focus = match &self.default {
+            Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) => {
+                field.input.focus_handle(cx)
+            }
+            Some(PortDefault::Number(editor, _)) => editor.read(cx).number_focus(cx),
+            _ => return,
+        };
+        if self.last_focus == focus {
             self.scroll.scroll_to_bottom();
         }
     }
@@ -143,6 +176,8 @@ impl AddPort {
 enum PortDefault {
     Boolean(bool),
     Typed(PortText),
+    Number(Entity<FieldEditor>, Subscription),
+    Date(PortText, Entity<CalendarState>, Subscription),
 }
 
 #[derive(Clone, Copy)]
@@ -263,8 +298,18 @@ impl Studio {
             Port::Output => "data-add-output",
         };
         let label = port.title(self.locale);
+        let first = matches!(port, Port::Input)
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.document().variables().is_empty());
         let button = Parts::new(theme, Density::Compact)
-            .button(id, Button::Icon, label, Some(Icon::Plus))
+            .button(
+                id,
+                if first { Button::Primary } else { Button::Icon },
+                label,
+                Some(Icon::Plus),
+            )
             .aria_label(label)
             .aria_description(port.purpose(self.locale))
             .tooltip(rail::status_tip(
@@ -296,9 +341,11 @@ impl Studio {
             Port::Output => output_name(draft.document(), say(locale, "Output", "Đầu ra")),
         };
         let name = cx.new(|cx| {
-            TextInput::single_line(theme, "", label, cx)
+            let mut input = TextInput::single_line(theme, "", label, cx)
                 .with_offered_value(&suggested)
-                .for_a_form(12.)
+                .for_a_form(12.);
+            input.set_inline_slot(true);
+            input
         });
         let watch = TextInput::observe_committed_changes(&name, cx, |s, cx| {
             if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut()) {
@@ -349,7 +396,7 @@ impl Studio {
             return false;
         };
         let focused = |field: &PortText| field.input.focus_handle(cx).is_focused(window);
-        if let Some(PortDefault::Typed(field)) = &mut form.default
+        if let Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) = &mut form.default
             && focused(field)
         {
             field.history(redo, window, cx);
@@ -380,6 +427,38 @@ impl Studio {
             (DefaultChoice::None, _) => None,
             (DefaultChoice::Boolean(value), _) => Some(PortDefault::Boolean(value)),
             (DefaultChoice::Typed, Some(value @ PortDefault::Typed(_))) => Some(value),
+            (DefaultChoice::Typed, _) if form.ty == Scalar::Integer => {
+                let field = Field {
+                    id: "input-default-number".into(),
+                    label: say(locale, "Default value", "Giá trị mặc định").into(),
+                    example: "25".into(),
+                    locale,
+                    disabled: false,
+                    error: None,
+                    earlier: Vec::new(),
+                    selected: None,
+                };
+                let editor = cx.new(|c| {
+                    FieldEditor::new(
+                        field,
+                        Literal::Number {
+                            value: None,
+                            unit: "".into(),
+                        },
+                        window,
+                        c,
+                    )
+                });
+                let watch = cx.observe(&editor, |s, _, c| {
+                    if let Some(form) = s.data.0.as_mut().and_then(|p| p.port_form.as_mut()) {
+                        form.default_refusal = None;
+                    }
+                    c.notify();
+                });
+                window.focus(&editor.read(cx).number_focus(cx), cx);
+                form.scroll.scroll_to_bottom();
+                Some(PortDefault::Number(editor, watch))
+            }
             (DefaultChoice::Typed, _) => {
                 let label = say(locale, "Default value", "Giá trị mặc định");
                 let hint = match form.ty {
@@ -389,24 +468,45 @@ impl Studio {
                     Scalar::Date => "YYYY-MM-DD",
                     _ => say(locale, "Empty text", "Văn bản trống"),
                 };
-                let input = cx.new(|cx| TextInput::new(theme, hint, label, cx).for_a_form(12.));
+                let input = cx.new(|cx| {
+                    let mut input = TextInput::new(theme, hint, label, cx).for_a_form(12.);
+                    input.set_inline_slot(true);
+                    input
+                });
                 let watch = TextInput::observe_committed_changes(&input, cx, |s, cx| {
                     if let Some(form) = s.data.0.as_mut().and_then(|page| page.port_form.as_mut())
-                        && let Some(PortDefault::Typed(field)) = &mut form.default
+                        && let Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) =
+                            &mut form.default
                     {
                         field.change(cx);
                         form.default_refusal = None;
                     }
                     cx.notify();
                 });
-                Some(PortDefault::Typed(PortText::new(
-                    input,
-                    String::new(),
-                    watch,
-                )))
+                let field = PortText::new(input.clone(), String::new(), watch);
+                if form.ty == Scalar::Date {
+                    let calendar = cx.new(|c| {
+                        CalendarState::new(window, c)
+                            .disabled_matcher(Matcher::custom(|d| d.year() < 1))
+                            .year_range((1, 10000))
+                    });
+                    let update = cx.subscribe_in(
+                        &calendar,
+                        window,
+                        move |_, cal, _: &CalendarEvent, w, c| {
+                            if let Some(day) = cal.read(c).date().start() {
+                                input.update(c, |i, c| i.restore_value(&day.to_string(), w, c));
+                                w.focus(&input.focus_handle(c), c);
+                            }
+                        },
+                    );
+                    Some(PortDefault::Date(field, calendar, update))
+                } else {
+                    Some(PortDefault::Typed(field))
+                }
             }
         };
-        if let Some(PortDefault::Typed(field)) = &form.default {
+        if let Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) = &form.default {
             window.focus(&field.input.focus_handle(cx), cx);
             form.scroll.scroll_to_bottom();
         }
@@ -448,7 +548,24 @@ impl Studio {
         let value = match &form.default {
             None => None,
             Some(PortDefault::Boolean(value)) => Some(SavedValue::Boolean(*value)),
-            Some(PortDefault::Typed(field)) => {
+            Some(PortDefault::Number(editor, _)) => {
+                let Some(FieldDraft::Number(raw)) = editor.read(cx).draft(cx) else {
+                    return;
+                };
+                match saved::parse_default(form.ty, &raw) {
+                    Ok(v) => Some(v),
+                    Err(msg) => {
+                        window.focus(&editor.read(cx).number_focus(cx), cx);
+                        if let Some(form) = self.data.0.as_mut().and_then(|p| p.port_form.as_mut())
+                        {
+                            form.default_refusal = Some(msg);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            Some(PortDefault::Typed(field) | PortDefault::Date(field, _, _)) => {
                 let input = field.input.read(cx);
                 if input.is_composing() {
                     return;
@@ -681,8 +798,8 @@ impl Studio {
                 cx.stop_propagation();
                 return;
             }
-            "up" => cursor.saturating_sub(1),
-            "down" => (cursor + 1).min(last),
+            "left" | "up" => cursor.saturating_sub(1),
+            "right" | "down" => (cursor + 1).min(last),
             "home" | "pageup" => 0,
             "end" | "pagedown" => last,
             _ => {
@@ -769,7 +886,7 @@ impl Studio {
         let cancel = p
             .button(
                 "data-port-cancel",
-                Button::Secondary,
+                Button::Quiet,
                 locale.label(Msg::Cancel),
                 None,
             )
@@ -802,7 +919,12 @@ impl Studio {
                 div()
                     .id("data-port-fields")
                     .debug_selector(|| "data-port-fields".into())
-                    .flex_1()
+                    // Reserve room for the popup while it opens and closes.
+                    .when_else(
+                        form.kind_picker.is_some(),
+                        |fields| fields.flex_1(),
+                        |fields| fields.flex_initial(),
+                    )
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scroll()
@@ -819,44 +941,47 @@ impl Studio {
                             .max_w(px(540.))
                             .when(width < 420., |fields| fields.gap_2())
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        p.heading(heading)
-                                            .id("data-port-heading")
-                                            .debug_selector(|| "data-port-heading".into())
-                                            .when(narrow, |heading| {
-                                                heading
-                                                    .text_size(px(metrics::TITLE))
-                                                    .line_height(px(metrics::TITLE_LINE))
-                                            })
-                                            .role(Role::Heading)
-                                            .aria_level(2)
-                                            .aria_label(heading),
-                                    )
-                                    .child(p.note(purpose)),
-                            )
-                            .child(
-                                p.state(error.map_or(State::Rest, State::Error))
-                                    .field_group(
-                                        "data-port-name",
-                                        label,
-                                        form.name.input.clone(),
-                                        None,
-                                    )
-                                    .debug_selector(|| "data-port-name".into()),
-                            )
-                            .child(
-                                p.field_group(
-                                    "data-port-type",
-                                    say(locale, "Value type", "Kiểu giá trị"),
-                                    self.add_port_type_view(form, p, theme, width, cx),
-                                    (matches!(form.port, Port::Input)
-                                        && !SavedValue::TYPES.contains(&form.ty))
-                                    .then(|| details.into()),
+                                div().flex().flex_col().gap_1().child(
+                                    p.heading(heading)
+                                        .id("data-port-heading")
+                                        .debug_selector(|| "data-port-heading".into())
+                                        .when(narrow, |heading| {
+                                            heading
+                                                .text_size(px(metrics::TITLE))
+                                                .line_height(px(metrics::TITLE_LINE))
+                                        })
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(heading),
                                 ),
+                            )
+                            .child(port_line(
+                                p,
+                                "data-port-name",
+                                label,
+                                say(locale, "Name", "Tên"),
+                                form.name.input.clone(),
+                            ))
+                            .when_some(error, |group, message| {
+                                group.child(
+                                    p.note(message)
+                                        .id("data-name-error")
+                                        .role(Role::Alert)
+                                        .aria_label(message)
+                                        .text_color(rgb(theme.danger)),
+                                )
+                            })
+                            .child(port_line(
+                                p,
+                                "data-port-type",
+                                say(locale, "Value type", "Kiểu giá trị"),
+                                say(locale, "Kind", "Kiểu"),
+                                self.add_port_type_view(form, p, theme, width, cx),
+                            ))
+                            .when(
+                                matches!(form.port, Port::Input)
+                                    && !SavedValue::TYPES.contains(&form.ty),
+                                |group| group.child(p.note(details)),
                             )
                             .when(
                                 matches!(form.port, Port::Input)
@@ -876,12 +1001,10 @@ impl Studio {
                     .flex_wrap()
                     .justify_end()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
                     .px_4()
                     .py_2()
-                    .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
-                    .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
+                    .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port))
+                    .child(in_memory_run::pressed(apply, cx, Self::commit_add_port)),
             )
     }
 
@@ -906,6 +1029,7 @@ impl Studio {
         };
         parts
             .choice_field(FIELD, label, words, open)
+            .border_0()
             .relative()
             .when(narrow, |field| field.px_1().gap_1())
             .debug_selector(|| FIELD.into())
@@ -933,7 +1057,8 @@ impl Studio {
                 });
             })
             .when_some(form.kind_picker.as_ref(), |field, picker| {
-                let compact = width < 420.;
+                let grid = width >= 420. && form.scroll.bounds().size.height >= px(480.);
+                let compact = width < 420. && !grid;
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
                 let row_inset = px(if compact {
                     metrics::SPACE_4
@@ -943,7 +1068,9 @@ impl Studio {
                 let kinds = form.port.kinds();
                 let border = px(1.);
                 let menu_insets = px(8.) + border * 2.;
-                let desired_height = row_height * kinds.len() as f32 + menu_insets;
+                let desired_height = row_height
+                    * kinds.len().div_ceil(if grid { 2 } else { 1 }) as f32
+                    + menu_insets;
                 let popup = if open {
                     parts
                         .surface("data-port-type-list", Surface::Menu, label)
@@ -961,7 +1088,7 @@ impl Studio {
                             div()
                                 .id("data-port-type-options")
                                 .flex()
-                                .flex_col()
+                                .when_else(grid, |v| v.flex_wrap(), |v| v.flex_col())
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
@@ -979,13 +1106,36 @@ impl Studio {
                                         .flex()
                                         .flex_none()
                                         .items_center()
+                                        .when(grid, |row| row.w(gpui::relative(0.5)).gap_1())
                                         .h(row_height)
                                         .px(row_inset)
                                         .gap(row_inset)
                                         .when(narrow, |row| row.px(px(2.)).gap(px(2.)))
                                         .rounded(px(metrics::CONTROL_RADIUS))
-                                        .child(library::check(theme, chosen))
-                                        .child(div().truncate().child(words))
+                                        .when_else(
+                                            grid,
+                                            |row| {
+                                                let (icon, family) = view::type_tile(kind);
+                                                row.px_1()
+                                                    .gap_1()
+                                                    .child(
+                                                        icon.glyph(theme.tone(family).ink)
+                                                            .size(px(15.))
+                                                            .flex_none(),
+                                                    )
+                                                    .when(chosen, |row| {
+                                                        row.font_weight(FontWeight::SEMIBOLD)
+                                                    })
+                                            },
+                                            |row| row.child(library::check(theme, chosen)),
+                                        )
+                                        .child(div().truncate().child(
+                                            if grid && kind == Scalar::Boolean {
+                                                say(self.locale, "Yes / No", "Có / Không")
+                                            } else {
+                                                words
+                                            },
+                                        ))
                                         .role(Role::MenuItemRadio)
                                         .aria_label(words)
                                         .aria_toggled(toggled(chosen))
@@ -1008,8 +1158,7 @@ impl Studio {
                 field.child(
                     gpui::canvas(
                         move |inner, window, cx| {
-                            // The absolute canvas measures inside the choice field's 1 DIP border.
-                            let anchor = inner.dilate(px(1.));
+                            let anchor = inner;
                             // The tracked fields exclude the fixed footer and have been measured
                             // by the parent scroll container before prepainting the trigger.
                             let fields = fields.bounds();
@@ -1019,9 +1168,7 @@ impl Studio {
                             let upper = anchor.top().min(fields.bottom()) - gap;
                             let below = (fields.bottom() - margin - lower).max(px(0.));
                             let above = (upper - fields.top() - margin).max(px(0.));
-                            let opens_below = below
-                                >= desired_height.min(row_height * 3. + menu_insets)
-                                || below >= above;
+                            let opens_below = below >= desired_height || below >= above;
                             let height =
                                 desired_height.min(if opens_below { below } else { above });
                             let y = if opens_below { lower } else { upper - height };
@@ -1085,24 +1232,22 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let label = say(locale, "Default value", "Giá trị mặc định");
-        let toggle_label = if narrow {
-            say(locale, "Set default", "Đặt mặc định")
+        let setting = form.default.is_none();
+        let toggle_label = if setting {
+            say(locale, "Asks at Run", "Hỏi khi chạy")
         } else {
-            say(locale, "Set a default", "Đặt giá trị mặc định")
+            say(locale, "Clear", "Xóa")
         };
         let toggle = parts
-            .check(
-                "data-port-default-set",
-                toggle_label,
-                form.default.is_some(),
-            )
-            .when(narrow, |toggle| {
-                toggle.gap_1().max_w_full().aria_label(say(
-                    locale,
-                    "Set default for input",
-                    "Đặt mặc định cho đầu vào",
-                ))
+            .button("data-port-default-set", Button::Quiet, toggle_label, None)
+            .justify_start()
+            .px(px(if narrow { 4. } else { 8. }))
+            .aria_label(if setting {
+                say(locale, "Set default for input", "Đặt mặc định cho đầu vào")
+            } else {
+                say(locale, "Clear default", "Xóa mặc định")
             })
+            .aria_description(toggle_label)
             .debug_selector(|| "data-port-default-set".into())
             .track_focus(&form.default_toggle);
         let choice = if form.default.is_some() {
@@ -1112,60 +1257,130 @@ impl Studio {
         } else {
             DefaultChoice::Typed
         };
-        let state = form
-            .default_refusal
-            .map_or(State::Rest, |msg| State::Error(locale.label(msg)));
+        let toggle = in_memory_run::pressed(toggle, cx, move |s, w, c| {
+            s.choose_port_default(choice, w, c)
+        });
+        let start = say(locale, "Start value", "Giá trị đầu");
+        let line =
+            |input: AnyElement| port_line(parts, "data-port-default-value", label, start, input);
+        let editor = match &form.default {
+            None => {
+                return div().w_full().child(port_line(
+                    parts,
+                    "data-port-start",
+                    label,
+                    start,
+                    toggle,
+                ));
+            }
+            Some(PortDefault::Number(editor, _watch)) => line(
+                div()
+                    .max_w(px(120.))
+                    .child(editor.clone())
+                    .into_any_element(),
+            )
+            // A spin button can only expose a numeric value. Keep
+            // incomplete text available to assistive technology.
+            .when_some(editor.read(cx).draft(cx), |group, draft| {
+                if let FieldDraft::Number(raw) = draft
+                    && !raw.is_empty()
+                    && raw.parse::<i64>().is_err()
+                {
+                    group.aria_label(format!("{label} · {raw}"))
+                } else {
+                    group
+                }
+            }),
+            Some(PortDefault::Date(field, calendar, _watch)) => {
+                let calendar = calendar.clone();
+                let button = KitButton::new("data-calendar")
+                    .ghost()
+                    .small()
+                    .accessibility_label(say(locale, "Choose a date", "Chọn ngày"))
+                    .child(Icon::Calendar.glyph(self.theme().ink));
+                let popover = Popover::new("data-days")
+                    .track_focus(&calendar.read(cx).focus_handle)
+                    .trigger(button)
+                    .content(move |_, _, _| Calendar::new(&calendar).border_0().p_0());
+                line(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .flex_1()
+                                .min_w_0()
+                                .child(field.input.clone())
+                                .when(field.input.read(cx).value().is_empty(), |slot| {
+                                    slot.child(
+                                        parts
+                                            .caption("YYYY-MM-DD")
+                                            .absolute()
+                                            .left_0()
+                                            .debug_selector(|| "data-date-hint".into()),
+                                    )
+                                }),
+                        )
+                        .child(popover)
+                        .into_any_element(),
+                )
+                .aria_description("YYYY-MM-DD")
+            }
+            Some(PortDefault::Typed(field)) => line(field.input.clone().into_any_element()),
+            Some(PortDefault::Boolean(value)) => {
+                let choices = [
+                    (true, "data-port-default-yes", say(locale, "Yes", "Có")),
+                    (false, "data-port-default-no", say(locale, "No", "Không")),
+                ]
+                .into_iter()
+                .zip(&form.default_boolean)
+                .map(|((choice, id, words), focus)| {
+                    let button = parts
+                        .segment(id, words, choice == *value)
+                        .debug_selector(move || id.into())
+                        .track_focus(focus);
+                    in_memory_run::pressed(button, cx, move |s, w, c| {
+                        s.choose_port_default(DefaultChoice::Boolean(choice), w, c);
+                    })
+                });
+                port_line(
+                    parts,
+                    "data-port-default-boolean",
+                    label,
+                    start,
+                    parts
+                        .segments("data-port-default-choices", label)
+                        .flex_wrap()
+                        .children(choices),
+                )
+            }
+        };
         div()
             .flex()
             .flex_col()
-            .items_start()
             .gap_1()
-            .child(in_memory_run::pressed(toggle, cx, move |s, w, c| {
-                s.choose_port_default(choice, w, c);
-            }))
-            .map(|fields| match &form.default {
-                Some(PortDefault::Typed(field)) => fields.child(
+            .w_full()
+            .child(editor)
+            .when_some(form.default_refusal, |group, msg| {
+                group.child(
                     parts
-                        .state(state)
-                        .field_group(
-                            "data-port-default-value",
-                            label,
-                            field.input.clone(),
-                            Some(details.into()),
-                        )
-                        .w_full()
-                        .debug_selector(|| "data-port-default-value".into()),
-                ),
-                Some(PortDefault::Boolean(value)) => {
-                    let choices = [
-                        (true, "data-port-default-yes", say(locale, "Yes", "Có")),
-                        (false, "data-port-default-no", say(locale, "No", "Không")),
-                    ]
-                    .into_iter()
-                    .zip(&form.default_boolean)
-                    .map(|((choice, id, words), focus)| {
-                        let button = parts
-                            .segment(id, words, choice == *value)
-                            .debug_selector(move || id.into())
-                            .track_focus(focus);
-                        in_memory_run::pressed(button, cx, move |s, w, c| {
-                            s.choose_port_default(DefaultChoice::Boolean(choice), w, c);
-                        })
-                    });
-                    fields.child(
-                        parts.field_group(
-                            "data-port-default-boolean",
-                            label,
-                            parts
-                                .segments("data-port-default-choices", label)
-                                .flex_wrap()
-                                .children(choices),
-                            Some(details.into()),
-                        ),
-                    )
-                }
-                None => fields.child(parts.note(details)),
+                        .note(locale.label(msg))
+                        .id("data-default-error")
+                        .role(Role::Alert)
+                        .aria_label(locale.label(msg))
+                        .text_color(rgb(self.theme().danger)),
+                )
             })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(toggle.aria_description(details)),
+            )
     }
 
     pub(super) fn delete_port_button(

@@ -71,10 +71,9 @@ pub(in crate::studio) fn in_sight(
     selector: &'static str,
 ) -> Point<Pixels> {
     // What stands above and below the part that scrolls.
-    const STILL: [&str; 11] = [
+    const STILL: [&str; 10] = [
         "data-tab",
         "data-find",
-        "data-new",
         "data-manage",
         "data-port-apply",
         "data-port-cancel",
@@ -130,6 +129,17 @@ fn settle_type_picker(cx: &mut VisualTestContext) {
 fn pick_port_kind(cx: &mut VisualTestContext, selector: &'static str) {
     click(cx, "data-port-type-select");
     settle_type_picker(cx);
+    let menu = cx.debug_bounds("dropdown-menu").unwrap();
+    let target = cx.debug_bounds(selector).unwrap().center();
+    if !menu.contains(&target) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: menu.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), menu.center().y - target.y)),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    assert!(menu.contains(&cx.debug_bounds(selector).unwrap().center()));
     click(cx, selector);
     settle_type_picker(cx);
     assert!(cx.debug_bounds(selector).is_none());
@@ -365,7 +375,13 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     let (studio, cx) = mount(app, (1440., 900.));
     click(cx, "data-tab");
     assert!(cx.debug_bounds("data-page").is_some());
-    for words in ["Inputs", "Outputs", "Data", "Orders, Table", "Note, Text"] {
+    for words in [
+        "Asks for",
+        "Gives back",
+        "Data",
+        "Orders, Table",
+        "Note, Text",
+    ] {
         assert!(says(cx, words), "{words}");
     }
     assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
@@ -473,6 +489,16 @@ fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
         s.results.as_mut().unwrap().give_answers(vec![sent("")])
     });
     assert_eq!(studio.read_with(cx, answer).unwrap(), "An empty text");
+    studio.update(cx, |s, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![sent(r#"{"access_token":"CANARY918"}"#)]);
+        c.notify();
+    });
+    settle(cx);
+    assert!(!studio.read_with(cx, answer).unwrap().contains("CANARY918"));
+    assert!(!says(cx, "CANARY918"));
     // The run did not keep a table that it never made.
     click(cx, "data-item-late");
     assert!(says(cx, "The last run did not keep what was in it."));
@@ -846,7 +872,7 @@ fn a_column_is_read_only_as_what_it_is_for_sure() {
         let Value::Table(table) = table(&csv) else {
             unreachable!()
         };
-        facts(&table, 0, &|| false).unwrap()
+        facts(&table, 0, Locale::En, &|| false).unwrap()
     };
     assert_eq!(read("1|2|30").reading, Reading::Number);
     assert_eq!(read("1.5|2.25").reading, Reading::Number);
@@ -894,6 +920,7 @@ fn a_column_is_read_only_as_what_it_is_for_sure() {
             _ => unreachable!(),
         },
         0,
+        Locale::En,
         &|| false,
     );
     assert_eq!(nothing.unwrap().rows, 0);
@@ -1817,7 +1844,7 @@ fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut T
         cx.simulate_input("Delivery reference");
         settle(cx);
         assert!(says(cx, "ComboBox") && says(cx, label));
-        assert!(says(cx, "CheckBox"));
+        assert!(cx.debug_bounds("data-port-default-set").is_some());
         assert!(cx.debug_bounds("data-port-kind-0").is_none());
         keys(cx, "tab");
         let trigger = cx.update(|w, c| w.focused(c).unwrap());
@@ -1919,6 +1946,9 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
             pick_port_kind(cx, kind);
         }
         click(cx, "data-port-default-set");
+        if kind == "data-port-kind-6" {
+            assert!(cx.debug_bounds("data-date-hint").is_some());
+        }
         if value.is_none() {
             click(cx, "data-port-default-set");
             assert!(cx.debug_bounds("data-port-default-value").is_none());
@@ -1931,6 +1961,7 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
             cx.simulate_input(text);
             settle(cx);
         }
+        assert!(cx.debug_bounds("data-date-hint").is_none());
         click(cx, "data-port-apply");
         let input = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -1971,18 +2002,24 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
     click(cx, "data-port-default-set");
     click(cx, "data-port-apply");
     assert!(says(cx, "Enter a whole number, like 25."));
-    cx.simulate_input("bad number");
+    // Kit filters letters at input. A syntactically numeric draft can
+    // still be invalid for the workflow's signed whole number.
+    let overflow = "9223372036854775808";
+    cx.simulate_input(overflow);
     settle(cx);
-    assert!(says(cx, "bad number"));
+    assert!(says(cx, overflow));
     keys(cx, "ctrl-z");
-    assert!(!says(cx, "bad number"));
+    assert!(!says(cx, overflow));
     keys(cx, "ctrl-shift-z");
-    assert!(says(cx, "bad number"));
+    assert!(says(cx, overflow));
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.document().variables().len(), 4);
         assert_eq!(draft.editor().undo_depth(), 0);
     });
+    click(cx, "data-port-apply");
+    assert!(says(cx, overflow));
+    assert!(says(cx, "Enter a whole number, like 25."));
     pick_port_kind(cx, "data-port-kind-3");
     assert!(cx.debug_bounds("data-port-default-value").is_none());
     click(cx, "data-port-apply");
@@ -2068,4 +2105,308 @@ fn data_page_stale_remove_requires_a_fresh_confirmation(app: &mut TestAppContext
         assert_eq!(draft.document().variables()[1].name, "Review note");
         assert_eq!(draft.editor().undo_depth(), 1);
     });
+}
+
+#[path = "data_page_frame.rs"]
+mod frame;
+
+#[gpui::test]
+fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "data-tab");
+    let snapshot = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            (draft.workflow_bytes(), draft.editor().undo_depth())
+        })
+    };
+    let original = snapshot(cx);
+    frame::capture_data(&studio, "drag", cx);
+    assert_eq!(snapshot(cx), original);
+    let target = start_note_drag(cx);
+    assert_eq!(snapshot(cx), original);
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), original.1 + 1);
+        let Some(Node::Action {
+            action: Action::Catalog(step),
+            ..
+        }) = draft.selected_node()
+        else {
+            panic!("saved step")
+        };
+        assert_eq!(
+            step.bindings().inputs.get("text"),
+            Some(&Input::Variable(id("note")))
+        );
+    });
+    keys(cx, "ctrl-z");
+    // Undo restores the document while the revision advances to fence stale edits.
+    let (bytes, depth) = snapshot(cx);
+    let mut restored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let initial: serde_json::Value = serde_json::from_slice(&original.0).unwrap();
+    assert_eq!(depth, original.1);
+    assert_eq!(restored["revision"], 2);
+    restored["revision"] = initial["revision"].clone();
+    assert_eq!(restored, initial);
+}
+
+#[gpui::test]
+fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+
+    for count in [0, 60, 1000] {
+        let variables: Vec<_> = (0..count)
+            .map(|i| {
+                json!({
+                    "id":format!("v{i}"), "name":format!("Mã đơn hàng từ chi nhánh Đà Nẵng {i}"),
+                    "type":"Text","scope":"input"
+                })
+            })
+            .collect();
+        let wire = json!({
+            "schema_version":1,"workflow_id":"inputs","name":"Orders","revision":0,
+            "variables":variables,"resources":[],"subflows":[],"layout":{"positions":{}},"body":[]
+        });
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable sample")
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.close_data();
+            s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        });
+        settle(cx);
+        click(cx, "data-tab");
+        if count == 0 {
+            frame::capture_data(&studio, "empty", cx);
+            continue;
+        }
+        let list = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().long_list.clone());
+        assert!(list.item_count() >= count);
+        let last: &'static str = format!("data-item-v{}", count - 1).leak();
+        assert!(cx.debug_bounds("data-item-v0").is_some());
+        assert!(cx.debug_bounds(last).is_none());
+        if count == 60 {
+            frame::capture_data(&studio, "sixty", cx);
+        }
+        if let Some(dir) = std::env::var_os("LENSWEFT_DATA_TIMING")
+            .or_else(|| std::env::var_os("LENSWEFT_DATA_GALLERY"))
+        {
+            let mut times = vec![];
+            for _ in 0..40 {
+                let started = std::time::Instant::now();
+                list.scroll_by(px(34.));
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                times.push(started.elapsed().as_micros());
+            }
+            times.sort();
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("scroll-{count}.txt")),
+                format!("p95 {} us, mounted GPUI, 40 frames\n{times:?}", times[37]),
+            )
+            .unwrap();
+        }
+        studio.update_in(cx, |s, w, c| {
+            s.choose_data(&id(&format!("v{}", count - 1)), w, c)
+        });
+        settle(cx);
+        assert!(
+            cx.debug_bounds(last).is_some(),
+            "{count}, {:?}, {:?}",
+            list.logical_scroll_top(),
+            list.viewport_bounds()
+        );
+        assert!(cx.debug_bounds("data-item-v0").is_none());
+    }
+}
+
+fn start_note_drag(cx: &mut VisualTestContext) -> Point<Pixels> {
+    let start = in_sight(cx, "data-item-note");
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        start + point(px(16.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    settle(cx);
+    let target = cx.debug_bounds("data-drop-0").unwrap().center();
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    settle(cx);
+    target
+}
+
+#[gpui::test]
+fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(
+        &studio,
+        cx,
+        vec![(
+            "orders",
+            table(
+                "Password,Mật khẩu,City,Info\ncanary-Z198,private-V561,Paris,access_token=CANARY918\n",
+            ),
+        )],
+    );
+    click(cx, "data-tab");
+    look_at(cx, "data-item-orders");
+    let cells = studio.read_with(cx, |s, _| {
+        s.first_data_row(&id("orders"), 4)
+            .into_iter()
+            .map(|sample| sample.value.unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["Hidden", "Hidden", "Paris", "Hidden"]);
+    click(cx, "data-explore");
+    assert!(!says(cx, "CANARY918"));
+    assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
+    click(cx, "data-facts");
+    assert!(says(cx, "Hidden"));
+    assert!(!says(cx, "CANARY918"));
+    assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
+}
+
+#[gpui::test]
+fn data_lost_worker_marks_retained_result(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("footer", Value::Text("Old".into()))]);
+    studio.update(cx, |s, c| {
+        s.run_left = Some(s.run_ended().unwrap() + Duration::from_secs(1));
+        c.notify();
+    });
+    click(cx, "data-tab");
+    look_at(cx, "data-item-footer");
+    assert!(says(cx, "outcome unknown"));
+}
+
+#[gpui::test]
+fn data_large_text_preview_is_bounded(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(
+        &studio,
+        cx,
+        vec![("footer", Value::Text("x".repeat(5_000_000)))],
+    );
+    let start = std::time::Instant::now();
+    let len = studio.read_with(cx, |s, _| s.data_last_value(&id("footer")).unwrap().len());
+    eprintln!("5 MB preview {:?}, {len} bytes", start.elapsed());
+    assert!(len < 4096);
+}
+
+#[gpui::test]
+fn data_grid_retains_all_rows(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let count = 100_000;
+    run(
+        &studio,
+        cx,
+        vec![("orders", table(&format!("Code\n{}", "A\n".repeat(count))))],
+    );
+    click(cx, "data-tab");
+    look_at(cx, "data-item-orders");
+    let start = std::time::Instant::now();
+    click(cx, "data-explore");
+    eprintln!("100k mounted grid {:?}", start.elapsed());
+    assert_eq!(
+        studio.read_with(cx, |s, c| s
+            .variables
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .visible_count(c)),
+        count
+    );
+}
+
+#[gpui::test]
+fn data_enter_inspects_without_edit(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "data-tab");
+    studio.update_in(cx, |s, w, c| s.focus_data_item(&id("note"), w, c));
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        0
+    );
+    assert!(cx.debug_bounds("data-detail").is_some());
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("data-use").is_some());
+    assert!(says(cx, "MenuItem"));
+    keys(cx, "enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        1
+    );
+}
+
+#[gpui::test]
+fn json_preview_hides_credentials_in_the_panel_and_overview(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let json = lensweft_editor::workflow::JsonValue::parse(
+        r#"{"items":[{"access_token":"CANARY028","city":"Paris"}]}"#,
+    )
+    .unwrap();
+    run(&studio, cx, vec![("footer", Value::Json(json))]);
+    click(cx, "data-tab");
+    look_at(cx, "data-item-footer");
+    let shown = studio.read_with(cx, |s, _| s.data_last_value(&id("footer")).unwrap());
+    assert!(shown.contains("Paris") && !shown.contains("CANARY028"));
+    assert!(says(cx, "Hidden"));
+    click(cx, "data-explore");
+    assert!(says(cx, "Paris") && !says(cx, "CANARY028"));
+}
+
+#[test]
+fn data_file_caption_checks_the_path_before_shortening_the_name() {
+    let file = format!("C:/{}orders.csv", "folder/".repeat(40));
+    assert_eq!(view::file_caption(&file, Locale::En), "orders.csv");
+    assert_eq!(
+        view::file_caption("password=secret/orders.csv", Locale::En),
+        "Hidden"
+    );
 }

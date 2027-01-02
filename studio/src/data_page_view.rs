@@ -5,6 +5,15 @@ use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, relative};
 
+pub(super) fn file_caption(path: &str, locale: Locale) -> String {
+    let safe = private_values::safe_json_text(path, 8192, locale);
+    let file = safe
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    run_results::excerpt(file, false)
+}
+
 /// Use compact heading and picker sizing in narrow New value forms.
 const COMPACT_NAME_FORM: f32 = 360.;
 const ITEM: f32 = metrics::BUTTON;
@@ -32,16 +41,21 @@ pub(in crate::studio) fn type_words(ty: Scalar, locale: Locale) -> &'static str 
 }
 
 pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
-    match ty {
-        Scalar::DataTable => (Icon::Table, Family::Table),
-        Scalar::FilePath | Scalar::FolderPath => (Icon::File, Family::File),
-        Scalar::Date => (Icon::Calendar, Family::Neutral),
-        Scalar::Integer => (Icon::Hash, Family::Number),
-        Scalar::Boolean => (Icon::Branch, Family::Logic),
-        Scalar::List => (Icon::List, Family::Logic),
-        Scalar::Json | Scalar::Record => (Icon::Json, Family::Text),
-        _ => (Icon::FormatText, Family::Text),
-    }
+    let tile = variables::type_tile(ty);
+    (tile.icon, tile.family)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepRole {
+    Input,
+    Output,
+    Match,
+}
+
+pub(super) struct Sample {
+    name: String,
+    ty: Scalar,
+    pub(super) value: Option<String>,
 }
 
 impl Reading {
@@ -122,6 +136,23 @@ impl Facts {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Line {
+    Section(Part, usize),
+    Value(usize, (usize, Option<StepRole>)),
+}
+
+/// Stable across scroll frames. The list renderer only builds visible rows.
+pub(super) struct Visible {
+    query: String,
+    step: Option<Id>,
+    multiple: bool,
+    empty: bool,
+    open: bool,
+    order: Rc<[Id]>,
+    lines: Vec<Line>,
+}
+
 impl Studio {
     /// None while the page is closed.
     pub(in crate::studio) fn data_page_view(
@@ -155,15 +186,15 @@ impl Studio {
         if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
             return Some(root().child(form));
         }
-        let all = found(draft, &page.find, cx);
         Some(
             root()
-                .child(self.data_head(page, theme, cx))
-                .child(self.data_list(page, draft, all, theme, cx)),
+                .child(self.data_head(page, theme))
+                .child(self.data_list(page, draft, theme, cx))
+                .child(self.data_footer(page, theme, cx)),
         )
     }
 
-    fn data_head(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+    fn new_data_button(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "New value", "Thêm giá trị");
@@ -178,7 +209,15 @@ impl Studio {
             .tooltip(commands::tip(theme, words))
             .flex_none()
             .track_focus(&page.new);
-        let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
+        in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c))
+    }
+
+    fn data_footer(&self, page: &Page, theme: Theme, cx: &Context<Self>) -> Div {
+        if let Some(fields) = self.data_drop_fields(theme, cx) {
+            return fields.p_2();
+        }
+        let locale = self.locale;
+        let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "Manage data…", "Quản lý dữ liệu…");
         let manage = parts
             .button("data-manage", Button::Icon, words, Some(Icon::Settings))
@@ -186,6 +225,34 @@ impl Studio {
             .tooltip(commands::tip(theme, words))
             .flex_none()
             .track_focus(&page.manage);
+        let title = say(locale, "Data page", "Trang dữ liệu");
+        let explore = parts
+            .button("data-explore", Button::Quiet, title, Some(Icon::Table))
+            .debug_selector(|| "data-explore".into())
+            .track_focus(&page.overview);
+        div()
+            .flex()
+            .flex_none()
+            .px_2()
+            .justify_between()
+            .flex_wrap()
+            .py_2()
+            .when(page.naming.is_none(), |actions| {
+                actions
+                    .child(in_memory_run::pressed(
+                        explore,
+                        cx,
+                        Self::open_data_overview,
+                    ))
+                    .child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                        if !s.saved_value_holds(w, c) {
+                            s.open_variables(w, c);
+                        }
+                    }))
+            })
+    }
+
+    fn data_head(&self, page: &Page, theme: Theme) -> Div {
         // One line, like the one over the actions.
         div()
             .flex()
@@ -213,30 +280,17 @@ impl Studio {
                             .child(Icon::Search.glyph(theme.muted)),
                     ),
             )
-            .child(new)
-            .when(page.naming.is_none(), |actions| {
-                actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
-                    if !s.saved_value_holds(w, c) {
-                        s.open_variables(w, c);
-                    }
-                }))
-            })
     }
 
     fn data_list(
         &self,
         page: &Page,
         draft: &Draft,
-        all: Vec<super::Row<'_>>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let open = page.shows_unused(cx);
-        let order: Rc<[Id]> = { all.iter() }
-            .filter(|(part, _)| open || *part != Part::Unused)
-            .map(|(_, variable)| variable.id.clone())
-            .collect();
         let mut list = div()
             .id("data-list")
             .debug_selector(|| "data-list".into())
@@ -244,8 +298,6 @@ impl Studio {
             .flex_col()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&page.scroll)
             .role(Role::List)
             .aria_label(say(
                 locale,
@@ -257,104 +309,116 @@ impl Studio {
             .pb_3();
         // What the chosen step takes and gives is marked in the list.
         let chosen_step = { draft.selected.as_ref() }.filter(|_| draft.additional_steps.is_empty());
-        let all_uses = uses(draft.document());
-        let role = |id: &Id| {
-            let (step, uses) = (chosen_step?, all_uses.get(id)?);
-            let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
-            match (of(&uses.writers), of(&uses.readers)) {
-                (true, _) => Some(say(locale, "out", "ra")),
-                (_, true) => Some(say(locale, "in", "vào")),
-                _ => None,
-            }
-        };
-        let mut at = 0;
-        for group in Part::ORDER {
-            let count = { all[at..].iter() }
-                .take_while(|(part, _)| *part == group)
-                .count();
-            let port = group.port();
-            if count == 0 && port.is_none() {
-                continue;
-            }
-            let words = match group {
-                Part::Tables => say(locale, "Tables", "Bảng"),
-                Part::Asked => say(locale, "Inputs", "Đầu vào"),
-                Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
-                Part::Variables => say(locale, "Other values", "Giá trị khác"),
-                Part::Outputs => say(locale, "Outputs", "Đầu ra"),
-                Part::Unused => say(locale, "Not used", "Không dùng đến"),
+        let query = page.find.read(cx).value().trim().to_lowercase();
+        let mut cached = page.visible.borrow_mut();
+        if cached.as_ref().is_none_or(|v| {
+            v.query != query
+                || v.open != open
+                || v.step != draft.selected
+                || v.multiple == draft.additional_steps.is_empty()
+        }) {
+            let all = found(draft, page, cx);
+            let order: Rc<[Id]> = { all.iter() }
+                .filter(|(part, _)| open || *part != Part::Unused)
+                .map(|(_, variable)| variable.id.clone())
+                .collect();
+            let all_uses = uses(draft.document());
+            let role = |id: &Id| {
+                if page.column_hit(id, &query) {
+                    return Some(StepRole::Match);
+                }
+                let (step, uses) = (chosen_step?, all_uses.get(id)?);
+                let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
+                match (of(&uses.writers), of(&uses.readers)) {
+                    (true, _) => Some(StepRole::Output),
+                    (_, true) => Some(StepRole::Input),
+                    _ => None,
+                }
             };
-            let quantity = Parts::new(theme, Density::Compact).caption(locale.quantity(count));
-            // A search shows what it found, so there is nothing to close.
-            let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
-            let label = if closes {
-                self.unused_button(page, words, count, open, theme, cx)
-            } else {
-                heading(words, theme)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(quantity)
-            };
-            // The names are what one reads. A heading only parts them, and what
-            // it can add is one small button at its end.
-            let header = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .min_h(px(metrics::ROW_COMPACT))
-                .child(label)
-                .children(
-                    port.filter(|_| page.naming.is_none())
-                        .map(|port| self.add_port_button(page, port, theme, cx)),
-                );
-            let section = div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .px_2()
-                .pt_1()
-                .child(header)
-                .when_some(port, |section, port| {
-                    let id = match port {
-                        ports::Port::Input => "data-inputs-section",
-                        ports::Port::Output => "data-outputs-section",
-                    };
-                    section.debug_selector(move || id.into())
-                });
-            list = list.child(section);
-            let rows = if group == Part::Unused && !open {
-                0
-            } else {
-                count
-            };
-            for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
-                let row = (at + offset, role(&variable.id));
-                let item = self.data_item(page, variable, row, &order, theme, cx);
-                let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
-                let detail =
-                    on.then(|| self.data_detail(page, draft, &all_uses, variable, theme, cx));
-                // One child for each name, as the list scrolls to them by number.
-                list = list.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .flex_col()
-                        .min_w_0()
-                        .child(item)
-                        .children(detail),
-                );
+            let variables = draft.document().variables();
+            let indices: HashMap<_, _> = variables
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (&v.id, i))
+                .collect();
+            let mut lines = Vec::new();
+            let mut at = 0;
+            for group in Part::ORDER {
+                let count = { all[at..].iter() }
+                    .take_while(|(part, _)| *part == group)
+                    .count();
+                let port = group.port();
+                if count == 0 && port.is_none() && group != Part::Variables {
+                    continue;
+                }
+                lines.push(Line::Section(group, count));
+                let rows = if group == Part::Unused && !open {
+                    0
+                } else {
+                    count
+                };
+                for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
+                    let row = (at + offset, role(&variable.id));
+                    lines.push(Line::Value(indices[&variable.id], row));
+                }
+                at += count;
             }
-            at += count;
+
+            *cached = Some(Rc::new(Visible {
+                query,
+                step: draft.selected.clone(),
+                multiple: !draft.additional_steps.is_empty(),
+                empty: all.is_empty(),
+                open,
+                order,
+                lines,
+            }));
         }
-        if all.is_empty() {
+        let visible = cached.as_ref().unwrap().clone();
+        drop(cached);
+        let Visible {
+            order,
+            lines,
+            query,
+            ..
+        } = visible.as_ref();
+        if lines.len() >= VIRTUAL_AT {
+            if page.long_list.item_count() != lines.len() {
+                page.long_list
+                    .reset_with_uniform_height(lines.len(), px(34.));
+            }
+            let render = cx.processor(move |s, i: usize, _, c| {
+                let Some((page, draft)) = s.data.0.as_deref().zip(s.document.editable()) else {
+                    return div().into_any_element();
+                };
+                s.data_line(
+                    page,
+                    draft,
+                    visible.lines[i],
+                    (&visible.order, &visible.query),
+                    theme,
+                    c,
+                )
+                .into_any_element()
+            });
+            return list.child(gpui::list(page.long_list.clone(), render).size_full());
+        }
+        if page.long_list.item_count() != 0 {
+            page.long_list.reset(0);
+        }
+        list = list.overflow_y_scroll().track_scroll(&page.scroll);
+        let empty_workflow = draft.document().variables().is_empty();
+        if !empty_workflow {
+            for &line in lines {
+                list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
+            }
+        }
+        if visible.empty {
             let words = match draft.document().variables().is_empty() {
                 true => say(
                     locale,
-                    "Nothing yet. A step that reads a file adds its table here.",
-                    "Chưa có gì. Bước đọc tệp sẽ thêm bảng của nó vào đây.",
+                    "Add an input to ask for a value at Run.",
+                    "Thêm đầu vào để hỏi giá trị khi chạy.",
                 ),
                 false => say(
                     locale,
@@ -374,7 +438,156 @@ impl Studio {
                     .child(words),
             );
         }
+        if empty_workflow {
+            for &line in lines {
+                list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
+            }
+        }
         list
+    }
+
+    fn data_line(
+        &self,
+        page: &Page,
+        draft: &Draft,
+        line: Line,
+        (order, query): (&Rc<[Id]>, &str),
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = self.locale;
+        let (index, row) = match line {
+            Line::Value(index, row) => (index, row),
+            Line::Section(group, count) => {
+                let port = group.port();
+                let open = page.shows_unused(cx);
+                let words = match group {
+                    Part::Asked => say(locale, "Asks for", "Cần cung cấp"),
+                    Part::Config => say(locale, "Saved values", "Giá trị lưu sẵn"),
+                    Part::Variables => say(locale, "In this workflow", "Trong quy trình này"),
+                    Part::Outputs => say(locale, "Gives back", "Trả về"),
+                    Part::Unused => say(locale, "Not used", "Không dùng đến"),
+                };
+                // A search shows what it found, so there is nothing to close.
+                let closes = group == Part::Unused && page.find.read(cx).value().trim().is_empty();
+                let label = if closes {
+                    self.unused_button(page, words, count, open, theme, cx)
+                } else {
+                    heading(words, theme)
+                };
+                // The names are what one reads. A heading only parts them, and what
+                // it can add is one small button at its end.
+                let header = div()
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .min_h(px(metrics::ROW_COMPACT))
+                    .when(
+                        group != Part::Asked || !draft.document().variables().is_empty(),
+                        |row| row.child(label),
+                    )
+                    .when(group == Part::Variables, |row| {
+                        row.child(self.new_data_button(page, theme, cx))
+                    })
+                    .children(
+                        port.filter(|_| page.naming.is_none())
+                            .map(|port| self.add_port_button(page, port, theme, cx)),
+                    );
+                let section = div()
+                    .w_full()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .pl_2()
+                    .pt_1()
+                    .child(header)
+                    .when_some(port, |section, port| {
+                        let id = match port {
+                            ports::Port::Input => "data-inputs-section",
+                            ports::Port::Output => "data-outputs-section",
+                        };
+                        section.debug_selector(move || id.into())
+                    });
+                return section;
+            }
+        };
+        let Some(variable) = draft
+            .document()
+            .variables()
+            .get(index)
+            .filter(|v| order.get(row.0) == Some(&v.id))
+        else {
+            return div();
+        };
+        let item = self.data_item(page, variable, row, order, theme, cx);
+        let loop_row = page.structure.loops.get(&variable.id);
+        let loop_field = page.structure.parents.contains_key(&variable.id);
+        let on = page.detail && page.chosen.as_ref() == Some(&variable.id);
+        let detail =
+            on.then(|| self.data_detail(page, draft, &uses(draft.document()), variable, theme, cx));
+        let preview = (!on
+            && matches!(row.1, Some(StepRole::Input | StepRole::Match))
+            && variable.ty == Scalar::DataTable)
+            .then(|| self.data_samples(&variable.id, theme, query));
+        // One child for each name, as the list scrolls to them by number.
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .min_w_0()
+            .when(loop_field, |group| {
+                group.ml_5().border_l_1().border_color(rgb(theme.border))
+            })
+            .when_some(loop_row, |group, row| {
+                let label = say(locale, "For each", "Với mỗi");
+                group.child(
+                    heading(format!("{label} · {}", row.source), theme)
+                        .pt_2()
+                        .pl_2()
+                        .pb_1(),
+                )
+            })
+            .when(on, |group| {
+                group
+                    .group("chosen-data")
+                    .rounded(px(metrics::CARD_RADIUS))
+                    .bg(rgb(theme.hover))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(item))
+                    .when(on, |row| {
+                        let parts = Parts::new(theme, Density::Compact);
+                        let rename = page.naming.is_none().then(|| {
+                            let id = variable.id.clone();
+                            let words = say(locale, "Rename", "Đổi tên");
+                            let rename = parts
+                                .button("data-rename", Button::Icon, words, Some(Icon::Edit))
+                                .debug_selector(|| "data-rename".into())
+                                .flex_none()
+                                .track_focus(&page.rename)
+                                .opacity(0.)
+                                .group_hover("chosen-data", |s| s.opacity(1.))
+                                .focus_visible(|s| s.opacity(1.));
+                            in_memory_run::pressed(rename, cx, move |s, w, c| {
+                                s.start_data_name(Some(id.clone()), w, c);
+                            })
+                        });
+                        let pin = page
+                            .naming
+                            .is_none()
+                            .then(|| self.selection_pin(lower_panel::Tab::Data, theme, cx))
+                            .flatten();
+                        row.children(rename).children(pin)
+                    }),
+            )
+            .children(detail)
+            .children(preview)
     }
 
     /// Opens the group of what no step works with, and closes it.
@@ -443,20 +656,27 @@ impl Studio {
                     None => rows,
                 }
             }
-            None => type_words(variable.ty, self.locale).into(),
+            None => type_words(self.data_kind(variable), self.locale).into(),
         }
     }
 
-    fn data_saved(&self, variable: &Variable) -> Option<String> {
+    pub(super) fn data_saved(&self, variable: &Variable) -> Option<String> {
         let value = self
             .document
             .editable()?
             .document()
             .saved_value(&variable.id)?;
-        Some(saved::shown(value, self.locale))
+        Some(if self.hidden_data(&variable.id) {
+            hidden(self.locale)
+        } else {
+            saved::shown(value, self.locale)
+        })
     }
 
-    fn data_rows(&self, id: &Id) -> Option<usize> {
+    pub(super) fn data_rows(&self, id: &Id) -> Option<usize> {
+        if self.hidden_data(id) {
+            return None;
+        }
         let (report, at) = self.kept_table(id)?;
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
             return Some(table.rows().len());
@@ -464,11 +684,106 @@ impl Studio {
         Some(results::current_table(&report, id)?.rows)
     }
 
+    /// A bounded preview of the table the selected step reads. Never reopen its file.
+    pub(super) fn first_data_row(&self, id: &Id, limit: usize) -> Vec<Sample> {
+        let Some((report, at)) = self.kept_table(id) else {
+            return Vec::new();
+        };
+        if self.hidden_data(id) {
+            return Vec::new();
+        }
+        let value = |name: &str, cell: &String| {
+            if sensitive(name) {
+                hidden(self.locale)
+            } else {
+                safe_excerpt(cell, self.locale)
+            }
+        };
+        if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
+            let cells = table.rows().first().map(|r| r.cells()).unwrap_or_default();
+            return table
+                .columns()
+                .take(limit)
+                .enumerate()
+                .map(|(i, col)| Sample {
+                    name: col.name.to_owned(),
+                    ty: col.ty,
+                    value: cells.get(i).map(|cell| value(col.name, cell)),
+                })
+                .collect();
+        }
+        let Some(Cells::Few { names, rows }) = results::first_cells(&report, id) else {
+            return Vec::new();
+        };
+        names
+            .into_iter()
+            .take(limit)
+            .enumerate()
+            .map(|(i, name)| Sample {
+                ty: Scalar::Text,
+                value: rows
+                    .first()
+                    .and_then(|r| r.get(i))
+                    .map(|cell| value(&name, cell)),
+                name,
+            })
+            .collect()
+    }
+
+    fn data_samples(&self, id: &Id, theme: Theme, query: &str) -> Div {
+        let root = div()
+            .flex()
+            .flex_col()
+            .ml(px(26.))
+            .border_l_1()
+            .border_color(rgb(theme.border))
+            .pl_2();
+        let sample = |Sample { name, ty, value }: Sample| {
+            let tile = variables::type_tile(ty);
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(px(30.))
+                .pr_2()
+                .child(tile.icon.glyph(theme.tone(tile.family).ink).size(px(15.)))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when_some(value, |row, value| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.48))
+                            .text_right()
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(value),
+                    )
+                })
+        };
+        let root = root.when(self.data_run() != DataRun::Current, |v| v.opacity(0.65));
+        let limit = if query.is_empty() {
+            FEW_COLUMNS
+        } else {
+            usize::MAX
+        };
+        let cells = self.first_data_row(id, limit);
+        let hit = |c: &Sample| c.name.to_lowercase().contains(query);
+        let filter = !query.is_empty() && cells.iter().any(hit);
+        root.children(
+            cells
+                .into_iter()
+                .filter(|c| !filter || hit(c))
+                .take(FEW_COLUMNS)
+                .map(sample),
+        )
+    }
+
     fn data_item(
         &self,
         page: &Page,
         variable: &Variable,
-        (at, role): (usize, Option<&'static str>),
+        (at, role): (usize, Option<StepRole>),
         order: &Rc<[Id]>,
         theme: Theme,
         cx: &Context<Self>,
@@ -477,15 +792,54 @@ impl Studio {
         let on = page.chosen.as_ref() == Some(&id);
         let opened = on && page.detail;
         // The one stop for Tab: the chosen one, or the first when it is hidden.
-        let hidden = page.chosen.as_ref().is_none_or(|id| !order.contains(id));
-        let stop = on || (hidden && at == 0);
+        let offscreen = page.chosen.as_ref().is_none_or(|id| !order.contains(id));
+        let stop = on || (offscreen && at == 0);
         let caption = self.data_caption(variable);
         let shown = self.data_saved(variable);
+        let sample = page
+            .structure
+            .parents
+            .get(&id)
+            .and_then(|p| page.structure.loops.get(p))
+            .and_then(|row| row.samples.get(&id));
+        let report = self.last_run();
+        let last = if self.hidden_data(&id) {
+            Some(hidden(self.locale))
+        } else {
+            match report
+                .as_ref()
+                .map(|(r, _)| r)
+                .and_then(|r| r.outputs.iter().find(|(key, _)| key == &id))
+            {
+                Some((_, Value::ListText(texts))) => {
+                    let n = self.locale.quantity(texts.len());
+                    Some(match (self.locale, texts.len()) {
+                        (Locale::En, 1) => "1 item".to_owned(),
+                        (Locale::En, _) => format!("{n} items"),
+                        (Locale::Vi, _) => format!("{n} mục"),
+                    })
+                }
+                Some((_, Value::Record(_) | Value::Table(_))) => None,
+                _ if variable.ty == Scalar::FilePath => report
+                    .as_ref()
+                    .and_then(|(r, _)| {
+                        r.outputs.iter().find_map(|(key, value)| match value {
+                            Value::FilePath(path) if *key == id => Some(path.as_str()),
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| self.last_answer(&id))
+                    .map(|path| file_caption(path, self.locale)),
+                _ => self.data_last_value(&id),
+            }
+        };
         // The rows are of a run from before a change.
-        let before = shown.is_none()
-            && variable.ty == Scalar::DataTable
-            && self.last_run_is_old()
-            && self.data_rows(&variable.id).is_some();
+        let old = self.data_run() != DataRun::Current
+            && (last.is_some()
+                || sample.is_some()
+                || self.data_rows(&variable.id).is_some()
+                || report.is_some_and(|(r, _)| r.outputs.iter().any(|(output, _)| *output == id)));
+        let before = old && shown.is_none();
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
@@ -494,94 +848,138 @@ impl Studio {
                 say(self.locale, "saved in the workflow", "lưu trong quy trình")
             ),
             None if before => format!(
-                "{}, {caption}, {}",
+                "{}, {caption}{}",
                 variable.name,
-                say(
-                    self.locale,
-                    "from the last run, before your last change",
-                    "từ lượt chạy vừa rồi, trước lần sửa vừa rồi"
-                )
+                self.about_the_last_run(&id)
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        // Keep the full type in the accessible name and the detail pane.
-        let shown = match (shown, variable.ty, self.locale) {
-            (Some(value), _, _) => value,
-            (None, Scalar::List, Locale::Vi) => "DS văn bản".into(),
-            _ => caption,
+        let shown = if !opened && old && shown.is_some() {
+            shown
+        } else if opened && last.is_some() {
+            // The detail already shows the full retained value.
+            None
+        } else if variable.ty == Scalar::DataTable {
+            self.data_rows(&id).filter(|_| !opened).map(|_| caption)
+        } else {
+            last.or_else(|| sample.cloned()).or(shown)
         };
-        let (icon, family) = type_tile(variable.ty);
-        // The same ink as its thread on the canvas.
-        let thread = self.thread_ink(&id, theme);
+        let (icon, family) = type_tile(self.data_kind(variable));
         let lit = id.clone();
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
         let focus = focus.map(|(_, focus)| focus.clone().tab_stop(stop));
         let (order, click) = (order.clone(), id.clone());
+        let table = variable.ty == Scalar::DataTable;
+        let loop_row = page.structure.loops.contains_key(&id);
+        let expanded = if loop_row {
+            !page.find.read(cx).value().trim().is_empty()
+                || self
+                    .document
+                    .editable()
+                    .is_some_and(|draft| page.loop_open(&id, draft))
+        } else {
+            opened
+                || (table
+                    && matches!(role, Some(StepRole::Input | StepRole::Match))
+                    && self.kept_table(&id).is_some())
+        };
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
             .tooltip(rail::status_tip(theme, &read))
             .aria_label(read)
             .aria_selected(on)
-            .aria_expanded(opened)
+            .aria_expanded(expanded)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
-            .when(on, |row| row.bg(rgb(theme.selection)))
+            .hover(move |row| row.bg(rgb(theme.hover)))
             .h_auto()
-            .min_h(px(ITEM))
+            .min_h(px(34.))
             .w_full()
             .flex_none()
             .px_2()
-            .gap(px(10.))
-            .child(
-                icon.glyph(thread.unwrap_or(theme.tone(family).ink))
-                    .flex_none(),
+            .gap_2()
+            .when(
+                table || loop_row || matches!(variable.ty, Scalar::Record | Scalar::List),
+                |row| {
+                    let arrow = if expanded {
+                        Icon::Expanded
+                    } else {
+                        Icon::Collapsed
+                    };
+                    row.child(arrow.glyph(theme.muted).size(px(12.)).flex_none())
+                },
             )
-            .on_hover(cx.listener(move |s, on: &bool, _, cx| s.light_table(&lit, *on, cx)))
+            .when(role == Some(StepRole::Output) && !opened, |row| {
+                row.opacity(0.68)
+            })
+            .child(
+                Parts::new(theme, Density::Compact)
+                    .tile(icon, family)
+                    .size(px(21.))
+                    .rounded(px(metrics::CHIP_RADIUS)),
+            )
+            .on_hover(cx.listener(move |s, on: &bool, _, cx| {
+                if let Some(page) = &mut s.data.0 {
+                    if *on {
+                        page.hovered = Some(lit.clone());
+                    } else if page.hovered.as_ref() == Some(&lit) {
+                        page.hovered = None;
+                    }
+                }
+                s.light_table(&lit, *on, cx);
+                cx.notify();
+            }))
             .py_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .when(on, |name| {
-                                name.debug_selector(|| "data-title".into())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .child(variable.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(px(metrics::CAPTION))
-                            .line_height(px(metrics::CAPTION_LINE))
-                            .text_color(rgb(theme.muted))
-                            .when(before, |line| {
-                                let mark = Icon::Clock.glyph(theme.muted);
-                                line.child(
-                                    div()
-                                        .debug_selector(|| "data-from-before".into())
-                                        .flex_none()
-                                        .child(mark.size(px(12.))),
-                                )
-                            })
-                            .child(div().min_w_0().truncate().child(shown)),
-                    ),
+                    .when(!opened, |name| name.truncate())
+                    .when(opened, |name| name.whitespace_normal())
+                    .when(on, |name| {
+                        name.debug_selector(|| "data-title".into())
+                            .when(opened, |v| v.font_weight(FontWeight::SEMIBOLD))
+                    })
+                    .child(if !opened && variable.name.chars().count() > 27 {
+                        let head: String = variable.name.chars().take(10).collect();
+                        let tail: String = variable
+                            .name
+                            .chars()
+                            .skip(variable.name.chars().count() - 7)
+                            .collect();
+                        format!("{}…{}", head.trim_end(), tail.trim_start())
+                    } else {
+                        variable.name.clone()
+                    }),
             )
-            .children(role.map(|role| {
-                div()
-                    .debug_selector(|| "data-role".into())
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(thread.unwrap_or(theme.muted)))
-                    .child(role)
-            }))
+            .when(before, |line| {
+                line.child(
+                    div()
+                        .debug_selector(|| "data-from-before".into())
+                        .flex_none()
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let key = id.clone();
+                                    move || format!("data-old-row-{}", key.as_str())
+                                })
+                                .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                        ),
+                )
+            })
+            .when_some(shown, |line, value| {
+                line.child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(0.45))
+                        .truncate()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .when(before, |v| v.opacity(0.7))
+                        .child(value),
+                )
+            })
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
                     return;
@@ -591,6 +989,19 @@ impl Studio {
                     "down" => Some(at + 1),
                     "home" => Some(0),
                     "end" => order.len().checked_sub(1),
+                    "right" | "left" if loop_row || table => {
+                        if let Some(id) = order.get(at) {
+                            let open = event.keystroke.key == "right";
+                            s.choose_data(id, w, c);
+                            if loop_row {
+                                s.fold_data_row(id, open, c);
+                            } else {
+                                s.show_detail(open, w, c);
+                            }
+                        }
+                        c.stop_propagation();
+                        return;
+                    }
                     "f2" => {
                         s.start_data_name(order.get(at).cloned(), w, c);
                         c.stop_propagation();
@@ -603,10 +1014,25 @@ impl Studio {
                 }
                 c.stop_propagation();
             }));
+        let item = self.data_drag_source(item, variable, theme, cx);
         in_memory_run::pressed(item, cx, move |s, w, c| {
             s.choose_data(&click, w, c);
-            s.show_detail(!opened, w, c);
+            if loop_row {
+                s.fold_data_row(&click, !expanded, c);
+                s.show_detail(false, w, c);
+            } else {
+                s.show_detail(!opened, w, c);
+            }
         })
+    }
+
+    fn fold_data_row(&mut self, id: &Id, open: bool, cx: &mut Context<Self>) {
+        if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            page.visible.get_mut().take();
+            page.folds
+                .insert(id.clone(), (draft.selected.clone(), open));
+            cx.notify();
+        }
     }
 
     /// Below the chosen name: what the last run put in it, its columns, the
@@ -629,38 +1055,43 @@ impl Studio {
         {
             format!(
                 "{}, {}",
-                type_words(variable.ty, locale),
+                type_words(self.data_kind(variable), locale),
                 say(locale, "unsaved changes", "chưa lưu thay đổi")
             )
         } else {
             self.data_words(page, variable)
         };
-        let writes = self.data_rename(page, &variable.id, theme, cx);
-        let rename = writes.is_none().then(|| {
-            let id = variable.id.clone();
-            let words = say(locale, "Rename", "Đổi tên");
-            let rename = parts
-                .button("data-rename", Button::Icon, words, Some(Icon::Edit))
-                .debug_selector(|| "data-rename".into())
-                .flex_none()
-                .track_focus(&page.rename);
-            in_memory_run::pressed(rename, cx, move |s, w, c| {
-                s.start_data_name(Some(id.clone()), w, c);
-            })
-        });
-        let pin = writes
-            .is_none()
-            .then(|| self.selection_pin(lower_panel::Tab::Data, theme, cx))
+        let note = self.about_the_last_run(&variable.id);
+        let count = self
+            .data_rows(&variable.id)
+            .map(|n| results::row_words(n, locale));
+        let last_scalar = matches!(
+            self.data_kind(variable),
+            Scalar::Boolean | Scalar::Date | Scalar::Integer | Scalar::Text
+        )
+        .then(|| self.data_last_value(&variable.id))
+        .flatten();
+        let current = (self.data_run() != DataRun::Current)
+            .then(|| self.data_saved(variable))
             .flatten();
+        let scalar = current.clone().or_else(|| last_scalar.clone());
+        let writes = self.data_rename(page, &variable.id, theme, cx);
         let rows = page.kept.then(|| {
+            let masked = page.look.names.iter().any(|name| sensitive(name));
             let id = variable.id.clone();
             let words = say(locale, "See rows", "Xem các hàng");
             let rows = parts
-                .button("data-rows", Button::Secondary, words, Some(Icon::Table))
+                .button("data-rows", Button::Quiet, words, None)
                 .debug_selector(|| "data-rows".into())
                 .flex_none()
                 .track_focus(&page.see_rows);
-            in_memory_run::pressed(rows, cx, move |s, w, c| s.open_rows_of_data(&id, w, c))
+            in_memory_run::pressed(rows, cx, move |s, w, c| {
+                if masked {
+                    s.open_data_overview(w, c)
+                } else {
+                    s.open_rows_of_data(&id, w, c)
+                }
+            })
         });
         div()
             .id("data-detail")
@@ -679,8 +1110,25 @@ impl Studio {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
+                    .flex_wrap()
                     .gap_1()
+                    .when_some(scalar.clone(), |row, value| {
+                        row.child(
+                            div()
+                                .id("data-value")
+                                .debug_selector(|| "data-value".into())
+                                .role(Role::Label)
+                                .aria_label(value.clone())
+                                .min_w_0()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(metrics::HEADING))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value),
+                        )
+                    })
                     .child(
                         div()
                             .id("data-words")
@@ -694,15 +1142,63 @@ impl Studio {
                             .text_size(px(metrics::CAPTION))
                             .line_height(px(metrics::CAPTION_LINE))
                             .text_color(rgb(theme.muted))
-                            .child(words),
+                            .when_some(count.clone(), |v, count| {
+                                v.min_w(px(86.))
+                                    .text_size(px(metrics::HEADING))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink))
+                                    .child(count)
+                            })
+                            .when(count.is_none(), |v| v.child(words)),
                     )
-                    .children(rename)
-                    .children(pin),
+                    .children(rows),
+            )
+            .when(
+                scalar.is_some()
+                    || (!note.is_empty()
+                        && matches!(self.data_kind(variable), Scalar::DataTable | Scalar::Record)),
+                |group| {
+                    let status = match (&current, &last_scalar) {
+                        (Some(_), Some(old)) => format!(
+                            "{}{} · {old}",
+                            say(locale, "Last value", "Giá trị gần nhất"),
+                            note
+                        ),
+                        (Some(_), None) => say(locale, "Saved value", "Giá trị lưu sẵn").into(),
+                        _ => format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note),
+                    };
+                    group.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_1()
+                            .when(current.is_some() && last_scalar.is_some(), |line| {
+                                line.child(
+                                    div()
+                                        .debug_selector(|| "data-last-clock".into())
+                                        .flex_none()
+                                        .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                                )
+                            })
+                            .child(
+                                parts
+                                    .caption(status.clone())
+                                    .id("data-run-status")
+                                    .role(Role::Label)
+                                    .aria_label(status)
+                                    .min_w_0()
+                                    .whitespace_normal(),
+                            ),
+                    )
+                },
             )
             .children(self.saved_value_view(page, variable, theme, cx))
-            .children(rows.map(|rows| div().flex().child(rows)))
-            .children(self.data_body(page, variable, theme, cx))
+            .children(self.use_data_menu(page, variable, theme, cx))
             .child(self.data_around(draft, all, variable, theme, cx))
+            .when(scalar.is_none(), |group| {
+                group.children(self.data_body(page, variable, theme, cx))
+            })
             .children(
                 self.delete_port_button(page, variable, theme, cx)
                     .map(|delete| div().flex().pt_2().ml(px(-8.)).child(delete)),
@@ -725,7 +1221,7 @@ impl Studio {
             };
             return format!("{}, {columns}{from}", results::row_words(rows, locale));
         }
-        let kind = type_words(variable.ty, locale);
+        let kind = type_words(self.data_kind(variable), locale);
         let draft = self.document.editable();
         let words = match draft.map(|draft| {
             let uses = uses(draft.document());
@@ -752,7 +1248,7 @@ impl Studio {
     }
 
     /// What to know about the run that this is from.
-    fn about_the_last_run(&self, id: &Id) -> String {
+    pub(super) fn about_the_last_run(&self, id: &Id) -> String {
         let locale = self.locale;
         let mut words = String::new();
         words += match self.result_round(id) {
@@ -783,7 +1279,13 @@ impl Studio {
                 );
             }
         }
-        if self.last_run_is_old() {
+        if self.data_run() == DataRun::Unknown {
+            words += say(
+                locale,
+                ", previous result, latest outcome unknown",
+                ", kết quả trước, chưa rõ kết quả lượt mới nhất",
+            );
+        } else if self.data_run() == DataRun::Changed {
             words += say(
                 locale,
                 ", before your last change",
@@ -836,6 +1338,36 @@ impl Studio {
                     .into_any_element(),
             )
         };
+        if self.hidden_data(&variable.id) {
+            return quiet("data-hidden", hidden(locale));
+        }
+        if let Some((report, _)) = self.last_run()
+            && let Some((_, Value::Record(fields))) =
+                report.outputs.iter().find(|(id, _)| id == &variable.id)
+        {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(fields.iter().map(|(name, value)| {
+                        let text = preview_value(name, value, locale);
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_between()
+                            .child(div().flex_1().min_w_0().truncate().child(*name))
+                            .child(
+                                div()
+                                    .max_w(relative(0.55))
+                                    .truncate()
+                                    .text_color(rgb(theme.muted))
+                                    .child(text),
+                            )
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let Some(value) = self.data_last_value(&variable.id) {
             let from = say(locale, "In the last run", "Ở lượt chạy vừa rồi");
             let from = format!("{from}{}", self.about_the_last_run(&variable.id));
@@ -942,6 +1474,16 @@ impl Studio {
                 locale.quantity(all)
             ),
         });
+        let samples = page
+            .chosen
+            .as_ref()
+            .map(|id| self.first_data_row(id, shown))
+            .unwrap_or_default();
+        let title = match (locale, width) {
+            (Locale::En, 1) => "1 column".to_owned(),
+            (Locale::En, _) => format!("{} columns", locale.quantity(width)),
+            (Locale::Vi, _) => format!("{} cột", locale.quantity(width)),
+        };
         div()
             .id("data-column-list")
             .debug_selector(|| "data-column-list".into())
@@ -951,8 +1493,10 @@ impl Studio {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .child(heading(say(locale, "Columns", "Cột"), theme).pt_2().pb_1())
-            .children((0..shown).map(|at| self.data_column(page, at, shown, theme, cx)))
+            .child(heading(title, theme).pt_2().pb_1())
+            .children(
+                (0..shown).map(|at| self.data_column(page, at, shown, samples.get(at), theme, cx)),
+            )
             .children(more)
             .children(few.or(left_out).map(|words| {
                 Parts::new(theme, Density::Compact)
@@ -969,12 +1513,17 @@ impl Studio {
     /// What the last run put in a value, or what was answered for it.
     pub(super) fn data_last_value(&self, id: &Id) -> Option<String> {
         if let Some(answer) = self.last_answer(id) {
-            let answer = Value::Text(answer.to_owned());
-            return Some(results::shown_text(&answer, self.locale));
+            if self.hidden_data(id) {
+                return Some(hidden(self.locale));
+            }
+            return Some(preview_text(answer, self.locale));
         }
         let (report, _) = self.last_run()?;
         let (_, value) = report.outputs.iter().find(|(output, _)| output == id)?;
-        Some(results::shown_text(value, self.locale))
+        if self.hidden_data(id) {
+            return Some(hidden(self.locale));
+        }
+        Some(preview_value("", value, self.locale))
     }
 
     fn data_column(
@@ -982,6 +1531,7 @@ impl Studio {
         page: &Page,
         at: usize,
         shown: usize,
+        sample: Option<&Sample>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -1008,6 +1558,7 @@ impl Studio {
                 let all = all.into_iter().filter(|words| !words.is_empty());
                 all.collect::<Vec<_>>().join(", ")
             }
+            None if sensitive(&name) => hidden(locale),
             None if !whole => String::new(),
             None if at < look.done => say(locale, "It cannot be counted", "Không đếm được").into(),
             None => say(locale, "Counting…", "Đang đếm…").into(),
@@ -1038,6 +1589,10 @@ impl Studio {
             true => name.clone(),
             false => format!("{name}. {words}"),
         };
+        let cell = sample
+            .and_then(|s| s.value.as_ref())
+            .filter(|v| !wrong && !v.is_empty());
+        let short = cell.cloned().unwrap_or(short);
         let row = button_base(theme, ("data-column", at))
             .debug_selector(move || format!("data-column-{at}"))
             .role(Role::ListItem)
@@ -1048,6 +1603,10 @@ impl Studio {
             .track_focus(&page.columns[at].clone().tab_stop(stop))
             .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
             .when(on, |row| row.bg(rgb(theme.selection)))
+            .when_some(sample, |v, sample| {
+                let (icon, family) = type_tile(sample.ty);
+                v.child(icon.glyph(theme.tone(family).ink).size(px(15.)))
+            })
             .h(px(28.))
             .w_full()
             .flex_none()
@@ -1065,6 +1624,9 @@ impl Studio {
                 div()
                     .flex_none()
                     .max_w(relative(0.6))
+                    .when(cell.is_some(), |v| {
+                        v.w(px(80.)).max_w(relative(0.48)).text_right()
+                    })
                     .truncate()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(if wrong { theme.danger } else { theme.muted }))
@@ -1123,12 +1685,12 @@ impl Studio {
         let mut around = div().flex().flex_col().min_w_0();
         let mut parts = [
             (
-                say(locale, "Comes from", "Đến từ"),
+                say(locale, "Made by", "Tạo bởi"),
                 uses.map(|uses| &uses.writers),
                 "data-from",
             ),
             (
-                say(locale, "Used by", "Được dùng bởi"),
+                say(locale, "Used by", "Dùng bởi"),
                 uses.map(|uses| &uses.readers),
                 "data-by",
             ),
@@ -1137,7 +1699,6 @@ impl Studio {
             parts.swap(0, 1);
         }
         for (words, steps, id) in parts {
-            around = around.child(heading(words, theme).pt_2().pb_1());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
                 let none = match (id, part(draft.document(), all, variable)) {
@@ -1159,7 +1720,28 @@ impl Studio {
                 );
             }
             for (place, node) in steps.iter().enumerate() {
-                around = around.child(self.data_step((id, place), draft, node, theme, cx));
+                around = around.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .w(px(62.))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(words),
+                        )
+                        .child(div().min_w_0().flex_1().child(self.data_step(
+                            (id, place),
+                            draft,
+                            node,
+                            theme,
+                            cx,
+                        ))),
+                );
             }
         }
         around
@@ -1193,12 +1775,19 @@ impl Studio {
             .min_h(px(ITEM))
             .w_full()
             .flex_none()
-            .px(px(8.))
-            .ml(px(-8.))
-            .gap_2()
+            .px_1()
+            .ml(px(-4.))
+            .gap_1()
             .hover(move |row| row.bg(rgb(theme.hover)))
             .child(tile)
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(rgb(theme.accent))
+                    .child(name),
+            )
             .child(
                 div()
                     .flex_none()

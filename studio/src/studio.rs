@@ -90,6 +90,8 @@ mod home;
 mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
+#[path = "private_values.rs"]
+mod private_values;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "python_run_test.rs"]
 mod python_run_test;
