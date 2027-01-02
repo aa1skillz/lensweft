@@ -18,6 +18,7 @@ pub(in crate::studio) struct Overview {
     back: FocusHandle,
     toggle: FocusHandle,
     selected: Option<Id>,
+    steps: Vec<(Id, String, FocusHandle)>,
     rows: Option<RowsView>,
     facts: Option<RowsView>,
     caption: String,
@@ -144,6 +145,7 @@ impl Studio {
             back: c.focus_handle().tab_stop(true),
             toggle: c.focus_handle().tab_stop(true),
             selected: None,
+            steps: vec![],
             rows: None,
             facts: None,
             caption: String::new(),
@@ -178,9 +180,29 @@ impl Studio {
         });
         let locale = self.locale;
         let note = self.about_the_last_run(&id);
+        let mut steps = vec![];
+        if let Some(draft) = self.document.editable()
+            && let Some(around) = uses(draft.document()).get(&id)
+        {
+            for (relation, nodes) in [
+                (say(locale, "Made by", "Tạo bởi"), &around.writers),
+                (say(locale, "Used by", "Được dùng bởi"), &around.readers),
+            ] {
+                for node in nodes {
+                    let title = draft.localized_title(node, locale);
+                    let number = Self::step_number(draft, node.id()).unwrap_or_default();
+                    steps.push((
+                        node.id().clone(),
+                        format!("{relation}  {title}  #{number}"),
+                        c.focus_handle().tab_stop(true),
+                    ));
+                }
+            }
+        }
         let Some(page) = self.variables.as_mut().and_then(|f| f.overview.as_mut()) else {
             return;
         };
+        page.steps = steps;
         page.selected = Some(id);
         page.showing_facts = false;
         page.facts = None;
@@ -274,6 +296,10 @@ impl Studio {
             .p_4()
             .bg(rgb(theme.panel));
         if let Some(v) = vars.iter().find(|v| Some(&v.id) == page.selected.as_ref()) {
+            if let Some(draft) = self.document.editable() {
+                let path = format!("{}  ›  {}", draft.authored_name(), locale.label(TITLE));
+                body = body.child(parts.caption(path).truncate());
+            }
             let mut head = div()
                 .flex()
                 .flex_wrap()
@@ -325,6 +351,28 @@ impl Studio {
                 }
                 body = body.child(div().id("data-fields").overflow_y_scroll().child(details));
             }
+            if !page.steps.is_empty() {
+                let mut links = div()
+                    .id("data-steps")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .overflow_x_scroll()
+                    .flex_none();
+                for (i, (step, label, focus)) in page.steps.iter().enumerate() {
+                    let step = step.clone();
+                    let link = parts
+                        .button(("data-go", i), Button::Quiet, label.clone(), None)
+                        .track_focus(focus)
+                        .flex_none()
+                        .debug_selector(move || format!("data-go-{i}"));
+                    links = links.child(in_memory_run::pressed(link, cx, move |s, w, c| {
+                        s.close_variables(w, c);
+                        s.show_run_step(&step, w, c);
+                    }));
+                }
+                body = body.child(links);
+            }
         } else {
             body = body.child(parts.heading(say(locale, "No data yet", "Chưa có dữ liệu")));
         }
@@ -359,6 +407,7 @@ impl Studio {
                     } {
                         stops.extend([page.toggle.clone(), grid.focus_handle(c)]);
                     }
+                    stops.extend(page.steps.iter().map(|(_, _, focus)| focus.clone()));
                     stops.push(page.back.clone());
                     let at = stops
                         .iter()
