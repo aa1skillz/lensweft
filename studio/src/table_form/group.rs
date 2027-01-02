@@ -1073,24 +1073,19 @@ impl Studio {
         effect::sentence(format!("work-{key}"), name)
             .child(
                 effect::line()
-                    .flex_wrap()
                     .child(
                         div()
-                            .map(|field| match work {
-                                Some(_) => field.max_w(px(104.)),
-                                None => field.flex_1().min_w_0(),
-                            })
+                            .when(work.is_some(), |field| field.w(px(132.)).flex_none())
+                            .when(work.is_none(), |field| field.flex_1().min_w_0())
                             .child(works),
                     )
-                    .children(column)
-                    .child(
-                        effect::line()
-                            .flex_1()
-                            .min_w(px(190.))
-                            .child(parts.caption(say("as", "thành")).flex_none())
-                            .child(field)
-                            .child(remove),
-                    ),
+                    .children(column.map(|column| div().flex_1().min_w_0().child(column))),
+            )
+            .child(
+                effect::line()
+                    .child(parts.caption(say("as", "thành")).flex_none())
+                    .child(field)
+                    .child(remove),
             )
             .when(reading.is_some() || decimals.is_some(), |card| {
                 card.child(

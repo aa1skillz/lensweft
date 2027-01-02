@@ -14,7 +14,13 @@ fn open_in<'a>(
     one_source: bool,
     locale: Locale,
 ) -> (Entity<Studio>, &'a mut VisualTestContext) {
-    let (studio, cx) = join_tests::two_files(app, folder, [ORDERS, PAYMENTS]);
+    let long_header = ORDERS.replace("Amount", "Amount from paid customer orders");
+    let orders = if selector == "picker-group-authorized" {
+        &long_header
+    } else {
+        ORDERS
+    };
+    let (studio, cx) = join_tests::two_files(app, folder, [orders, PAYMENTS]);
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     studio.update_in(cx, |s, w, c| {
@@ -56,6 +62,10 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
         let fields = cx.debug_bounds("table-form-fields").unwrap();
         assert_eq!(fields.size.width, px(340.));
         if name == "group-rows" {
+            let column = cx.debug_bounds("work-2-column").unwrap();
+            let name_field = cx.debug_bounds("work-2-name").unwrap();
+            assert!(column.size.width >= px(150.));
+            assert!(column.bottom() <= name_field.top());
             for selector in [
                 "work-1-name",
                 "work-1-remove",

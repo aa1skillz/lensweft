@@ -1074,7 +1074,13 @@ impl Studio {
                 choices.place,
                 Open::Rule(..) | Open::Pair(..) | Open::Source(_) | Open::Option(_)
             );
-        let field = if whole || sentence_select {
+        let group_value = matches!(
+            (&form.kind, choices.place),
+            (Kind::Group(_), Open::Rule(_, Part::Column | Part::Operator))
+        );
+        let field = if group_value {
+            parts.quiet_choice_field(id, label, words, open)
+        } else if whole || sentence_select {
             parts.whole_choice_field(id, label, words, open).when(
                 sentence_select && !whole,
                 |field| {
