@@ -312,7 +312,7 @@
   ["NavSettings", "Settings"],
   ["NavTemplates", "Templates"],
   ["NavWorkflows", "Workflows"],
-  ["NavigateUrl", "Navigate to URL"],
+  ["NavigateUrl", "Go to a web page"],
   ["Navigation", "Navigation"],
   ["NoBoolean", "There is no value for yes or no yet"],
   ["NoChanges", "No unsaved changes"],

@@ -5,6 +5,8 @@ use gpui::AccessibleAction;
 use lensweft_editor::{BrowserLocator, TargetRef};
 use std::cell::Cell;
 
+#[path = "browser_place.rs"]
+mod place;
 #[path = "browser_target_reuse.rs"]
 mod reuse;
 
@@ -77,6 +79,10 @@ pub(super) struct BrowserTargetDraft {
     scope_expanded: Cell<Option<bool>>,
     reuse: Option<reuse::Reuse>,
     place_first: bool,
+    role_choice: FocusHandle,
+    role_open: Cell<bool>,
+    website_only: Cell<bool>,
+    suggestion: RefCell<(String, String)>,
     _watches: Vec<gpui::Subscription>,
 }
 
@@ -176,6 +182,10 @@ impl BrowserTargetDraft {
             scope_expanded: Cell::new(Some(true)),
             reuse: None,
             place_first: false,
+            role_choice: cx.focus_handle().tab_stop(true),
+            role_open: Cell::new(false),
+            website_only: Cell::new(false),
+            suggestion: RefCell::default(),
             _watches: Vec::new(),
         };
         draft._watches = draft
@@ -288,12 +298,23 @@ impl BrowserTargetDraft {
             .map(|reuse| reuse.active_focus().clone())
             .chain((!self.place_first).then(|| self.strategy_focus().clone()))
             .chain(
+                (self.place_first && self.kind.get() == LocatorKind::RoleName)
+                    .then(|| self.role_choice.clone()),
+            )
+            .chain(
                 self.match_inputs()
                     .into_iter()
+                    .filter(|(input, _, _)| {
+                        !self.place_first || *input != &self.role || self.custom(cx)
+                    })
                     .map(|(input, _, _)| input.focus_handle(cx)),
             )
             .chain(self.place_first.then(|| self.strategy_focus().clone()))
             .chain(std::iter::once(self.scope_focus.clone()))
+            .chain(
+                (self.website_only.get() && !self.scope_expanded(cx))
+                    .then(|| self.origin.focus_handle(cx)),
+            )
             .chain(
                 self.scope_expanded(cx)
                     .then(|| {
@@ -322,6 +343,15 @@ impl BrowserTargetDraft {
     fn first_missing<'a>(&'a self, cx: &App) -> Option<(&'a Entity<TextInput>, Msg)> {
         for (input, _, _) in self.match_inputs() {
             if input.read(cx).value().is_empty() {
+                if self.place_first && input == &self.name {
+                    return Some((
+                        input,
+                        Msg::Source(
+                            "Enter the words to read on the page.",
+                            "Nhập chữ cần đọc trên trang.",
+                        ),
+                    ));
+                }
                 return Some((
                     input,
                     Msg::Source(
@@ -376,6 +406,9 @@ impl BrowserTargetDraft {
 
     pub(super) fn refused_focus(&self, cx: &App) -> FocusHandle {
         if let Some((input, _)) = self.first_missing(cx) {
+            if self.place_first && [&self.tab, &self.frame].contains(&input) {
+                self.scope_expanded.set(Some(true));
+            }
             return input.focus_handle(cx);
         }
         if self.parse(cx).is_err() {
@@ -499,57 +532,59 @@ impl BrowserTargetDraft {
                     )
                 },
             )
-            .child(
-                div()
-                    .id("browser-target-scope")
-                    .role(Role::Group)
-                    .aria_label(locale.label(PAGE_SCOPE))
-                    .debug_selector(|| "browser-target-scope".into())
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
-                    .pt_1()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(self.scope_control(form, index, parts, locale, expanded, cx))
-                    .when(expanded, |scope| {
-                        scope
-                            .gap_2()
-                            .child(field(
-                                &self.origin,
-                                if page {
-                                    Msg::Source("Website", "Trang web")
-                                } else {
-                                    ORIGIN
-                                },
-                                "browser-target-origin",
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(
-                                        field(
-                                            &self.tab,
-                                            if page {
-                                                Msg::Source("Tab name", "Tên tab")
-                                            } else {
-                                                TAB
-                                            },
-                                            "browser-target-tab",
-                                        )
-                                        .flex_1()
-                                        .min_w(px(112.)),
-                                    )
-                                    .child(
-                                        field(&self.frame, FRAME, "browser-target-frame")
+            .when(!page, |group| {
+                group.child(
+                    div()
+                        .id("browser-target-scope")
+                        .role(Role::Group)
+                        .aria_label(locale.label(PAGE_SCOPE))
+                        .debug_selector(|| "browser-target-scope".into())
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .pt_1()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(self.scope_control(form, index, parts, locale, expanded, cx))
+                        .when(expanded, |scope| {
+                            scope
+                                .gap_2()
+                                .child(field(
+                                    &self.origin,
+                                    if page {
+                                        Msg::Source("Website", "Trang web")
+                                    } else {
+                                        ORIGIN
+                                    },
+                                    "browser-target-origin",
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            field(
+                                                &self.tab,
+                                                if page {
+                                                    Msg::Source("Tab name", "Tên tab")
+                                                } else {
+                                                    TAB
+                                                },
+                                                "browser-target-tab",
+                                            )
                                             .flex_1()
                                             .min_w(px(112.)),
-                                    ),
-                            )
-                    }),
-            )
+                                        )
+                                        .child(
+                                            field(&self.frame, FRAME, "browser-target-frame")
+                                                .flex_1()
+                                                .min_w(px(112.)),
+                                        ),
+                                )
+                        }),
+                )
+            })
     }
 
     fn scope_control(
@@ -888,6 +923,7 @@ impl Studio {
             form.reveal_focus(window, cx);
         } else {
             target.scope_expanded.set(Some(expanded));
+            target.website_only.set(false);
             window.focus(focus, cx);
         }
         cx.notify();
@@ -992,7 +1028,12 @@ pub(super) fn page_form(entry: &Entry) -> bool {
     )
 }
 
-pub(super) fn prepare(form: &mut BindingForm, locale: Locale, cx: &mut Context<Studio>) {
+pub(super) fn prepare(
+    form: &mut BindingForm,
+    locale: Locale,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
     use crate::input::StageInk;
     let insert = !form.editing();
     for row in &mut form.rows {
@@ -1011,13 +1052,24 @@ pub(super) fn prepare(form: &mut BindingForm, locale: Locale, cx: &mut Context<S
             target.place_first = true;
             if insert {
                 target.kind.set(LocatorKind::RoleName);
+                target
+                    .role
+                    .update(cx, |i, c| i.restore_value("heading", window, c));
+                target.website_only.set(true);
             }
             target
                 .scope_expanded
-                .set(Some(target.scope_error(cx).is_some()));
+                .set(Some(!insert && target.scope_error(cx).is_some()));
             for input in [&target.name, &target.value, &target.text] {
-                input.update(cx, |input, _| input.stage_ink(StageInk::Main));
+                input.update(cx, |input, _| input.stage_ink(StageInk::PageName));
             }
+            target.tab.update(cx, |i, _| i.say("Tab", "Tab"));
+            target.frame.update(cx, |i, _| {
+                i.say(
+                    locale.label(Msg::Source("Part of the page (frame)", "Khung trong trang")),
+                    locale.label(Msg::Source("Whole page", "Cả trang")),
+                )
+            });
             target.role.update(cx, |input, _| {
                 input.say(
                     locale.label(Msg::Source("Kind", "Loại")),
@@ -1070,7 +1122,7 @@ pub(super) fn session(
             row.selected().map(|_| Scalar::BrowserSession),
             theme,
         ))
-        .child("⌄");
+        .child(Icon::Down.glyph(theme.muted).size(px(14.)));
     div()
         .flex()
         .items_center()
@@ -1111,14 +1163,20 @@ impl BrowserTargetDraft {
             .min_w_0()
             .bg(rgb(theme.panel))
             .debug_selector(|| "web-place".into())
-            .children(self.match_inputs().into_iter().map(|(input, _, selector)| {
-                div()
-                    .relative()
-                    .min_w_0()
-                    .debug_selector(move || selector.into())
-                    .children(form.exact_control_reveal(&input.focus_handle(cx)))
-                    .child(input.clone())
-            }));
+            .when_else(
+                self.kind.get() == LocatorKind::RoleName,
+                |card| card.child(self.role_card(index, locale, theme, cx)),
+                |card| {
+                    card.children(self.match_inputs().into_iter().map(|(input, _, selector)| {
+                        div()
+                            .relative()
+                            .min_w_0()
+                            .debug_selector(move || selector.into())
+                            .children(form.exact_control_reveal(&input.focus_handle(cx)))
+                            .child(input.clone())
+                    }))
+                },
+            );
         div()
             .flex()
             .flex_col()

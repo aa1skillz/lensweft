@@ -274,7 +274,11 @@ const NAVIGATION: Entry = Entry {
     group: Group::Browser,
     title: Msg::NavigateUrl,
     path: "Applications browser Navigation",
-    terms: &["Origin/redirect policy; bounded load"],
+    terms: &[
+        "Navigate to URL",
+        "Đi đến URL",
+        "Origin/redirect policy; bounded load",
+    ],
     binding_form: false,
 };
 pub(crate) const BROWSER_LAUNCH_ID: &str = "browser.launch";
@@ -2506,7 +2510,7 @@ mod tests {
         let expected = [
             ("browser.back", ["Go back", "Quay lại trang"]),
             ("browser.forward", ["Go forward", "Tiến tới trang"]),
-            ("browser.navigate", ["Navigate to URL", "Đi đến URL"]),
+            ("browser.navigate", ["Go to a web page", "Đi đến trang web"]),
             ("browser.reload", ["Reload page", "Tải lại trang"]),
         ];
         for locale in [Locale::En, Locale::Vi] {

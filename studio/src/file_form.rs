@@ -3744,7 +3744,31 @@ impl BindingForm {
         window: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Result<Change, &'static str> {
-        self.rows[index].change(locale, cx).inspect_err(|&reason| {
+        let row = &self.rows[index];
+        let check = if one_field::lists()
+            && browser_target::page_form(self.entry)
+            && row.field.ty == FieldType::BrowserSession
+            && row.selected().is_none()
+        {
+            Err(locale.label(Msg::Source(
+                "Choose a browser window.",
+                "Chọn cửa sổ trình duyệt.",
+            )))
+        } else if self.entry.id == "browser.navigate"
+            && row.field.key == "url"
+            && row.selected().is_none()
+            && row
+                .literal()
+                .is_some_and(|i| i.read(cx).value().trim().is_empty())
+        {
+            Err(locale.label(Msg::Source(
+                "Enter the address of the page.",
+                "Nhập địa chỉ trang web.",
+            )))
+        } else {
+            row.change(locale, cx)
+        };
+        check.inspect_err(|&reason| {
             if let Some(inline) = &self.inline_refusal {
                 inline.record(index, reason);
             }
@@ -7793,7 +7817,7 @@ impl Studio {
         }
         form.watch_for_data(window, cx);
         if one_field::lists() && !batch && browser_target::page_form(entry) {
-            browser_target::prepare(&mut form, locale, cx);
+            browser_target::prepare(&mut form, locale, window, cx);
         }
         stages::prepare(&form, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
@@ -8118,6 +8142,9 @@ impl Studio {
         }
         if let Some(pick) = pick {
             row.pick(pick);
+            let window_choice = (row.field.ty == FieldType::BrowserSession)
+                .then(|| row.selected().map(|(id, _)| id.clone()))
+                .flatten();
             let focus = match pick {
                 one_field::Picked::Typed => row.literal().map(|input| input.focus_handle(cx)),
                 _ => None,
@@ -8130,6 +8157,14 @@ impl Studio {
             }
             picker.error = None;
             window.focus(&focus, cx);
+            if let Some(session) = window_choice
+                && !form.editing()
+                && form.batch.is_none()
+                && let Some(draft) = self.document.editable()
+                && let Some(target) = form.rows.iter().find_map(|r| r.browser_target.as_ref())
+            {
+                target.use_window(draft, &picker.target.slot, &session, window, cx);
+            }
             if matches!(form.entry.id, "text.replace" | "text.split") {
                 stages::prepare(form, cx);
             }
@@ -9167,6 +9202,7 @@ impl Studio {
         };
         let grouped = form.has_saved_role_groups();
         let batch = form.batch.is_some();
+        let page_footer = one_field::lists() && !batch && browser_target::page_form(form.entry);
         let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
         let compact_parse_reference = compact
@@ -9247,16 +9283,18 @@ impl Studio {
                 } else {
                     // Always one item, so that a row keeps its place in the scroll.
                     div()
-                        .children(notice(form.entry, locale).map(|words| {
-                            div()
-                                .id("configuration-support-notice")
-                                .debug_selector(|| "r4-config-support-notice".into())
-                                .role(Role::Label)
-                                .aria_label(words)
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(words)
-                        }))
+                        .children(notice(form.entry, locale).filter(|_| !page_footer).map(
+                            |words| {
+                                div()
+                                    .id("configuration-support-notice")
+                                    .debug_selector(|| "r4-config-support-notice".into())
+                                    .role(Role::Label)
+                                    .aria_label(words)
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(words)
+                            },
+                        ))
                         .into_any_element()
                 },
             );
@@ -10668,6 +10706,25 @@ impl Studio {
             } else {
                 body.child(line)
             };
+        }
+        if page_footer {
+            if let Some((index, target)) = form
+                .rows
+                .iter()
+                .enumerate()
+                .find_map(|(i, r)| r.browser_target.as_ref().map(|t| (i, t)))
+            {
+                body = body.child(target.details(form, index, locale, theme, cx));
+            }
+            body = body.children(notice(form.entry, locale).map(|words| {
+                div()
+                    .debug_selector(|| "r4-config-support-notice".into())
+                    .role(Role::Label)
+                    .aria_label(words)
+                    .text_color(rgb(theme.muted))
+                    .text_size(px(metrics::CAPTION))
+                    .child(words)
+            }));
         }
         let body = body.children(form.batch_preview(self, locale, theme, cx));
         if batch {

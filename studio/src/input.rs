@@ -60,6 +60,7 @@ fn inserted_text(text: &str, multiline: bool) -> Cow<'_, str> {
 pub(crate) enum StageInk {
     Plain,
     WebAddress,
+    PageName,
     Main,
     Trim,
     Pattern(gpui::WeakEntity<TextInput>),
@@ -1503,6 +1504,14 @@ impl Render for TextInput {
                     .when(
                         !matches!(ink, StageInk::Plain | StageInk::WebAddress),
                         |el| el.text_size(px(metrics::TITLE)),
+                    )
+                    .when(
+                        matches!(ink, StageInk::PageName) && !self.content.is_empty(),
+                        |el| {
+                            el.text_size(px(20.))
+                                .line_height(px(25.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        },
                     )
                     .when(
                         self.navigation_focus

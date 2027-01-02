@@ -130,7 +130,8 @@ fn mounted_web_address(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("web-address-summary").is_none());
     keys(cx, "ctrl-a");
     let long = format!("{ADDRESS}/{}?state=open", "international/".repeat(12));
-    cx.simulate_input(&long);
+    cx.update(|_, c| c.write_to_clipboard(gpui::ClipboardItem::new_string(long.clone())));
+    keys(cx, "ctrl-v");
     focus(&studio, cx, &session);
     draw(cx);
     assert!(cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(&long)));
@@ -155,20 +156,15 @@ fn mounted_web_place(app: &mut TestAppContext) {
     let (studio, cx) = panel(app, browser::GET_TEXT_ID);
     let before = state(&studio, cx);
     assert!(cx.debug_bounds(COPY_TRIGGER).is_none());
-    assert!(cx.debug_bounds("browser-target-role").is_some());
+    assert!(cx.debug_bounds("web-role-menu").is_some());
     assert!(cx.debug_bounds("browser-target-name").is_some());
     capture(&studio, cx, "place-empty");
     let session = studio.read_with(cx, |s, _| form(s).rows[0].focus.clone());
     studio.update_in(cx, |s, w, c| {
         let place = target(s);
-        for (field, text) in [
-            (&place.role, "heading"),
-            (&place.name, "Order summary"),
-            (&place.origin, "https://orders.example"),
-            (&place.tab, "orders"),
-        ] {
-            field.update(c, |i, c| i.restore_value(text, w, c));
-        }
+        place
+            .name
+            .update(c, |i, c| i.restore_value("Order summary", w, c));
         if let Some(result) = form(s).rows[2].active_local() {
             result
                 .name
@@ -178,10 +174,59 @@ fn mounted_web_place(app: &mut TestAppContext) {
         c.notify();
     });
     draw(cx);
-    click(cx, "browser-target-scope-disclosure");
+    assert_eq!(
+        studio.read_with(cx, |s, c| target(s).origin.read(c).value().to_owned()),
+        "https://orders.example"
+    );
     draw(cx);
     capture(&studio, cx, "place");
     assert!(cx.debug_bounds("browser-target-scope-details").is_some());
     assert!(studio.read_with(cx, |s, c| target(s).parse(c).is_ok()));
     assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn mounted_web_missing_address(app: &mut TestAppContext) {
+    let _renderer = renderer(app);
+    let (studio, cx) = panel(app, browser::NAVIGATE_ID);
+    let before = state(&studio, cx);
+    click(cx, "commit-insert");
+    draw(cx);
+    capture(&studio, cx, "address-error");
+    studio.update_in(cx, |s, w, c| {
+        assert!(
+            form(s).rows[1]
+                .literal()
+                .unwrap()
+                .focus_handle(c)
+                .is_focused(w)
+        );
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some("Enter the address of the page.")
+        );
+    });
+    assert_eq!(state(&studio, cx), before);
+}
+
+#[gpui::test]
+fn mounted_web_missing_words(app: &mut TestAppContext) {
+    let _renderer = renderer(app);
+    let (studio, cx) = panel(app, browser::GET_TEXT_ID);
+    let before = state(&studio, cx);
+    click(cx, "commit-insert");
+    draw(cx);
+    capture(&studio, cx, "place-error");
+    studio.update_in(cx, |s, w, c| {
+        assert!(target(s).name.focus_handle(c).is_focused(w));
+        assert_eq!(
+            s.picker.as_ref().unwrap().error,
+            Some("Enter the words to read on the page.")
+        );
+    });
+    assert_eq!(state(&studio, cx), before);
+    click(cx, "web-role-menu");
+    draw(cx);
+    capture(&studio, cx, "place-menu");
+    assert!(studio.read_with(cx, |s, _| target(s).role_open.get()));
 }
