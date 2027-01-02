@@ -271,6 +271,7 @@ fn data_page_overview_keyboard_and_wide_table(app: &mut TestAppContext) {
     look_at(cx, "data-item-orders");
     click(cx, "data-explore");
     assert!(cx.debug_bounds("data-facts").is_some());
+    assert!(says(cx, "1 row · 40 columns"));
     capture_data(&studio, "wide", cx);
     keys(cx, "tab enter");
     assert!(says(cx, "Distinct") || says(cx, "Khác nhau"));

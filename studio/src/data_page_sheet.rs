@@ -238,12 +238,18 @@ impl Studio {
             let cols = cells.names().len();
             let sample = matches!(cells, Cells::Few { .. }) || count > SAMPLE;
             let n = count.min(SAMPLE);
-            page.caption = match (locale, sample) {
-                (Locale::En, true) => format!("Sample · {n} rows · {cols} columns{note}"),
-                (Locale::Vi, true) => format!("Mẫu · {n} hàng · {cols} cột{note}"),
-                (Locale::En, false) => format!("{n} rows · {cols} columns{note}"),
-                (Locale::Vi, false) => format!("{n} hàng · {cols} cột{note}"),
+            let prefix = if sample {
+                say(locale, "Sample · ", "Mẫu · ")
+            } else {
+                ""
             };
+            let rows = results::row_words(n, locale);
+            let columns = match (locale, cols) {
+                (Locale::En, 1) => "1 column".to_owned(),
+                (Locale::En, _) => format!("{} columns", locale.quantity(cols)),
+                (Locale::Vi, _) => format!("{} cột", locale.quantity(cols)),
+            };
+            page.caption = format!("{prefix}{rows} · {columns}{note}");
             page.facts = Some(RowsView::of(
                 column_facts(&cells, locale),
                 None,
