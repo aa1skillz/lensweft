@@ -652,7 +652,7 @@ fn direct_copy_uses_only_visible_differences(app: &mut gpui::TestAppContext) {
         "{spoken}"
     );
     let got = cx.read_from_clipboard().unwrap().text().unwrap();
-    assert_eq!(got.lines().next(), Some("key\ta\tb"));
+    assert_eq!(got.lines().next(), Some("key\ta\tb\tstatus"));
     assert!(
         got.contains("đổi") && !got.contains("kept") && !got.contains("1+1"),
         "{got:?}"

@@ -195,7 +195,12 @@ impl Results {
         format!("{status}, {}", took_words(self.took, locale))
     }
 
-    fn view_caption(&self, plain: bool, locale: Locale, cx: &App) -> Option<String> {
+    pub(in crate::studio) fn view_caption(
+        &self,
+        plain: bool,
+        locale: Locale,
+        cx: &App,
+    ) -> Option<String> {
         let count = row_words(self.visible_count(plain, cx)?, locale);
         let label = if let Some(diff) = self.differences().filter(|_| !plain) {
             diff.caption(locale, cx)
@@ -222,7 +227,7 @@ impl Results {
                 Icon::Warning,
                 say("Problem", "Vấn đề"),
                 match self.failed_step() {
-                    Some(step) => self.summary.title(step),
+                    Some(step) => self.summary.title(step, locale),
                     None => String::new(),
                 },
             ),
@@ -265,7 +270,10 @@ impl Results {
                 // Two steps can write the same table. The step tells them apart.
                 if run_results::shared_table(&self.report.tables, &table.output) {
                     let preview = say("Step preview", "Xem trước theo bước");
-                    words = format!("{} · {preview} · {words}", self.summary.title(&table.node));
+                    words = format!(
+                        "{} · {preview} · {words}",
+                        self.summary.title(&table.node, locale)
+                    );
                 }
                 (Icon::Table, self.name(&table.output), words)
             }
@@ -639,7 +647,7 @@ impl Studio {
             .filter(|_| primary && !stale && self.in_memory.is_none() && comparison.is_none())
             .filter(|step| self.step_is_there(step))
             .map(|step| {
-                let title = results.summary.title(step);
+                let title = results.summary.title(step, locale);
                 let step = step.clone();
                 let handle = results.focus.source.clone();
                 let identity = results.identity;
@@ -1885,7 +1893,7 @@ impl Studio {
         let entries = report.caught.iter().zip(&results.focus.caught);
         let entries = entries.enumerate().map(|(at, (caught, focus))| {
             let outcome = run_results::caught_outcome(report.terminal, caught, locale);
-            let step = results.summary.title(&caught.step);
+            let step = results.summary.title(&caught.step, locale);
             let times = locale.quantity(caught.failed);
             let mut lines = vec![match locale {
                 Locale::En => format!("{step}. Failed attempts: {times}."),
@@ -1913,7 +1921,7 @@ impl Studio {
                     Parts::new(theme, Density::Compact)
                         .button(("result-caught-show", at), Button::Secondary, words, None)
                         .debug_selector(move || format!("result-caught-show-{at}"))
-                        .aria_label(format!("{words}. {}", results.summary.title(&step)))
+                        .aria_label(format!("{words}. {}", results.summary.title(&step, locale)))
                         .key_context("ActivateChoice")
                         .track_focus(focus)
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -1958,7 +1966,7 @@ impl Studio {
             .enumerate()
             .filter(|(_, entry)| step.is_none_or(|id| id == &entry.node))
             .map(|(at, entry)| {
-                let title = results.summary.title(&entry.node);
+                let title = results.summary.title(&entry.node, locale);
                 let from = match entry.iteration {
                     Some(item) => format!(
                         "{title}, {} {}",
@@ -2109,7 +2117,7 @@ impl Studio {
                 .id("run-step-detail")
                 .debug_selector(|| "run-step-detail".into())
                 .role(Role::Group)
-                .aria_label(results.summary.title(&step))
+                .aria_label(results.summary.title(&step, locale))
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -2140,7 +2148,7 @@ impl Studio {
                                         .when(stacked, |title| title.whitespace_normal())
                                         .when(!stacked, |title| title.truncate())
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(results.summary.title(&step)),
+                                        .child(results.summary.title(&step, locale)),
                                 )
                                 .child(
                                     div()

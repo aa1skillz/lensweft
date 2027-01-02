@@ -147,7 +147,7 @@ impl Studio {
         let compared = results.differences();
         let pairs = compared.filter(|_| !self.plain_comparison);
         let dimensions = match pairs {
-            Some(pairs) => pairs.caption(locale, cx),
+            Some(_) => results.view_caption(false, locale, cx)?,
             None => table.view.read(cx).dimensions().to_string(),
         };
         let compares = compared.is_some();
@@ -159,7 +159,7 @@ impl Studio {
         let body = match pairs {
             Some(pairs) => {
                 let view = div().h_full().flex_1().min_w_0();
-                let view = view.child(pairs.view(&table.title, theme, cx));
+                let view = view.child(pairs.view(&dimensions, theme, cx));
                 let room = self.last_width as f32 - 2. * results::INSET;
                 let both = pairs.with_chosen(view, room, theme, cx);
                 div().flex().size_full().child(both).into_any_element()

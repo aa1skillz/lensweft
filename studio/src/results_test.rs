@@ -1729,9 +1729,18 @@ fn full_table_csv_follows_visible_order_without_changing_report(app: &mut TestAp
         }
         assert!(path.is_file());
     };
+    click(cx, "result-row-header-1");
+    click(cx, "copy-result");
+    let dock = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(dock.lines().nth(1), Some("1.10\tTran"));
+    click(cx, "result-open-full-view");
+    assert!(says(cx, "A1 · 9.20"));
     choose_entry(cx, "run-export-save");
     finish(cx, &before);
-    click(cx, "result-open-full-view");
+    assert_eq!(
+        std::fs::read_to_string(&before).unwrap(),
+        "\u{feff}Amount,Customer\r\n9.20,Nguyen\r\n1.10,Tran\r\n2.30,Pham\r\n"
+    );
     click(cx, "table-view-sort-0");
     settle(cx);
     assert!(says(cx, "Ascending in this view"));
@@ -1755,8 +1764,16 @@ fn full_table_csv_follows_visible_order_without_changing_report(app: &mut TestAp
         }),
         "9.20"
     );
-    click(cx, "table-view-sort-0");
-    assert!(says(cx, "Sort this view"));
+    click(cx, "result-close-full-view");
+    click(cx, "copy-result");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), dock);
+    choose_entry(cx, "run-export-visible");
+    let returned = folder.path().join("returned.csv");
+    finish(cx, &returned);
+    assert_eq!(
+        std::fs::read_to_string(returned).unwrap(),
+        "\u{feff}Amount,Customer\r\n1.10,Tran\r\n2.30,Pham\r\n9.20,Nguyen\r\n"
+    );
 }
 
 #[gpui::test]

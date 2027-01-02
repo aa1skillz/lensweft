@@ -363,27 +363,6 @@ enum Apart {
     No,
     /// The step reads numbers here, so they are written like all numbers.
     Written,
-    /// They only look like numbers. A gap adds no sign that the file has not.
-    Gap,
-}
-
-/// Long whole numbers, with a thin space at each thousand. A code such as 0001
-/// and a year stay as they are.
-fn gaps(text: String) -> String {
-    let digits = text.strip_prefix('-').unwrap_or(&text);
-    let plain = digits.bytes().all(|digit| digit.is_ascii_digit());
-    if digits.len() < 5 || digits.starts_with('0') || !plain {
-        return text;
-    }
-    let start = text.len() - digits.len();
-    let mut out = text[..start].to_owned();
-    for (at, digit) in digits.char_indices() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push('\u{2009}');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// What the engine said about the rows, without a copy of any cell.
@@ -442,7 +421,6 @@ impl Facts {
                     {
                         Apart::Written
                     }
-                    false if columns.iter().all(|at| looks[*at]) => Apart::Gap,
                     _ => Apart::No,
                 },
             }
@@ -642,7 +620,6 @@ impl Grid {
     fn written(&self, text: String, apart: Apart) -> String {
         match apart {
             Apart::Written => self.locale.grouped(&text),
-            Apart::Gap => gaps(text),
             Apart::No => text,
         }
     }
@@ -1243,10 +1220,17 @@ impl Differences {
     pub(super) fn snapshot(&self, cx: &App) -> super::result_export::View {
         let grid = self.table.read(cx).delegate().clone();
         let columns = 0..grid.columns_count(cx);
-        let names = columns
+        let mut names: Vec<_> = columns
             .clone()
             .map(|at| grid.head(at).to_string())
             .collect();
+        // The final source column identifies missing sides even when both
+        // displayed values are empty. Its heading belongs to the workflow.
+        let status = grid
+            .table()
+            .and_then(|t| t.columns().last())
+            .expect("comparison status");
+        names.push(status.name.to_owned());
         let rows = (0..grid.rows_count(cx)).map(move |row| {
             let place = grid.place(row);
             columns
@@ -1274,6 +1258,10 @@ impl Differences {
                     }
                     Shows::Delta(i) => grid.change(place, i),
                 })
+                .chain(std::iter::once(
+                    grid.facts
+                        .state_words(grid.facts.rows[place].state, grid.locale),
+                ))
                 .collect()
         });
         super::result_export::View::new(names, rows)

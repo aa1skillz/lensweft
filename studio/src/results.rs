@@ -441,7 +441,7 @@ impl Results {
             .as_ref()
             .is_some_and(|old| Rc::ptr_eq(&old.pin.session, &pin.session) && old.show_items);
         let previous = before.filter(|_| failed).and_then(Self::into_previous);
-        let summary = Summary::capture(draft, &report, locale, cx);
+        let summary = Summary::capture(draft, &report, cx);
         let mut items = Vec::new();
         let problem = python.is_some()
             || run_results::problem(&report, locale).is_some()
@@ -602,7 +602,7 @@ impl Results {
                 Terminal::Rejected(_) => Msg::Source("Step", "Bước"),
                 _ => Msg::Source("Stopped at step", "Dừng ở bước"),
             });
-            Some(format!("{caption}: {}", self.summary.title(failed)))
+            Some(format!("{caption}: {}", self.summary.title(failed, locale)))
         })
     }
 
@@ -755,7 +755,8 @@ impl Results {
     }
 
     fn projected(&self, plain: bool, cx: &App) -> bool {
-        self.input_check().is_some()
+        self.table_view.is_some()
+            || self.input_check().is_some()
             || (!plain && self.differences().is_some())
             || self.rows.as_ref().is_some_and(|r| r.sorted(cx))
     }
@@ -763,6 +764,10 @@ impl Results {
     fn snapshot(&self, plain: bool, cx: &App) -> Option<result_export::View> {
         if let Some(diff) = self.differences().filter(|_| !plain) {
             return Some(diff.snapshot(cx));
+        }
+        if let Some(full) = &self.table_view {
+            let (names, rows) = full.view.read(cx).snapshot();
+            return Some(result_export::View::new(names, rows));
         }
         self.visible_count(plain, cx)?;
         let (names, rows) = self.rows.as_ref()?.snapshot(cx);
