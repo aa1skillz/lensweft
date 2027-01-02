@@ -567,6 +567,20 @@ mod tests {
             "{before:?} -> {after:?}, extent {most:?}"
         );
         assert!(cx.debug_bounds("sideways-track").is_none());
+        studio.update(cx, |s, c| {
+            s.scroll.set_offset(point(px(0.), -most.y));
+            c.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|w, c| w.draw(c).clear(c));
+        let bar = cx.debug_bounds("canvas-down").unwrap();
+        studio.read_with(cx, |s, _| {
+            let last = s.canvas_controls.borrow()["node-wide-23"].bounds.get();
+            assert!(
+                last.top() >= s.clear_view().top() && last.bottom() < bar.top(),
+                "{last:?} vs {bar:?}"
+            );
+        });
     }
 
     #[gpui::test]
