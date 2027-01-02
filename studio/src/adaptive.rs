@@ -225,6 +225,9 @@ impl Studio {
     /// keep working when the focused control goes away, so focus moves to the
     /// workspace.
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_prompt() {
+            return;
+        }
         // What had the keyboard went away, such as the button of a file that is
         // chosen now. The form goes on with its first control.
         // The one of the chosen step stands beside everything else, so it only
@@ -286,7 +289,8 @@ impl Studio {
     }
 
     fn give_keys_to_the_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.form_waits(cx)
+        if !window.has_active_prompt()
+            && !self.form_waits(cx)
             && self.palette.is_none()
             && self.settings.is_none()
             && self.menu.is_none()

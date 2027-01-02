@@ -107,6 +107,16 @@ fn escape_and_a_press_answer_once(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(answer.get(), Some(0));
 
+    let (answer, below, cx) = ask(cx, &leave(), (640., 430.));
+    // A redraw in the workbench can give focus to a control behind the prompt.
+    cx.update(|window, c| window.focus(&below, c));
+    draw(cx);
+    cx.update(|window, c| window.simulate_next_frame(c));
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(answer.get(), Some(0));
+
     let (answer, _, cx) = ask(cx, &leave(), (640., 430.));
     let outside = gpui::point(px(8.), px(8.));
     cx.simulate_click(outside, Modifiers::default());

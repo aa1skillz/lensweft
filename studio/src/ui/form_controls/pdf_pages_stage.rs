@@ -315,21 +315,29 @@ pub(super) fn mount_file<'a>(
         let confirm = cx
             .debug_bounds("run-file-confirm-0")
             .expect("permission for Orders");
+        in_memory_run::read_first(cx);
         cx.simulate_click(confirm.center(), gpui::Modifiers::default());
         cx.executor().allow_parking();
         draw(cx);
         let run = cx.debug_bounds("runtime-v1-submit").expect("Run");
+        in_memory_run::read_first(cx);
         cx.simulate_click(run.center(), gpui::Modifiers::default());
         cx.executor().allow_parking();
-        for _ in 0..40 {
+        for _ in 0..200 {
             draw(cx);
             if studio.read_with(cx, |s, _| s.last_run().is_some()) {
                 break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(10));
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
         }
         studio.read_with(cx, |s, _| {
+            let report = s.last_report().expect("the Orders run finished");
+            assert_eq!(
+                report.terminal,
+                lensweft_runtime::runtime_v1::Terminal::Succeeded
+            );
             let id = Id::new("orders_table").unwrap();
             let table = s
                 .file_form_table(&id)

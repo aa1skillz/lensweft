@@ -963,7 +963,7 @@ impl Studio {
 
 /// A person reads what the dialog asks before pressing anything in it.
 #[cfg(test)]
-pub(super) fn read_first(cx: &mut gpui::VisualTestContext) {
+pub(in crate::studio) fn read_first(cx: &mut gpui::VisualTestContext) {
     cx.executor().advance_clock(super::SECOND_PRESS);
     cx.run_until_parked();
 }

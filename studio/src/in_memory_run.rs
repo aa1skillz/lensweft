@@ -34,6 +34,8 @@ mod stepping;
 mod questions;
 use questions::RunInput;
 pub(super) use questions::pressed;
+#[cfg(test)]
+pub(super) use questions::read_first;
 
 #[path = "in_memory_run_entry.rs"]
 mod entry;

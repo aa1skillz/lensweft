@@ -101,6 +101,12 @@ impl Prompt {
                 if cx.background_executor().now().duration_since(since) >= PRESENTATION_TIME)
     }
 
+    fn has_answer_focus(&self, window: &Window) -> bool {
+        self.answers
+            .iter()
+            .any(|answer| answer.focus.is_focused(window))
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = match event.keystroke.key.as_str() {
             // The key that asked may still be down.
@@ -118,6 +124,7 @@ impl Prompt {
             }
             "escape" => {
                 cx.stop_propagation();
+                window.prevent_default();
                 if let Some(cancel) = self.answers.iter().find(|answer| answer.cancels) {
                     cx.emit(PromptResponse(cancel.index));
                 }
@@ -170,6 +177,14 @@ impl Focusable for Prompt {
 
 impl Render for Prompt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.has_answer_focus(window) {
+            // A deferred focus change in the workbench can arrive after the prompt opens.
+            cx.on_next_frame(window, |prompt, window, cx| {
+                if window.has_active_prompt() && !prompt.has_answer_focus(window) {
+                    window.focus(&prompt.first().focus, cx);
+                }
+            });
+        }
         if matches!(self.presentation, Presentation::Unpainted) {
             self.presentation = Presentation::WaitingForFrames;
             // Start when the card is drawn, and let two frame callbacks pass.
