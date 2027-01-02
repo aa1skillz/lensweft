@@ -971,6 +971,8 @@ struct Picker {
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 7]>,
     columns_offer_focus: FocusHandle,
     columns_offer_epoch: std::cell::RefCell<Option<Rc<predicate_picker::ColumnsOffer>>>,
+    form_menu: FocusHandle,
+    form_menu_open: bool,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -2069,6 +2071,8 @@ impl Studio {
             predicate_offer_epoch: std::cell::RefCell::default(),
             columns_offer_focus: cx.focus_handle().tab_stop(true),
             columns_offer_epoch: std::cell::RefCell::default(),
+            form_menu: cx.focus_handle(),
+            form_menu_open: false,
             preview_edit_search: cx.focus_handle().tab_stop(true),
             show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
@@ -6010,9 +6014,9 @@ impl Studio {
                 form.child(self.native_grouping_fields(grouping, theme, cx))
             })
             .map(|form| match &picker.phase {
-                Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, height, window, locale, theme, cx))
-                }
+                Phase::Bindings(bindings) => form
+                    .child(self.binding_fields(bindings, height, window, locale, theme, cx))
+                    .children(file_form::binding_notice(bindings, locale, theme)),
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
                 _ => form,
@@ -6041,9 +6045,6 @@ impl Studio {
                         )
                         .child(
                             div()
-                                .pl_3()
-                                .border_l_2()
-                                .border_color(rgb(theme.border))
                                 .text_size(px(metrics::TITLE))
                                 .child(self.log_insert_controls(form, theme, cx)),
                         ),

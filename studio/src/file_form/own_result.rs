@@ -129,9 +129,11 @@ impl NewLocal {
                 .result_name(match field.ty {
                     FieldType::Boolean => crate::style::Family::Logic,
                     FieldType::Integer | FieldType::Decimal => crate::style::Family::Number,
-                    FieldType::DataTable | FieldType::Date | FieldType::DateTime => {
-                        crate::style::Family::Table
-                    }
+                    FieldType::List
+                    | FieldType::Record
+                    | FieldType::DataTable
+                    | FieldType::Date
+                    | FieldType::DateTime => crate::style::Family::Table,
                     FieldType::FilePath | FieldType::FolderPath => crate::style::Family::File,
                     _ => crate::style::Family::Text,
                 })
@@ -249,6 +251,8 @@ impl Studio {
             FieldType::Boolean => (Family::Logic, Icon::Toggle),
             FieldType::Integer | FieldType::Decimal => (Family::Number, Icon::Calculator),
             FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
+            FieldType::List => (Family::Table, Icon::List),
+            FieldType::Record => (Family::Table, Icon::Json),
             FieldType::DataTable => (Family::Table, Icon::Table),
             FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
             _ => (Family::Text, Icon::FormatText),

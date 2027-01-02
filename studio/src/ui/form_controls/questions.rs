@@ -15,7 +15,8 @@ struct Question {
     label: Entity<TextInput>,
     key: Entity<TextInput>,
     kind: FocusHandle,
-    required_focus: FocusHandle,
+    open: bool,
+    more_open: bool,
     more_focus: FocusHandle,
     remove_focus: FocusHandle,
     boolean: bool,
@@ -103,7 +104,8 @@ impl Questions {
             label,
             key,
             kind: cx.focus_handle().tab_stop(true),
-            required_focus: cx.focus_handle().tab_stop(true),
+            open: false,
+            more_open: false,
             more_focus: cx.focus_handle().tab_stop(true),
             remove_focus: cx.focus_handle().tab_stop(true),
             boolean: false,
@@ -128,7 +130,6 @@ impl Questions {
             stops.extend([
                 q.label.focus_handle(cx),
                 q.kind.clone(),
-                q.required_focus.clone(),
                 q.more_focus.clone(),
             ]);
             if self.items.len() > 1 {
@@ -183,13 +184,10 @@ impl Questions {
             return None;
         }
         let say = |en, vi| ui.locale.label(Msg::Source(en, vi));
-        let mut body = column().gap(px(12.)).debug_selector(|| "ask-stage".into());
+        let mut body = column().debug_selector(|| "ask-stage".into());
         for (i, q) in self.items.iter().enumerate() {
             let action = |id: &'static str, label: &'static str| {
                 let focus = match id {
-                    "question-kind" => &q.kind,
-                    "question-required" => &q.required_focus,
-                    "question-more" => &q.more_focus,
                     "question-remove" => &q.remove_focus,
                     _ => &self.add_focus,
                 };
@@ -200,6 +198,8 @@ impl Questions {
                     .border_0()
                     .px_1()
                     .text_size(px(12.))
+                    .min_w(px(24.))
+                    .justify_center()
                     .child(label)
                     .on_click(ui.cx.listener(move |s, _, w, c| {
                         let Some(Phase::Bindings(f)) = s.picker.as_mut().map(|p| &mut p.phase)
@@ -210,11 +210,8 @@ impl Questions {
                         if !list.active(c) || i >= list.items.len() {
                             return;
                         }
-                        let q = &mut list.items[i];
+
                         match id {
-                            "question-kind" => q.boolean = !q.boolean,
-                            "question-required" => q.required = !q.required,
-                            "question-more" => q.more = !q.more,
                             "question-remove" if list.items.len() > 1 => {
                                 list.items.remove(i);
                                 let next = &list.items[i.min(list.items.len() - 1)];
@@ -229,36 +226,162 @@ impl Questions {
                         list.sync(w, c);
                     }))
             };
-            let mut bar = line()
-                .gap(px(4.))
-                .child(action(
-                    "question-kind",
-                    if q.boolean {
-                        say("Yes / No", "Có / Không")
-                    } else {
-                        say("Text", "Chữ")
-                    },
+
+            let labels = [say("Text", "Chữ"), say("Yes / No", "Có / Không")];
+            let options = labels
+                .iter()
+                .enumerate()
+                .map(|(at, word)| {
+                    Some(crate::ui::menu::Choice {
+                        key: at.to_string().into(),
+                        label: (*word).into(),
+                        checked: at == usize::from(q.boolean),
+                    })
+                })
+                .collect();
+            let studio = ui.cx.entity().downgrade();
+            let focus = q.kind.clone();
+            let change = move |open: bool, value: Option<bool>, w: &mut Window, c: &mut App| {
+                let _ = studio.update(c, |s, c| {
+                    let Some(Phase::Bindings(f)) = s.picker.as_mut().map(|p| &mut p.phase) else {
+                        return;
+                    };
+                    let Some(list) = &mut f.questions else {
+                        return;
+                    };
+                    if !list.active(c) {
+                        return;
+                    }
+                    let Some(q) = list.items.iter_mut().find(|q| q.kind == focus) else {
+                        return;
+                    };
+                    q.open = open;
+                    if let Some(b) = value {
+                        q.boolean = b;
+                        list.sync(w, c);
+                    }
+                    c.notify();
+                });
+            };
+            let toggle = change.clone();
+            let trigger = button_base(ui.t, ("question-kind", i))
+                .track_focus(&q.kind)
+                .aria_label(format!(
+                    "{} {}, {}, {}",
+                    say("Question", "Câu hỏi"),
+                    i + 1,
+                    say("answer type", "kiểu trả lời"),
+                    labels[usize::from(q.boolean)]
                 ))
-                .child(action(
-                    "question-required",
-                    if q.required {
-                        say("Required", "Bắt buộc")
-                    } else {
-                        say("Optional", "Tùy chọn")
-                    },
-                ))
-                .child(action(
-                    "question-more",
-                    if q.more {
-                        say("Less", "Thu gọn")
-                    } else {
-                        say("More", "Thêm")
-                    },
-                ));
+                .debug_selector(move || format!("question-kind-{i}"))
+                .border_0()
+                .px_1()
+                .gap_1()
+                .text_size(px(12.))
+                .child(labels[usize::from(q.boolean)])
+                .child("⌄")
+                .on_click(|_, _, _| {});
+            let types = crate::ui::menu::choices(
+                format!("answer-kind-{i}"),
+                (trigger, &q.kind),
+                gpui::Anchor::TopLeft,
+                q.open,
+                options,
+                move |open, w, c| toggle(*open, None, w, c),
+                move |k, w, c| change(false, Some(k == "1"), w, c),
+            );
+            let more = say("More", "Thêm");
+            let trigger = button_base(ui.t, ("question-more", i))
+                .track_focus(&q.more_focus)
+                .aria_label(format!("{} {}, {more}", say("Question", "Câu hỏi"), i + 1))
+                .debug_selector(move || format!("question-more-{i}"))
+                .size(px(26.))
+                .justify_center()
+                .border_0()
+                .tooltip(crate::studio::commands::tip(ui.t, more))
+                .child("…")
+                .on_click(|_, _, _| {});
+            let items = [
+                ("required", say("Required", "Bắt buộc"), q.required),
+                ("key", say("Show key", "Hiện khóa"), q.more),
+            ]
+            .into_iter()
+            .map(|(key, label, checked)| {
+                Some(crate::ui::menu::Choice {
+                    key: key.into(),
+                    label: label.into(),
+                    checked,
+                })
+            })
+            .collect();
+            let studio = ui.cx.entity().downgrade();
+            let focus = q.more_focus.clone();
+            let modify = move |open: bool, key: Option<&str>, w: &mut Window, c: &mut App| {
+                let _ = studio.update(c, |s, c| {
+                    let Some(Phase::Bindings(f)) = s.picker.as_mut().map(|p| &mut p.phase) else {
+                        return;
+                    };
+                    let Some(list) = f.questions.as_mut().filter(|list| list.active(c)) else {
+                        return;
+                    };
+                    let Some(q) = list.items.iter_mut().find(|q| q.more_focus == focus) else {
+                        return;
+                    };
+                    q.more_open = open;
+                    match key {
+                        Some("required") => {
+                            q.required = !q.required;
+                            list.sync(w, c);
+                        }
+                        Some("key") => q.more = !q.more,
+                        _ => {}
+                    }
+                    c.notify();
+                });
+            };
+            let toggle = modify.clone();
+            let menu = crate::ui::menu::toggles(
+                format!("question-options-{i}"),
+                (trigger, &q.more_focus),
+                gpui::Anchor::TopRight,
+                q.more_open,
+                items,
+                move |open, w, c| toggle(*open, None, w, c),
+                move |key, w, c| modify(false, Some(key), w, c),
+            );
+            let mut details = line().gap(px(1.)).child(menu);
             if self.items.len() > 1 {
-                bar = bar.child(action("question-remove", say("Remove", "Xóa")))
+                details = details.child(
+                    action("question-remove", "×")
+                        .aria_label(format!(
+                            "{} {}",
+                            say("Remove question", "Xóa câu hỏi"),
+                            i + 1
+                        ))
+                        .opacity(0.)
+                        .group_hover("question", |d| d.opacity(1.))
+                        .focus_visible(|d| d.opacity(1.)),
+                );
             }
-            let mut card = column().gap(px(5.)).child(q.label.clone()).child(bar);
+
+            let bar = line()
+                .group("question")
+                .gap(px(3.))
+                .child(div().min_w_0().flex_1().child(q.label.clone()))
+                .child(types)
+                .when(!q.required, |bar| {
+                    bar.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(ui.t.muted))
+                            .mr(px(5.))
+                            .debug_selector(move || format!("question-optional-{i}"))
+                            .child(say("optional", "tùy chọn")),
+                    )
+                })
+                .child(details);
+            let mut card = column().gap(px(7.)).child(bar);
             if q.more {
                 card = card.child(
                     line()
@@ -349,6 +472,11 @@ fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
         cx.simulate_click(at, Default::default());
         settle(cx);
     }
+    assert!(cx.debug_bounds("dropdown-menu").is_some());
+    cx.simulate_keystrokes("end enter");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    settle(cx);
     let order = cx.update(|w, c| {
         let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
             panic!()
@@ -358,13 +486,11 @@ fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
         let mut expected = vec![
             a.label.focus_handle(c),
             a.kind.clone(),
-            a.required_focus.clone(),
             a.more_focus.clone(),
             a.remove_focus.clone(),
             a.key.focus_handle(c),
             b.label.focus_handle(c),
             b.kind.clone(),
-            b.required_focus.clone(),
             b.more_focus.clone(),
             b.remove_focus.clone(),
             q.add_focus.clone(),
@@ -414,7 +540,7 @@ fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
             panic!()
         };
         let q = f.questions.as_ref().unwrap();
-        assert_eq!(q.controls(c).len(), 5);
+        assert_eq!(q.controls(c).len(), 4);
         assert!(first.is_focused(w));
     });
 }

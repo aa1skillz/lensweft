@@ -13,14 +13,14 @@ use lensweft_editor::{
     workflow::DraftEditError,
 };
 use std::ops::Range;
-use view::{Choices, Pick, item_card, problem_line};
+use view::{Choices, Pick, problem_line};
 
 pub(super) const ID: &str = lensweft_catalog::TEXT_FORMAT_ID;
 pub(super) const VERSION: u32 = lensweft_catalog::TEXT_FORMAT_PIECES_VERSION;
 pub(super) use crate::catalog::COMPOSE_NAME as NAME;
 pub(super) const GIVES: [Gives; 1] = [Gives {
     label: Msg::Source("Name for the text", "Tên của văn bản"),
-    name: Msg::Source("Text", "Văn bản"),
+    name: Msg::Source("text", "văn bản"),
 }];
 /// The letters that Properties shows of a long text.
 const SHOWN: usize = 400;
@@ -68,6 +68,18 @@ struct PartRow {
     focus: [FocusHandle; 4],
 }
 
+struct DragPiece(FocusHandle);
+struct PieceLabel(String, Theme);
+impl gpui::Render for PieceLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(self.1.panel))
+            .text_color(rgb(self.1.ink))
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .p_2()
+            .child(self.0.clone())
+    }
+}
 pub(super) struct Compose {
     parts: Vec<PartRow>,
     next_key: usize,
@@ -148,7 +160,12 @@ impl Compose {
         let what = match piece {
             Some(Piece::Typed(text)) => {
                 let name = locale.label(Msg::Source("Text", "Chữ"));
-                What::Typed(ValueField::lines(&text, name, name, cx))
+                let field = ValueField::lines(&text, name, name, cx);
+                field.input.update(cx, |input, _| {
+                    input.stage_ink(crate::input::StageInk::Main);
+                    input.set_inline_slot(true);
+                });
+                What::Typed(field)
             }
             Some(piece) => What::Value {
                 variable: piece.variable().map(|(id, kind)| (id.clone(), kind)),
@@ -188,7 +205,7 @@ impl Compose {
     /// Each part, then the ways to add one.
     pub(super) fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         let parts = self.parts.iter().enumerate();
-        let mut blocks: Vec<_> = parts
+        let pieces: Vec<_> = parts
             .map(|(at, part)| {
                 let [up, remove, value, style] = &part.focus;
                 let mut stops = Vec::new();
@@ -208,8 +225,7 @@ impl Compose {
                 stops
             })
             .collect();
-        blocks.push(self.focus.to_vec());
-        blocks
+        vec![pieces.into_iter().flatten().collect(), self.focus.to_vec()]
     }
 
     pub(super) fn part_focus(&self, key: usize, part: Part) -> Option<FocusHandle> {
@@ -453,6 +469,7 @@ impl Studio {
         form: &TableForm,
         compose: &Compose,
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let locale = form.place.locale;
@@ -460,12 +477,99 @@ impl Studio {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let values = self.values_for_text(form);
         let rows = compose.parts.iter().enumerate();
-        let mut blocks: Vec<_> = rows
-            .map(|(at, row)| {
-                self.compose_part(form, at, row, &values, parts, cx)
-                    .into_any_element()
+        let field = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .flex_none()
+            .gap(px(3.))
+            .px_2()
+            .py_1()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .bg(rgb(theme.panel))
+            .children(
+                rows.map(|(at, row)| {
+                    self.compose_part(form, (at, row), &values, parts, window, cx)
+                }),
+            )
+            .child(
+                div()
+                    .id("compose-end")
+                    .debug_selector(|| "compose-end".into())
+                    .flex_1()
+                    .h(px(32.))
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.change_table_form(w, c, |form, w, c| {
+                            let Some(compose) = form.compose_mut() else {
+                                return;
+                            };
+                            if compose.is_composing(c) {
+                                return;
+                            }
+                            if !matches!(
+                                compose.parts.last().map(|p| &p.what),
+                                Some(What::Typed(_))
+                            ) && compose.parts.len() < MAX_PIECES
+                            {
+                                compose.add(Some(Piece::Typed(String::new())), locale, c);
+                            }
+                            if let Some(What::Typed(field)) = compose.parts.last().map(|p| &p.what)
+                            {
+                                w.focus(&field.input.focus_handle(c), c);
+                                field.input.update(c, |input, c| {
+                                    input.caret_to_end();
+                                    c.notify();
+                                });
+                            }
+                        });
+                    })),
+            );
+        let problem = form
+            .problem
+            .as_ref()
+            .and_then(|p| match p.at {
+                Spot::Item(at) => Some((at, p.words)),
+                _ => None,
             })
-            .collect();
+            .or_else(|| {
+                compose.parts.iter().enumerate().find_map(|(at, row)| {
+                    // Said before Apply, except for the result, which Apply explains.
+                    let What::Value {
+                        variable: Some((id, _)),
+                        ..
+                    } = &row.what
+                    else {
+                        return None;
+                    };
+                    let result = form.result.first().and_then(|one| one.variable.as_ref());
+                    let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
+                    (!there).then(|| (at, locale.label(NOT_MADE)))
+                })
+            })
+            .map(
+                |(at, words)| match compose.parts.get(at).map(|part| &part.what) {
+                    Some(What::Value {
+                        variable: Some((id, _)),
+                        ..
+                    }) => {
+                        let name = self
+                            .compose_variable_name(id)
+                            .unwrap_or_else(|| format!("{} {}", say("Part", "Phần"), at + 1));
+                        format!("{name} — {words}")
+                    }
+                    _ => words.to_owned(),
+                },
+            );
+        let field = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap_1()
+            .child(field)
+            .children(problem.map(|words| problem_line("compose-problem", words, theme).w_full()));
+        let mut blocks = vec![field.into_any_element()];
         let full = (compose.parts.len() >= MAX_PIECES).then(|| {
             say(
                 "One text has at most 64 parts.",
@@ -483,7 +587,7 @@ impl Studio {
                 if let Some(first) = compose.wrong_part(at, cx) {
                     window.focus(&first, cx);
                 }
-                form.scroll.scroll_to_item(at);
+                form.scroll.scroll_to_item(0);
             }
         };
         let [text, value] = &compose.focus;
@@ -509,16 +613,21 @@ impl Studio {
                 value,
                 add(|| None),
                 cx,
-            ))
-            .child(
-                Parts::new(theme, Density::Compact)
-                    .caption(say(
-                        "Shift+Enter starts a new line",
-                        "Shift+Enter để xuống dòng",
-                    ))
-                    .flex_none(),
-            );
-        blocks.push(more.into_any_element());
+            ));
+        let preview = compose
+            .has_text(cx)
+            .then(|| self.composed_side(form, compose, theme, cx));
+        blocks.push(
+            div()
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .flex_col()
+                .gap_2()
+                .child(more)
+                .children(preview.map(|view| div().py(px(10.)).child(view)))
+                .into_any_element(),
+        );
         blocks
     }
 
@@ -570,13 +679,22 @@ impl Studio {
         })
     }
 
+    fn compose_variable_name(&self, id: &Id) -> Option<String> {
+        let variables = self.document.editable()?.document().variables();
+        let one = variables.iter().find(|one| &one.id == id)?;
+        Some(file_form::variable_label(
+            one,
+            &file_form::name_counts(variables),
+        ))
+    }
+
     fn compose_part(
         &self,
         form: &TableForm,
-        at: usize,
-        row: &PartRow,
+        (at, row): (usize, &PartRow),
         values: &[(Id, Scalar, String)],
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = form.place.locale;
@@ -589,8 +707,39 @@ impl Studio {
         };
         let name = format!("{} {}, {kind}", say("Part", "Phần"), at + 1);
         let [up, remove, value, style] = &row.focus;
+        let width;
         let field = match &row.what {
             What::Typed(field) => {
+                let text = field.input.read(cx).value();
+                let system = window.text_system();
+                width = (text
+                    .lines()
+                    .map(|line| {
+                        if line.len() > 512 {
+                            return 254.;
+                        }
+                        let run = gpui::TextRun {
+                            len: line.len(),
+                            font: crate::style::interface_font(),
+                            color: rgb(theme.ink).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        f32::from(
+                            system
+                                .shape_line(
+                                    line.to_owned().into(),
+                                    px(metrics::TITLE),
+                                    &[run],
+                                    None,
+                                )
+                                .width,
+                        )
+                    })
+                    .fold(0_f32, f32::max)
+                    + 5.)
+                    .clamp(26., 254.);
                 let selector = format!("compose-{key}-text");
                 div()
                     .id(SharedString::from(selector.clone()))
@@ -607,18 +756,17 @@ impl Studio {
                 let id = variable.as_ref().map(|(id, _)| id);
                 let chosen = id.and_then(|id| values.iter().position(|(known, ..)| known == id));
                 // A value that is not offered here keeps its name.
-                let named = || {
-                    let variables = self.document.editable()?.document().variables();
-                    let one = variables.iter().find(|one| Some(&one.id) == id)?;
-                    Some(file_form::variable_label(
-                        one,
-                        &file_form::name_counts(variables),
-                    ))
-                };
                 let words = match (id, chosen) {
                     (None, _) => locale.label(CHOOSE_VALUE).to_owned(),
                     (_, Some(at)) => values[at].2.clone(),
-                    (_, None) => named().unwrap_or_else(|| locale.label(GONE).to_owned()),
+                    (Some(id), None) => self
+                        .compose_variable_name(id)
+                        .unwrap_or_else(|| locale.label(GONE).to_owned()),
+                };
+                width = if matches!(variable, Some((_, Scalar::Date))) {
+                    254.
+                } else {
+                    (words.chars().count() as f32 * 8. + 73.).clamp(82., 250.)
                 };
                 let choices = Choices {
                     place: Open::Rule(key, Part::Column),
@@ -668,9 +816,9 @@ impl Studio {
             self.item_button(
                 format!("compose-{key}-earlier"),
                 format!("{} {name}", say("Move up", "Chuyển lên")),
-                Icon::Down
-                    .glyph(theme.ink)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))),
+                Icon::More
+                    .glyph(theme.muted)
+                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(0.25))),
                 up,
                 move |form, window, cx| {
                     let Some(compose) = form.compose_mut() else {
@@ -684,11 +832,13 @@ impl Studio {
                     // The first part has no such button any more.
                     let row = &compose.parts[at - 1];
                     window.focus(&row.focus[usize::from(at == 1)], cx);
-                    form.scroll.scroll_to_item(at - 1);
+                    form.scroll.scroll_to_item(0);
                 },
                 cx,
             )
         });
+        let remove_focus = remove.clone();
+        let accessible = name.clone();
         let remove = self.item_button(
             format!("compose-{key}-remove"),
             format!("{} {name}", say("Remove", "Bỏ")),
@@ -709,33 +859,91 @@ impl Studio {
             },
             cx,
         );
-        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
-        let problem = problem.map(|problem| problem.words).or_else(|| {
-            // Said before Apply, except for the result, which Apply explains.
-            let What::Value { variable, .. } = &row.what else {
-                return None;
-            };
-            let (id, _) = variable.as_ref()?;
-            let result = form.result.first().and_then(|one| one.variable.as_ref());
-            let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
-            (!there).then(|| locale.label(NOT_MADE))
-        });
-        item_card(
-            format!("compose-{key}"),
-            name.clone(),
-            problem.is_some(),
-            theme,
-        )
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(field))
-                .children(earlier)
-                .child(remove),
-        )
-        .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))
+        let selector = format!("compose-{key}");
+        let group = SharedString::from(format!("piece-{key}"));
+        let grip = earlier
+            .unwrap_or_else(|| {
+                div()
+                    .id(("compose-grip", key))
+                    .text_color(rgb(theme.muted))
+                    .child("⋮")
+            })
+            .cursor_pointer()
+            .w(px(14.))
+            .min_w(px(14.))
+            .px_0()
+            .opacity(0.)
+            .group_hover(group.clone(), |d| d.opacity(1.))
+            .focus_visible(|d| d.opacity(1.))
+            .on_drag(DragPiece(remove_focus.clone()), move |_, _, _, c| {
+                c.new(|_| PieceLabel(name.clone(), theme))
+            });
+        let remove = remove
+            .w(px(17.))
+            .min_w(px(17.))
+            .opacity(0.)
+            .group_hover(group.clone(), |d| d.opacity(1.))
+            .focus_visible(|d| d.opacity(1.));
+        let destination = remove_focus;
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Group)
+            .aria_label(accessible)
+            .group(group)
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .bg(rgb(theme.panel))
+            .drag_over::<DragPiece>(move |d, _drag, _, _| {
+                d.bg(rgb(theme.tone(crate::style::Family::Text).fill))
+            })
+            .on_drop(cx.listener(move |s, drag: &DragPiece, w, c| {
+                s.change_table_form(w, c, |form, w, c| {
+                    let Some(compose) = form.compose_mut() else {
+                        return;
+                    };
+                    let Some(from) = compose.parts.iter().position(|p| p.focus[1] == drag.0) else {
+                        return;
+                    };
+                    let Some(to) = compose.parts.iter().position(|p| p.focus[1] == destination)
+                    else {
+                        return;
+                    };
+                    if from == to {
+                        return;
+                    }
+                    let part = compose.parts.remove(from);
+                    w.focus(&part.focus[1], c);
+                    compose.parts.insert(to, part);
+                    form.scroll.scroll_to_item(0);
+                });
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .relative()
+                    .child(div().flex_1().min_w_0().child(field))
+                    .child(
+                        grip.absolute()
+                            .left(px(-5.))
+                            .top(px(-5.))
+                            .h(px(15.))
+                            .bg(rgb(theme.panel)),
+                    )
+                    .child(
+                        remove
+                            .absolute()
+                            .right(px(-4.))
+                            .top(px(-5.))
+                            .h(px(15.))
+                            .bg(rgb(theme.panel)),
+                    ),
+            )
     }
 
     /// The text as it is now, beside the settings.
@@ -750,52 +958,63 @@ impl Studio {
         let variables = self.document.editable().map(|d| d.document().variables());
         let pieces = compose.pieces(cx).filter_map(|(_, piece)| piece);
         let (text, places) = sketch(pieces, variables.unwrap_or_default(), locale);
-        let caption = |words: Msg| {
-            Parts::new(theme, Density::Compact)
-                .caption(locale.label(words))
-                .flex_none()
-                .whitespace_normal()
-        };
         let empty = text.is_empty();
-        let later = (!places.is_empty()).then(|| {
-            caption(Msg::Source(
-                "The run puts the values in the marked places.",
-                "Khi chạy, giá trị được điền vào những chỗ được đánh dấu.",
-            ))
-        });
         let spoken = SharedString::from(text.clone());
-        let body = if empty {
-            div()
-                .text_color(rgb(theme.muted))
-                .child(locale.label(NOTHING))
-        } else {
-            div()
-                .text_size(px(metrics::HEADING))
-                .line_height(px(30.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(sketch_view((text, places), theme))
-        };
-        div()
-            .flex_1()
-            .min_h_0()
+        // Keep an earlier value recognisable, even when its display name
+        // takes a line of its own. The full name stays in the accessible text.
+        let mut line = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                body.id("compose-sketch")
-                    .debug_selector(|| "compose-sketch".into())
-                    .role(Role::Note)
-                    .aria_label(if empty {
-                        locale.label(NOTHING).into()
-                    } else {
-                        spoken
-                    })
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .whitespace_normal(),
-            )
-            .children(later)
+            .flex_wrap()
+            .gap_y_1()
+            .min_w_0()
+            .w_full()
+            .items_center()
+            .text_size(px(metrics::HEADING))
+            .line_height(px(24.))
+            .font_weight(FontWeight::SEMIBOLD);
+        let mut end = 0;
+        let tone = theme.tone(crate::style::Family::Text);
+        for range in places {
+            if range.start > end {
+                line = line.child(
+                    div()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .child(text[end..range.start].to_owned()),
+                );
+            }
+            end = range.end;
+            line = line.child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .text_size(px(metrics::TITLE))
+                    .rounded(px(metrics::CHIP_RADIUS))
+                    .px_1()
+                    .bg(rgb(tone.fill))
+                    .text_color(rgb(tone.ink))
+                    .whitespace_normal()
+                    .child(text[range.start + 1..range.end - 1].to_owned()),
+            );
+        }
+        if end < text.len() {
+            line = line.child(
+                div()
+                    .max_w_full()
+                    .whitespace_normal()
+                    .child(text[end..].to_owned()),
+            );
+        }
+        div().min_w_0().flex_none().overflow_hidden().child(
+            line.id("compose-sketch")
+                .debug_selector(|| "compose-sketch".into())
+                .role(Role::Note)
+                .aria_label(if empty {
+                    locale.label(NOTHING).into()
+                } else {
+                    spoken
+                }),
+        )
     }
 
     /// The text of the saved step, where it goes, and the way to the form.
