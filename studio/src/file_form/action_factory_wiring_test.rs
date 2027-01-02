@@ -32687,7 +32687,7 @@ fn browser_wait_mounted_target_edit_preserves_saved_frame_and_session(app: &mut 
     assert!(actions.contains(&json!("Expand")) && actions.contains(&json!("Collapse")));
     let active = tree["active_descendant_focus"].as_str().unwrap();
     assert_eq!(nodes[active]["aria"]["role"], "ListBoxOption");
-    assert_eq!(nodes[active]["aria"]["label"], "Role and name");
+    assert_eq!(nodes[active]["aria"]["label"], "What it is and its words");
     assert_eq!(nodes[active]["aria"]["selected"], false);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

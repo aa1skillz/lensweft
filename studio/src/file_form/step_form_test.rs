@@ -376,12 +376,10 @@ fn save_as_activation_commits_the_displayed_existing_id(app: &mut TestAppContext
 fn an_http_request_is_added_with_its_own_result(app: &mut TestAppContext) {
     let (studio, cx) = bound(app);
     adding(&studio, cx, ("http.request", 2));
-    for (row, words) in [(0, "api.example.com"), (1, "/orders")] {
-        into_text(&studio, cx, row);
-        cx.simulate_keystrokes("ctrl-a backspace");
-        cx.simulate_input(words);
-        frame(cx);
-    }
+    into_text(&studio, cx, 0);
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("https://api.example.com/orders");
+    frame(cx);
     let add = cx.debug_bounds("commit-insert").unwrap();
     cx.simulate_click(add.center(), gpui::Modifiers::default());
     frame(cx);

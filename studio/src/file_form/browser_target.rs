@@ -1067,7 +1067,7 @@ pub(super) fn prepare(
     cx: &mut Context<Studio>,
 ) {
     use crate::input::StageInk;
-    let insert = !form.editing();
+    let insert = !form.of_step();
     for row in &mut form.rows {
         if row.field.key == "url"
             && let Some(input) = &row.input
@@ -1198,7 +1198,7 @@ impl BrowserTargetDraft {
         let card = div()
             .flex()
             .flex_col()
-            .rounded(px(9.))
+            .rounded(px(metrics::CARD_RADIUS))
             .p_1()
             .min_w_0()
             .bg(rgb(theme.panel))

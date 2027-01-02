@@ -1665,7 +1665,7 @@ impl Render for TextInput {
                     } else {
                         "DejaVu Sans Mono"
                     })
-                    .text_size(px(12.))
+                    .text_size(px(metrics::CAPTION))
                     .line_height(px(18.))
                     .h(px(112.))
                     .bg(rgb(theme.panel))
@@ -1681,7 +1681,7 @@ impl Render for TextInput {
                     .when(
                         matches!(ink, StageInk::PageName) && !self.content.is_empty(),
                         |el| {
-                            el.text_size(px(20.))
+                            el.text_size(px(metrics::HEADING))
                                 .line_height(px(25.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                         },
@@ -1739,7 +1739,7 @@ impl Render for TextInput {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(21.))
+                                    .text_size(px(metrics::HEADING))
                                     .line_height(px(26.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(path),

@@ -1003,7 +1003,7 @@ impl Studio {
                 .border_0()
                 .px_1()
                 .gap_1()
-                .text_size(px(12.))
+                .text_size(px(metrics::CAPTION))
                 .bg(rgb(parts.theme.panel))
         } else if whole {
             parts.whole_choice_field(id, label, words, open)
