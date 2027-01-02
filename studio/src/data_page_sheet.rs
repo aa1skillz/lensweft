@@ -373,15 +373,23 @@ impl Studio {
                 )
                 .absolute()
                 .size_full();
-                body = body.child(parts.caption(page.caption.clone())).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .child(measure)
-                        .child(grid.result_view(&v.name, width, cx)),
-                );
+                body = body
+                    .child(
+                        parts
+                            .caption(page.caption.clone())
+                            .id("data-size")
+                            .role(Role::Label)
+                            .aria_label(page.caption.clone()),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(measure)
+                            .child(grid.result_view(&v.name, width, cx)),
+                    );
             } else {
                 let mut details = DescriptionList::new().columns(1).item(
                     say(locale, "Type", "Kiểu"),
