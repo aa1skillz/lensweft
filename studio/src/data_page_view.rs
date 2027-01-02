@@ -133,6 +133,17 @@ enum Line {
     Value(usize, (usize, Option<StepRole>)),
 }
 
+/// Stable across scroll frames. The list renderer only builds visible rows.
+pub(super) struct Visible {
+    query: String,
+    step: Option<Id>,
+    multiple: bool,
+    empty: bool,
+    open: bool,
+    order: Rc<[Id]>,
+    lines: Vec<Line>,
+}
+
 impl Studio {
     /// None while the page is closed.
     pub(in crate::studio) fn data_page_view(
@@ -166,11 +177,10 @@ impl Studio {
         if let Some(form) = self.data_new_line(page, width < COMPACT_NAME_FORM, theme, cx) {
             return Some(root().child(form));
         }
-        let all = found(draft, page, cx);
         Some(
             root()
                 .child(self.data_head(page, theme))
-                .child(self.data_list(page, draft, all, theme, cx))
+                .child(self.data_list(page, draft, theme, cx))
                 .child(self.data_footer(page, theme, cx)),
         )
     }
@@ -267,16 +277,11 @@ impl Studio {
         &self,
         page: &Page,
         draft: &Draft,
-        all: Vec<super::Row<'_>>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let open = page.shows_unused(cx);
-        let order: Rc<[Id]> = { all.iter() }
-            .filter(|(part, _)| open || *part != Part::Unused)
-            .map(|(_, variable)| variable.id.clone())
-            .collect();
         let mut list = div()
             .id("data-list")
             .debug_selector(|| "data-list".into())
@@ -295,48 +300,79 @@ impl Studio {
             .pb_3();
         // What the chosen step takes and gives is marked in the list.
         let chosen_step = { draft.selected.as_ref() }.filter(|_| draft.additional_steps.is_empty());
-        let all_uses = uses(draft.document());
         let query = page.find.read(cx).value().trim().to_lowercase();
-        let role = |id: &Id| {
-            if page.column_hit(id, &query) {
-                return Some(StepRole::Match);
-            }
-            let (step, uses) = (chosen_step?, all_uses.get(id)?);
-            let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
-            match (of(&uses.writers), of(&uses.readers)) {
-                (true, _) => Some(StepRole::Output),
-                (_, true) => Some(StepRole::Input),
-                _ => None,
-            }
-        };
-        let variables = draft.document().variables();
-        let indices: HashMap<_, _> = variables
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (&v.id, i))
-            .collect();
-        let mut lines = Vec::new();
-        let mut at = 0;
-        for group in Part::ORDER {
-            let count = { all[at..].iter() }
-                .take_while(|(part, _)| *part == group)
-                .count();
-            let port = group.port();
-            if count == 0 && port.is_none() && group != Part::Variables {
-                continue;
-            }
-            lines.push(Line::Section(group, count));
-            let rows = if group == Part::Unused && !open {
-                0
-            } else {
-                count
+        let mut cached = page.visible.borrow_mut();
+        if cached.as_ref().is_none_or(|v| {
+            v.query != query
+                || v.open != open
+                || v.step != draft.selected
+                || v.multiple == draft.additional_steps.is_empty()
+        }) {
+            let all = found(draft, page, cx);
+            let order: Rc<[Id]> = { all.iter() }
+                .filter(|(part, _)| open || *part != Part::Unused)
+                .map(|(_, variable)| variable.id.clone())
+                .collect();
+            let all_uses = uses(draft.document());
+            let role = |id: &Id| {
+                if page.column_hit(id, &query) {
+                    return Some(StepRole::Match);
+                }
+                let (step, uses) = (chosen_step?, all_uses.get(id)?);
+                let of = |nodes: &[&Node]| nodes.iter().any(|node| node.id() == step);
+                match (of(&uses.writers), of(&uses.readers)) {
+                    (true, _) => Some(StepRole::Output),
+                    (_, true) => Some(StepRole::Input),
+                    _ => None,
+                }
             };
-            for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
-                let row = (at + offset, role(&variable.id));
-                lines.push(Line::Value(indices[&variable.id], row));
+            let variables = draft.document().variables();
+            let indices: HashMap<_, _> = variables
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (&v.id, i))
+                .collect();
+            let mut lines = Vec::new();
+            let mut at = 0;
+            for group in Part::ORDER {
+                let count = { all[at..].iter() }
+                    .take_while(|(part, _)| *part == group)
+                    .count();
+                let port = group.port();
+                if count == 0 && port.is_none() && group != Part::Variables {
+                    continue;
+                }
+                lines.push(Line::Section(group, count));
+                let rows = if group == Part::Unused && !open {
+                    0
+                } else {
+                    count
+                };
+                for (offset, (_, variable)) in all[at..at + rows].iter().enumerate() {
+                    let row = (at + offset, role(&variable.id));
+                    lines.push(Line::Value(indices[&variable.id], row));
+                }
+                at += count;
             }
-            at += count;
+
+            *cached = Some(Rc::new(Visible {
+                query,
+                step: draft.selected.clone(),
+                multiple: !draft.additional_steps.is_empty(),
+                empty: all.is_empty(),
+                open,
+                order,
+                lines,
+            }));
         }
+        let visible = cached.as_ref().unwrap().clone();
+        drop(cached);
+        let Visible {
+            order,
+            lines,
+            query,
+            ..
+        } = visible.as_ref();
         if lines.len() >= VIRTUAL_AT {
             if page.long_list.item_count() != lines.len() {
                 page.long_list
@@ -346,8 +382,15 @@ impl Studio {
                 let Some((page, draft)) = s.data.0.as_deref().zip(s.document.editable()) else {
                     return div().into_any_element();
                 };
-                s.data_line(page, draft, lines[i], (&order, &query), theme, c)
-                    .into_any_element()
+                s.data_line(
+                    page,
+                    draft,
+                    visible.lines[i],
+                    (&visible.order, &visible.query),
+                    theme,
+                    c,
+                )
+                .into_any_element()
             });
             return list.child(gpui::list(page.long_list.clone(), render).size_full());
         }
@@ -355,10 +398,10 @@ impl Studio {
             page.long_list.reset(0);
         }
         list = list.overflow_y_scroll().track_scroll(&page.scroll);
-        for line in lines {
-            list = list.child(self.data_line(page, draft, line, (&order, &query), theme, cx));
+        for &line in lines {
+            list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
         }
-        if all.is_empty() {
+        if visible.empty {
             let words = match draft.document().variables().is_empty() {
                 true => say(
                     locale,
@@ -909,6 +952,7 @@ impl Studio {
 
     fn fold_data_row(&mut self, id: &Id, open: bool, cx: &mut Context<Self>) {
         if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            page.visible.get_mut().take();
             page.folds
                 .insert(id.clone(), (draft.selected.clone(), open));
             cx.notify();

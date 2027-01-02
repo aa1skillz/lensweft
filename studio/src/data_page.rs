@@ -296,6 +296,7 @@ impl Drop for Look {
 const VIRTUAL_AT: usize = 40;
 
 struct Page {
+    visible: std::cell::RefCell<Option<Rc<view::Visible>>>,
     long_list: gpui::ListState,
     dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
     structure: Structure,
@@ -608,6 +609,7 @@ impl Studio {
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             dragged: None,
+            visible: Default::default(),
             long_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.)),
             pin,
             run: None,
@@ -737,6 +739,7 @@ impl Studio {
             return;
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
+        page.visible.get_mut().take();
         page.structure = Structure::new(draft, report.as_deref());
         let items = page.structure.order.iter().map(|&(_, i)| {
             let variable = &draft.document().variables()[i];
@@ -896,6 +899,7 @@ impl Studio {
         // What was asked for is never behind a closed heading.
         if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
             if let Some(parent) = page.structure.parents.get(id) {
+                page.visible.get_mut().take();
                 page.folds
                     .insert(parent.clone(), (draft.selected.clone(), true));
             }
