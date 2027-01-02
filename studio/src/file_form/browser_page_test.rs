@@ -136,6 +136,18 @@ fn mounted_web_address(app: &mut TestAppContext) {
     draw(cx);
     assert!(cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()).contains(&long)));
     capture(&studio, cx, "address-long");
+    let bounds = cx.debug_bounds("web-address-summary").unwrap();
+    cx.simulate_mouse_move(bounds.center(), None, Default::default());
+    draw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(dir).join("address-hover.png"))
+            .unwrap();
+    }
     click(cx, "web-address-summary");
     keys(cx, "ctrl-z");
     assert_eq!(input.read_with(cx, |i, _| i.value().to_owned()), ADDRESS);

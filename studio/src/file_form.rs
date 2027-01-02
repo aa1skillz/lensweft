@@ -9202,6 +9202,18 @@ impl Studio {
         };
         let grouped = form.has_saved_role_groups();
         let batch = form.batch.is_some();
+        let support_notice = || {
+            notice(form.entry, locale).map(|words| {
+                div()
+                    .id("configuration-support-notice")
+                    .debug_selector(|| "r4-config-support-notice".into())
+                    .role(Role::Label)
+                    .aria_label(words)
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(words)
+            })
+        };
         let page_footer = one_field::lists() && !batch && browser_target::page_form(form.entry);
         let field_cap = if batch { px(440.) } else { field_cap };
         let compact = grouped && field_cap < px(320.);
@@ -9283,18 +9295,7 @@ impl Studio {
                 } else {
                     // Always one item, so that a row keeps its place in the scroll.
                     div()
-                        .children(notice(form.entry, locale).filter(|_| !page_footer).map(
-                            |words| {
-                                div()
-                                    .id("configuration-support-notice")
-                                    .debug_selector(|| "r4-config-support-notice".into())
-                                    .role(Role::Label)
-                                    .aria_label(words)
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(words)
-                            },
-                        ))
+                        .children(support_notice().filter(|_| !page_footer))
                         .into_any_element()
                 },
             );
@@ -10716,15 +10717,7 @@ impl Studio {
             {
                 body = body.child(target.details(form, index, locale, theme, cx));
             }
-            body = body.children(notice(form.entry, locale).map(|words| {
-                div()
-                    .debug_selector(|| "r4-config-support-notice".into())
-                    .role(Role::Label)
-                    .aria_label(words)
-                    .text_color(rgb(theme.muted))
-                    .text_size(px(metrics::CAPTION))
-                    .child(words)
-            }));
+            body = body.children(support_notice());
         }
         let body = body.children(form.batch_preview(self, locale, theme, cx));
         if batch {
