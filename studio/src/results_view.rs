@@ -195,6 +195,26 @@ impl Results {
         format!("{status}, {}", took_words(self.took, locale))
     }
 
+    fn view_caption(&self, plain: bool, locale: Locale, cx: &App) -> Option<String> {
+        let count = row_words(self.visible_count(plain, cx)?, locale);
+        let label = if let Some(diff) = self.differences().filter(|_| !plain) {
+            diff.caption(locale, cx)
+        } else {
+            let check = self.input_check()?;
+            let group = match check.group {
+                2 => Msg::Source("Left out", "Đã bỏ"),
+                1 => Msg::Source("Stayed", "Đã giữ"),
+                _ => Msg::Source("All", "Tất cả"),
+            };
+            format!(
+                "{}, {}",
+                self.name(&self.report.tables[check.input].output),
+                locale.label(group)
+            )
+        };
+        Some(format!("{label}, {count}"))
+    }
+
     pub(super) fn item_words(&self, item: Item, locale: Locale) -> (Icon, String, String) {
         let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
         match item {
@@ -497,6 +517,17 @@ impl Studio {
             None => heading.clone(),
         };
         let answer = results.answer(locale);
+        let answer = if open
+            && results.page == Page::Results
+            && (results.input_check().is_some()
+                || (!self.plain_comparison && results.differences().is_some()))
+        {
+            results
+                .view_caption(self.plain_comparison, locale, cx)
+                .unwrap_or(answer)
+        } else {
+            answer
+        };
         let spoken = match answer == heading {
             true => spoken,
             false => format!("{answer}. {spoken}"),
@@ -583,7 +614,11 @@ impl Studio {
                 if let Some(check) = &results.check
                     && results.item == Some(Item::Rows(check.input)) =>
             {
-                let number = locale.quantity(check.counts()[check.group]);
+                let number = locale.quantity(
+                    results
+                        .visible_count(self.plain_comparison, cx)
+                        .unwrap_or_default(),
+                );
                 let title = match (locale, check.group) {
                     (Locale::En, 2) => format!("{number} {name} left out"),
                     (Locale::En, 1) => format!("{number} {name} stayed"),
@@ -726,10 +761,12 @@ impl Studio {
                     .children(
                         (primary
                             && self.in_memory.is_none()
-                            && !results.too_large_to_copy
-                            && results
-                                .open_table()
-                                .is_some_and(|at| !results.unmatched_filter(at)))
+                            && (results.input_check().is_some()
+                                || results
+                                    .open_table()
+                                    .is_some_and(|at| !results.unmatched_filter(at)))
+                            && (!results.too_large_to_copy
+                                || results.projected(self.plain_comparison, cx)))
                         .then(|| {
                             let identity = results.identity;
                             let item = results.item;
@@ -743,16 +780,22 @@ impl Studio {
                                     .tooltip(rail::status_tip(theme, copy))
                                     .child(Icon::ClipboardWrite.glyph(theme.muted))
                             };
-                            in_memory_run::pressed(button.px_1(), cx, move |s, _, c| {
-                                if s.results.as_ref().is_some_and(|r| {
-                                    r.identity == identity
-                                        && r.item == item
-                                        && !r.too_large_to_copy
-                                        && r.page == Page::Results
-                                }) {
-                                    s.copy_open_result(c);
-                                }
-                            })
+                            in_memory_run::pressed(
+                                button.px_1().debug_selector(|| "copy-result".into()),
+                                cx,
+                                move |s, _, c| {
+                                    if s.in_memory.is_none()
+                                        && let Some(r) = s.results.as_ref().filter(|r| {
+                                            r.identity == identity
+                                                && r.item == item
+                                                && r.page == Page::Results
+                                        })
+                                        && let Some(view) = r.snapshot(s.plain_comparison, c)
+                                    {
+                                        s.copy_visible(view, r.export_source(), c);
+                                    }
+                                },
+                            )
                         }),
                     )
                     .children(old.map(|old| {
@@ -1134,7 +1177,11 @@ impl Studio {
             let row = button_base(theme, selector.clone())
                 .debug_selector(move || selector.to_string())
                 .role(Role::ListItem)
-                .aria_label(format!("{name}, {caption}"))
+                .aria_label(if name == caption {
+                    name
+                } else {
+                    format!("{name}, {caption}")
+                })
                 .aria_selected(on)
                 .when(narrow_output, |row| {
                     row.tooltip(rail::status_tip(theme, &name))
@@ -1288,7 +1335,7 @@ impl Studio {
         let (_, name, caption) = results.item_words(item, locale);
         let pairs = results.differences().filter(|_| !self.plain_comparison);
         let caption = match results.open_table().map(|at| &results.report.outputs[at].1) {
-            _ if let Some(pairs) = pairs => pairs.caption(locale, cx),
+            _ if let Some(view) = results.view_caption(self.plain_comparison, locale, cx) => view,
             Some(Value::Table(table)) => {
                 let columns = ["column", "columns", "cột"];
                 format!(
@@ -1297,6 +1344,11 @@ impl Studio {
                 )
             }
             _ => caption,
+        };
+        let name = if results.input_check().is_some() || pairs.is_some() {
+            caption.clone()
+        } else {
+            name
         };
         let empty = matches!(item,Item::Output(at) if results.unmatched_filter(at))
             && self.last_width >= 1000
@@ -1477,7 +1529,11 @@ impl Studio {
             .id("result-viewer")
             .debug_selector(|| "result-viewer".into())
             .role(Role::Group)
-            .aria_label(format!("{name}, {caption}"))
+            .aria_label(if name == caption {
+                name
+            } else {
+                format!("{name}, {caption}")
+            })
             .flex()
             .flex_col()
             .overflow_hidden()

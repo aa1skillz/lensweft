@@ -71,14 +71,14 @@ impl Entry {
 }
 
 impl Studio {
-    fn sheet_entries(&self, results: &Results, menu: SheetMenu) -> Vec<Entry> {
+    fn sheet_entries(&self, results: &Results, menu: SheetMenu, cx: &App) -> Vec<Entry> {
         match menu {
-            SheetMenu::View => self.view_entries(results),
-            SheetMenu::Export => self.export_entries(results),
+            SheetMenu::View => self.view_entries(results, cx),
+            SheetMenu::Export => self.export_entries(results, cx),
         }
     }
 
-    fn view_entries(&self, results: &Results) -> Vec<Entry> {
+    fn view_entries(&self, results: &Results, cx: &App) -> Vec<Entry> {
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         let shows = |page: Page| results.page == page;
         let output = shows(Page::Results);
@@ -167,10 +167,51 @@ impl Studio {
             let pin = pin.icon(Icon::Pin).on(pinned);
             entries.push(if results.folds() { pin } else { pin.parts() });
         }
+        if output
+            && self.in_memory.is_none()
+            && let Some(check) = results.input_check()
+            && check.group != 0
+        {
+            let rows = row_words(check.counts()[0], self.locale);
+            let label = format!(
+                "{}, {}",
+                say("Copy whole table", "Sao chép toàn bộ bảng"),
+                rows
+            );
+            entries.push(
+                Entry::new("copy-all-input", label, |s, _, c| {
+                    if s.in_memory.is_none()
+                        && let Some(r) = s.results.as_ref()
+                        && let Some(check) = r.input_check()
+                        && let Some(Cells::Few { names, rows }) =
+                            few_cells(&r.report, &r.report.tables[check.input])
+                    {
+                        s.copy_visible(result_export::View::new(names, rows.into_iter()), None, c);
+                    }
+                })
+                .icon(Icon::ClipboardWrite),
+            );
+        } else if output
+            && self.in_memory.is_none()
+            && results.projected(self.plain_comparison, cx)
+            && let Some(at) = results.open_table()
+            && let Value::Table(t) = &results.report.outputs[at].1
+        {
+            let rows = row_words(t.rows().len(), self.locale);
+            let label = format!(
+                "{}, {}",
+                say("Copy whole table", "Sao chép toàn bộ bảng"),
+                rows
+            );
+            entries.push(
+                Entry::new("copy-all-output", label, |s, _, c| s.copy_open_result(c))
+                    .icon(Icon::ClipboardWrite),
+            );
+        }
         entries
     }
 
-    fn export_entries(&self, results: &Results) -> Vec<Entry> {
+    fn export_entries(&self, results: &Results, cx: &App) -> Vec<Entry> {
         if self.result_export.active.is_some() {
             return vec![
                 Entry::new(
@@ -182,7 +223,7 @@ impl Studio {
             ];
         }
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
-        let table = results.open_table().is_some();
+        let table = results.open_table().is_some() || results.input_check().is_some();
         // How its values are set apart belongs to the CSV file alone.
         let mut csv = Vec::new();
         if table {
@@ -191,7 +232,10 @@ impl Studio {
                 say("Save as CSV…", "Lưu thành CSV…"),
                 |s, w, c| s.save_open_result(w, c),
             );
-            csv.push(save.icon(Icon::Table));
+            let rows = results
+                .visible_count(self.plain_comparison, cx)
+                .unwrap_or_default();
+            csv.push(save.icon(Icon::Table).more(row_words(rows, self.locale)));
             for one in Separator::ALL {
                 let (_, name) = one.words();
                 let id = format!("run-export-{}", one.code());
@@ -209,12 +253,35 @@ impl Studio {
                 say("Save as Excel…", "Lưu thành Excel…"),
                 |s, w, c| s.save_open_workbook(w, c),
             );
+            let count = results
+                .held()
+                .and_then(|(report, at)| match &report.outputs[at].1 {
+                    Value::Table(t) => Some(t.rows().len()),
+                    _ => None,
+                });
+            let workbook = if let Some(n) = count {
+                workbook.more(row_words(n, self.locale))
+            } else {
+                workbook
+            };
             whole.push(workbook.icon(Icon::Spreadsheet));
         }
         if matches!(results.item, Some(Item::Output(_))) {
             let copy = match table {
                 true => say("Copy table", "Sao chép bảng"),
                 false => say("Copy", "Sao chép"),
+            };
+            let copy = if results.projected(self.plain_comparison, cx)
+                && let Some(at) = results.open_table()
+                && let Value::Table(t) = &results.report.outputs[at].1
+            {
+                format!(
+                    "{}, {}",
+                    say("Copy whole table", "Sao chép toàn bộ bảng"),
+                    row_words(t.rows().len(), self.locale)
+                )
+            } else {
+                copy.to_owned()
             };
             let mut copy = Entry::new("run-export-copy", copy, |s, _, c| s.copy_open_result(c));
             copy.off = results.too_large_to_copy.then(|| {
@@ -259,7 +326,7 @@ impl Studio {
         let Some(menu) = self.sheet.menu else {
             return;
         };
-        let entries = { self.results.as_ref() }.map(|r| self.sheet_entries(r, menu));
+        let entries = { self.results.as_ref() }.map(|r| self.sheet_entries(r, menu, cx));
         let Some(entry) = entries.and_then(|mut all| (at < all.len()).then(|| all.remove(at)))
         else {
             return;
@@ -287,7 +354,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let locale = self.locale;
-        let copy = menu == SheetMenu::Export
+        let copy = results.input_check().is_none()
+            && menu == SheetMenu::Export
             && results.export_source().is_none()
             && self.result_export.active.is_none();
         let (id, icon, words) = match menu {
@@ -308,7 +376,7 @@ impl Studio {
         };
         let words = locale.label(words);
         let running = self.in_memory.is_some();
-        let entries = self.sheet_entries(results, menu);
+        let entries = self.sheet_entries(results, menu, cx);
         if entries.is_empty() {
             return None;
         }

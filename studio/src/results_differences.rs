@@ -341,6 +341,7 @@ fn large_line(text: &str, mark: &Range<usize>, width: f32, cx: &App) -> Option<u
     None
 }
 
+#[derive(Clone)]
 struct Pair {
     typed: bool,
     /// Its bit in what the engine said of a row.
@@ -386,6 +387,7 @@ fn gaps(text: String) -> String {
 }
 
 /// What the engine said about the rows, without a copy of any cell.
+#[derive(Clone)]
 struct Facts {
     step: Id,
     tables: [SharedString; 2],
@@ -532,6 +534,7 @@ enum Drawn {
     Two([Line; 2]),
 }
 
+#[derive(Clone)]
 struct Grid {
     report: Arc<RunReport>,
     output: usize,
@@ -542,7 +545,7 @@ struct Grid {
     natural: Vec<f32>,
     fitted: Option<i32>,
     locale: Locale,
-    dark: Rc<Cell<bool>>,
+    dark: Cell<bool>,
 }
 
 /// What a column of the view shows.
@@ -1190,7 +1193,7 @@ impl Differences {
             natural: Vec::new(),
             fitted: None,
             locale,
-            dark: Rc::default(),
+            dark: Cell::default(),
         };
         grid.widths = grid.measure();
         grid.natural = grid.widths.clone();
@@ -1225,6 +1228,55 @@ impl Differences {
 
     pub(super) fn width(&self, cx: &App) -> f32 {
         self.table.read(cx).delegate().natural.iter().sum()
+    }
+
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(super) fn scroll_to(&self, row: usize, cx: &mut App) {
+        self.table
+            .update(cx, |table, cx| table.scroll_to_row(row, cx));
+    }
+
+    pub(super) fn visible_count(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().rows_count(cx)
+    }
+
+    pub(super) fn snapshot(&self, cx: &App) -> super::result_export::View {
+        let grid = self.table.read(cx).delegate().clone();
+        let columns = 0..grid.columns_count(cx);
+        let names = columns
+            .clone()
+            .map(|at| grid.head(at).to_string())
+            .collect();
+        let rows = (0..grid.rows_count(cx)).map(move |row| {
+            let place = grid.place(row);
+            columns
+                .clone()
+                .map(|at| match grid.shows(at) {
+                    Shows::Key(i) => grid.cell(place, grid.facts.keys[i].0).to_owned(),
+                    Shows::Side(side) => {
+                        let p = &grid.facts.pairs[0];
+                        grid.cell(place, [p.first, p.second][side]).to_owned()
+                    }
+                    Shows::Table => grid
+                        .facts
+                        .state_words(grid.facts.rows[place].state, grid.locale),
+                    Shows::Pair(i) => {
+                        let pair = &grid.facts.pairs[i];
+                        let a = grid.cell(place, pair.first);
+                        let b = grid.cell(place, pair.second);
+                        if grid.absent(place, 0) {
+                            b.to_owned()
+                        } else if grid.absent(place, 1) || a == b {
+                            a.to_owned()
+                        } else {
+                            format!("{a}\n{b}")
+                        }
+                    }
+                    Shows::Delta(i) => grid.change(place, i),
+                })
+                .collect()
+        });
+        super::result_export::View::new(names, rows)
     }
 
     pub(super) fn title(&self, locale: Locale, cx: &App) -> String {

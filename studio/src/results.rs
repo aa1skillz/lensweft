@@ -738,6 +738,37 @@ impl Results {
         }
     }
 
+    fn input_check(&self) -> Option<&filter::Check> {
+        self.check
+            .as_ref()
+            .filter(|check| self.item == Some(Item::Rows(check.input)))
+    }
+
+    fn visible_count(&self, plain: bool, cx: &App) -> Option<usize> {
+        if let Some(diff) = self.differences().filter(|_| !plain) {
+            return Some(diff.visible_count(cx));
+        }
+        if self.open_table().is_none() && self.input_check().is_none() {
+            return None;
+        }
+        Some(self.rows.as_ref()?.visible_count(cx))
+    }
+
+    fn projected(&self, plain: bool, cx: &App) -> bool {
+        self.input_check().is_some()
+            || (!plain && self.differences().is_some())
+            || self.rows.as_ref().is_some_and(|r| r.sorted(cx))
+    }
+
+    fn snapshot(&self, plain: bool, cx: &App) -> Option<result_export::View> {
+        if let Some(diff) = self.differences().filter(|_| !plain) {
+            return Some(diff.snapshot(cx));
+        }
+        self.visible_count(plain, cx)?;
+        let (names, rows) = self.rows.as_ref()?.snapshot(cx);
+        Some(result_export::View::new(names, rows))
+    }
+
     pub(super) fn export_source(&self) -> Option<result_export::Source> {
         if let Some(at) = self.open_table() {
             return Some((self.identity, at));
@@ -781,7 +812,13 @@ impl Results {
         let held = self.held();
         let held = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
         self.text = held.map_or_else(String::new, |value| whole_text(value, locale));
+        let checked = self
+            .input_check()
+            .and_then(|check| check.cells(&self.report, locale));
         if let Some(rows) = &mut self.rows {
+            if let Some(cells) = checked {
+                rows.replace_check(cells, cx);
+            }
             rows.set_locale(locale, cx);
             if matches!(held, Some(Value::ListText(_))) {
                 rows.rename(locale.label(LIST_HEAD), cx);
@@ -811,9 +848,11 @@ impl Results {
             whole_text(&report.outputs[*at].1, locale)
         });
         self.rows = match (self.item, held) {
-            (Some(Item::Rows(at)), _) => {
-                few_cells(&self.report, &self.report.tables[at]).and_then(|few| of(few, window, cx))
-            }
+            (Some(Item::Rows(at)), _) => self
+                .input_check()
+                .and_then(|check| check.cells(&self.report, locale))
+                .or_else(|| few_cells(&self.report, &self.report.tables[at]))
+                .and_then(|few| of(few, window, cx)),
             (_, Some((report, at))) => match &report.outputs[at].1 {
                 Value::Table(_) => of(Cells::Result(Arc::clone(&report), at), window, cx),
                 Value::ListText(texts) => {
@@ -1718,15 +1757,21 @@ impl Studio {
         let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
             return;
         };
-        if let Some(table) = results.open_table() {
+        if let Some(table) = results
+            .open_table()
+            .or_else(|| results.input_check().map(|check| check.output))
+        {
             let source = (results.identity, table);
-            self.save_result(
-                Arc::clone(&results.report),
-                source,
-                result_export::SaveAs::Csv(self.choices.separator.delimiter()),
-                window,
-                cx,
-            );
+            let delimiter = self.choices.separator.delimiter();
+            let format = if results.projected(self.plain_comparison, cx) {
+                let Some(view) = results.snapshot(self.plain_comparison, cx) else {
+                    return;
+                };
+                result_export::SaveAs::Visible(delimiter, view)
+            } else {
+                result_export::SaveAs::Csv(delimiter)
+            };
+            self.save_result(Arc::clone(&results.report), source, format, window, cx);
         }
     }
 

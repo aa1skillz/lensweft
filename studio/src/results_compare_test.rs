@@ -631,3 +631,169 @@ fn wide_comparison_headers_follow_the_full_view(app: &mut gpui::TestAppContext) 
         .unwrap();
     assert!(right >= full.right() - gpui::px(40.), "{right:?} {full:?}");
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn direct_copy_uses_only_visible_differences(app: &mut gpui::TestAppContext) {
+    let (_studio, cx) = window_of(
+        app,
+        "key,value\nA,đổi\nB,kept\nC,=1+1\n",
+        "key,value\nA,khác\nB,kept\n",
+    );
+    draw(cx);
+    for id in ["difference-kind-0", "copy-result"] {
+        let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        cx.simulate_click(at.center(), Default::default());
+        draw(cx);
+    }
+    let spoken = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(
+        spoken.contains("1 row copied.") && spoken.contains("matched by key, 1 row"),
+        "{spoken}"
+    );
+    let got = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(got.lines().next(), Some("key\ta\tb"));
+    assert!(
+        got.contains("đổi") && !got.contains("kept") && !got.contains("1+1"),
+        "{got:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn left_out_changes_language_and_copies_only_checked_rows(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let condition = rule("a", "Amount", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[condition], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nA,1100\nB,200\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let at = cx.debug_bounds("result-check").unwrap();
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+    let before = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    studio.update_in(cx, |s, w, c| {
+        s.locale = super::super::Locale::Vi;
+        s.results_change_language(w, c);
+    });
+    draw(cx);
+    let after = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(before.contains("Left out, 1 row"), "{before}");
+    let button = cx.debug_bounds("copy-result").unwrap();
+    cx.simulate_click(button.center(), Default::default());
+    draw(cx);
+    let text = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(
+        text.contains("Kiểm tra quy tắc") && text.contains("B\t200") && !text.contains("1100"),
+        "{text}"
+    );
+    assert!(
+        after.contains("Kiểm tra quy tắc") && !after.contains("Rule check"),
+        "{before} => {after}"
+    );
+}
+
+#[test]
+fn comparison_counts_empty_and_one_sided_outputs() {
+    for (a, b) in [("", ""), ("A,01\n", "A,1\n"), ("A,1\n", ""), ("", "A,1\n")] {
+        let (draft, report) = fixture(
+            &format!("key,value\n{a}"),
+            &format!("key,value\n{b}"),
+            vec![comparison("all")],
+        );
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let facts = capture(&draft, &report);
+        let f = &facts[&0];
+        assert_eq!(
+            (f.different, f.only_first, f.only_second),
+            (
+                usize::from(!a.is_empty() && !b.is_empty()),
+                usize::from(!a.is_empty() && b.is_empty()),
+                usize::from(a.is_empty() && !b.is_empty())
+            )
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn one_pair_speaks_a_space_and_a_tab(app: &mut gpui::TestAppContext) {
+    let (_studio, cx) = window_of(app, "key,value\nA,A B\n", "key,value\nA,A\tB\n");
+    draw(cx);
+    let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(words.contains("space against tab"), "{words}");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn compare_scroll_and_switch_on_one_thousand_by_thirty(app: &mut gpui::TestAppContext) {
+    let mut node = comparison("all");
+    let values = &mut node["inputs"]["options"]["value"]["value"]["values"];
+    let mut header = vec!["key".to_owned()];
+    let mut row = vec!["0002".to_owned()];
+    let mut pairs = Vec::new();
+    for i in 2..16 {
+        let mut pair = values[0].clone();
+        let name = format!("Remaining balance after payment {i}");
+        for side in ["left", "right"] {
+            pair[side]["column_id"] = json!(format!("column_p_{i:016x}:{name}"));
+            pair[format!("{side}_name")] = json!(format!("{side} {i}"));
+        }
+        pair["label"] = json!(name);
+        pairs.push(pair);
+        header.push(name);
+        row.push(i.to_string());
+    }
+    *values = json!(pairs);
+
+    let mut a = header.join(",") + "\n";
+    let mut b = a.clone();
+    for i in 0..1000 {
+        row[0] = format!("key{i}");
+        row[1] = "2".into();
+        a += &(row.join(",") + "\n");
+        if i % 2 == 0 {
+            row[1] = "3".into();
+        }
+        b += &(row.join(",") + "\n");
+    }
+    let (draft, report) = fixture(&a, &b, vec![node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let Value::Table(t) = &report.outputs[0].1 else {
+        panic!()
+    };
+    assert_eq!((t.rows().len(), t.columns().len()), (1000, 30));
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let start = std::time::Instant::now();
+    studio.update(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .differences()
+            .unwrap()
+            .scroll_to(900, c)
+    });
+    draw(cx);
+    let scroll = start.elapsed();
+    let at = cx.debug_bounds("difference-kind-0").unwrap();
+    let start = std::time::Instant::now();
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+    let elapsed = start.elapsed();
+    assert_eq!(
+        studio.read_with(cx, |s, c| s
+            .results
+            .as_ref()
+            .unwrap()
+            .differences()
+            .unwrap()
+            .visible_count(c)),
+        500
+    );
+    eprintln!("1000 x 30, three frames per action: scroll {scroll:?}, filter {elapsed:?}");
+}

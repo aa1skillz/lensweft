@@ -33,6 +33,7 @@ const MARK: f32 = 7.;
 const TWO_LINES: f32 = 46.;
 
 /// Where the cells are. A large table is never copied for the screen.
+#[derive(Clone)]
 pub enum Cells {
     Table(Arc<DataTable>),
     /// The table at this place in the results of a run.
@@ -70,8 +71,22 @@ impl Cells {
     fn whole_numbers(&self) -> Vec<bool> {
         let columns = self.table().into_iter().flat_map(DataTable::columns);
         columns
-            .map(|column| column.ty == lensweft_editor::Scalar::Integer)
+            .enumerate()
+            .map(|(at, column)| {
+                column.ty == lensweft_editor::Scalar::Integer && self.whole_column(at)
+            })
             .collect()
+    }
+
+    // A decimal point can be the grouping mark in the reader's language.
+    // Never mix grouped integers and verbatim decimals in the same column.
+    fn whole_column(&self, at: usize) -> bool {
+        (0..self.count()).all(|row| {
+            self.row(row).get(at).is_some_and(|cell| {
+                let digits = cell.strip_prefix('-').unwrap_or(cell);
+                !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+            })
+        })
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -304,9 +319,6 @@ impl Grid {
     fn shown(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
         let cell = self.raw(row, column);
         match self.counts.get(column) {
-            _ if self.measure.is_some_and(|(at, _)| at == column) => {
-                self.locale.grouped(cell).into()
-            }
             Some(true) => self.locale.grouped(cell).into(),
             _ => cell.into(),
         }
@@ -592,6 +604,12 @@ impl RowsView {
             let grid = table.delegate_mut();
             grid.reader = Some(source);
             // This comes only from a verified, complete filter preview.
+            if let Some(at) = measure
+                && grid.cells.whole_column(at)
+            {
+                grid.counts.resize(grid.names.len(), false);
+                grid.counts[at] = true;
+            }
             grid.measure = measure.and_then(|at| {
                 let mut max = 0f32;
                 for row in 0..grid.cells.count() {
@@ -697,6 +715,43 @@ impl RowsView {
     }
 
     /// The head of a list, which has one column and no name of its own.
+    pub(crate) fn replace_check(&self, cells: Cells, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            grid.names = cells
+                .names()
+                .into_iter()
+                .map(|n| one_line(n).into())
+                .collect();
+            grid.cells = cells;
+            table.refresh(cx);
+        });
+    }
+
+    pub(crate) fn visible_count(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().rows_count(cx)
+    }
+    pub(crate) fn sorted(&self, cx: &App) -> bool {
+        self.table.read(cx).delegate().rows.is_some()
+    }
+    pub(crate) fn snapshot(
+        &self,
+        cx: &App,
+    ) -> (
+        Vec<String>,
+        impl ExactSizeIterator<Item = Vec<String>> + Send + use<>,
+    ) {
+        let grid = self.table.read(cx).delegate();
+        let cells = grid.cells.clone();
+        let order = grid.rows.clone();
+        let names = cells.names().into_iter().map(str::to_owned).collect();
+        (
+            names,
+            (0..grid.rows_count(cx))
+                .map(move |row| cells.row(order.as_ref().map_or(row, |v| v[row])).to_vec()),
+        )
+    }
+
     pub(crate) fn rename(&self, name: &str, cx: &mut App) {
         self.table.update(cx, |table, cx| {
             let grid = table.delegate_mut();
@@ -787,6 +842,26 @@ impl RowsView {
 #[cfg(test)]
 mod tests {
     use super::{Locale, cell_words, is_number, number_columns, outer_spaces};
+
+    #[test]
+    fn distinct_plain_numbers_remain_distinct_in_both_languages() {
+        for locale in [Locale::En, Locale::Vi] {
+            for other in ["1.250", "1,250", "1251", "code", "-1.250", "1 250"] {
+                let cells = Cells::Few {
+                    names: vec!["Amount".into()],
+                    rows: vec![vec!["1250".into()], vec![other.into()]],
+                };
+                let mut grid = Grid::new(cells, None, locale);
+                grid.measure = Some((0, 1251.));
+                grid.counts = vec![grid.cells.whole_column(0)];
+                assert_ne!(grid.shown(0, 0), grid.shown(1, 0));
+                if other != "1251" {
+                    assert_eq!(grid.shown(0, 0), "1250");
+                    assert_eq!(grid.shown(1, 0), other);
+                }
+            }
+        }
+    }
 
     #[test]
     fn shortened_cells_are_marked_visually_and_for_accessibility() {
