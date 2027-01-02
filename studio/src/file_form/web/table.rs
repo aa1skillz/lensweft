@@ -383,7 +383,13 @@ impl Form {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(say("Keep", "Giữ lại"))
+                    // The hosted form already separates rows by 9 px.
+                    .pt(px(7.))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(say("Keep", "Giữ lại")),
+                    )
                     .child(parts.caption(say("First row of the sample", "Dòng đầu của mẫu"))),
             );
         }
