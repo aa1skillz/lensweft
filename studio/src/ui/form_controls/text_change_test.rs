@@ -369,6 +369,28 @@ fn mounted_wave(app: &mut TestAppContext) {
                 }
             }
         }
+        if name == "both" && out.is_none() {
+            cx.update(|w, c| {
+                let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                w.focus(&f.rows[0].focus, c);
+            });
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(cx.debug_bounds("dropdown-menu").is_some());
+            cx.simulate_keystrokes("home enter");
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                assert_eq!(f.rows[0].selected().map(|(id, _)| id.as_str()), Some("u"));
+            });
+        }
         if let Some(dir) = &out {
             if matches!(name, "if" | "compose") {
                 cx.update(|w, c| w.blur(c));

@@ -119,6 +119,7 @@ impl Instrument<'_, '_> {
                     form,
                     i,
                     Studio::data_button(button_base(t, ("boolean-data", i)), t, locale)
+                        .when(form.list_is_open(i), |d| d.track_focus(&row.focus))
                         .debug_selector(move || format!("logic-data-{i}")),
                     offered,
                     cx,

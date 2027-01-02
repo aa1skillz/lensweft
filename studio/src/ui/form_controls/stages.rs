@@ -793,7 +793,10 @@ pub(super) fn segments(
     Some(
         div()
             .id(("binding-signs", at))
-            .track_focus(&op.focus)
+            // While the data menu is open its trigger receives the choice.
+            .when(!(logic && form.list_is_open(at)), |d| {
+                d.track_focus(&op.focus)
+            })
             .rounded_md()
             .border_1()
             .border_color(gpui::transparent_black())
@@ -805,6 +808,7 @@ pub(super) fn segments(
                 let focus = op.focus.clone();
                 let current = op.index.saturating_sub(1);
                 let count = titles.len();
+                let has_data = logic && !op.choices.is_empty();
                 move |s, event: &gpui::KeyDownEvent, w, c| {
                     if !focus.contains_focused(w, c)
                         || event.keystroke.modifiers != gpui::Modifiers::default()
@@ -812,6 +816,14 @@ pub(super) fn segments(
                         return;
                     }
                     let index = match event.keystroke.key.as_str() {
+                        "enter" if has_data => {
+                            c.stop_propagation();
+                            w.prevent_default();
+                            if !event.is_held {
+                                s.open_field_list(at, true, w, c);
+                            }
+                            return;
+                        }
                         "left" | "up" => (current + count - 1) % count,
                         "right" | "down" => (current + 1) % count,
                         "space" => current,
