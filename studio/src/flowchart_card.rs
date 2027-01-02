@@ -1,8 +1,8 @@
 //! What a step card on the canvas says about its state, in two channels that
 //! never borrow from each other. The outline and the ground say what the user
 //! does: selected, pointed at, focused. One small mark says what a run did,
-//! with its word on hover. Only the step where a run ended badly has a tint on
-//! its ground, so the selection stays the one outline.
+//! with its word on hover. A wider halo follows the active step. An unsuccessful
+//! ending leaves an inner frame so that selection remains independently visible.
 use super::*;
 use crate::style::Family;
 
@@ -91,7 +91,28 @@ pub(super) fn state(
     theme: Theme,
 ) -> Stateful<Div> {
     let detailed = flowchart_paint::show_detail(zoom);
+    let running = mark.is_some_and(|m| m.kind == "node" && matches!(m.glyph.0, Icon::Start));
     card.when(selected, |card| card.child(selection(step, zoom, theme)))
+        .when(running, |card| {
+            let selector = format!("flowchart-running-{step}");
+            card.bg(rgb(tinted(theme.node, theme.accent))).child(
+                div()
+                    .absolute()
+                    .debug_selector(move || selector)
+                    .inset(px(-3.))
+                    .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 3.))
+                    .border(px(3.))
+                    .border_color(rgb(theme.accent))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(-9.))
+                            .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 9.))
+                            .border(px(6.))
+                            .border_color(gpui::rgba((theme.accent << 8) | 0x32)),
+                    ),
+            )
+        })
         .when_some(mark, |card, mark| {
             let card = card.when(matches!(mark.glyph.0, Icon::Pause), |card| {
                 let selector = format!("flowchart-next-{step}");
@@ -111,8 +132,7 @@ pub(super) fn state(
             })
             .child(
                 mark.view(step, zoom.clamp(0.75, 1.), theme)
-                    // Below the number of the step.
-                    .when(detailed, |mark| mark.bottom(px(8. * zoom))),
+                    .when(detailed, |mark| mark.top(px(10. * zoom))),
             )
         })
 }
@@ -221,7 +241,7 @@ pub(super) fn data_pill(words: String, family: Family, zoom: f32, theme: Theme) 
             .absolute()
             .debug_selector(|| "flowchart-data-pill".into())
             .left(px(10. * zoom))
-            .top(px(-9.))
+            .top(px(-22.))
             .max_w(gpui::relative(0.85))
             .h(px(18.))
             .px(px(7.))

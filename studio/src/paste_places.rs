@@ -312,8 +312,7 @@ impl Studio {
         let (Some(draft), Some(placing)) = (self.document.editable(), &mut self.placing) else {
             return false;
         };
-        let across = draft.view == View::Flowchart
-            && draft.editor().orientation() == Orientation::Horizontal;
+        let across = draft.view == View::Flowchart && draft.direction() == Orientation::Horizontal;
         let pressed = event.keystroke.key.as_str();
         let (along, later) = match pressed {
             "enter" | "space" => {

@@ -46,7 +46,6 @@ struct Measure {
 }
 
 const CARD: f32 = 216.;
-const HALF: f32 = 30.;
 /// Between two rows: half above the line across, half under it. The
 /// name of a first lane has its room in the lower half at any zoom.
 const BETWEEN: f32 = 72.;
@@ -96,7 +95,14 @@ impl<'a> Graph<'a> {
             Kind::Slot(root.target(0)),
         );
         graph.down(down, first);
-        let mut end = graph.row_steps(&root, None, (left, right), first + HALF, &measures, 0.);
+        let mut end = graph.row_steps(
+            &root,
+            None,
+            (left, right),
+            first + graph.card_height() / 2.,
+            &measures,
+            0.,
+        );
         let slot = root.target(root.nodes.len());
         let words = Self::LAST_LEAD_ACROSS + Self::LAST_WORDS + 16.;
         if end.p + words + long > right {
@@ -141,7 +147,7 @@ impl<'a> Graph<'a> {
         let mut at = End {
             p: from.unwrap_or(left),
             c,
-            bottom: c + HALF,
+            bottom: c + self.card_height() / 2.,
             reach: from.unwrap_or(left),
             leave: Leave::Card,
         };
@@ -184,7 +190,13 @@ impl<'a> Graph<'a> {
                 Some((block, length, true)) => {
                     next = index + length;
                     let steps = &steps.nodes[index..next];
-                    self.push(at.p, at.c, CARD, 2. * HALF, Kind::Block(steps, block));
+                    self.push(
+                        at.p,
+                        at.c,
+                        CARD,
+                        self.card_height(),
+                        Kind::Block(steps, block),
+                    );
                     at.p += CARD;
                     at.leave = Leave::Card;
                     at.reach = at.reach.max(at.p);
@@ -199,7 +211,13 @@ impl<'a> Graph<'a> {
                 None => {}
             }
             let card = at.p;
-            self.push(card, at.c, CARD, 2. * HALF, Kind::Node(node, steps.name()));
+            self.push(
+                card,
+                at.c,
+                CARD,
+                self.card_height(),
+                Kind::Node(node, steps.name()),
+            );
             at.p += CARD;
             at.leave = Leave::Card;
             self.source = Some(node);
@@ -219,7 +237,9 @@ impl<'a> Graph<'a> {
                 let limit = right - Self::GAP - TAIL;
                 let one = self.lane(&lanes[0], fork, limit, at.c, measures, following);
                 let one_source = self.source.replace(node);
-                let low = one.bottom + LANES.max(Self::headroom(lanes[1].nodes, measures)) + HALF;
+                let low = one.bottom
+                    + LANES.max(Self::headroom(lanes[1].nodes, measures))
+                    + self.card_height() / 2.;
                 self.arm = outer;
                 self.enter(steps.branch(id, second.branch, second.nodes));
                 self.line(fork, at.c, fork, low);
@@ -263,7 +283,7 @@ impl<'a> Graph<'a> {
                 let outer = self.arm;
                 self.enter(steps.branch(id, Branch::Body, body.nodes));
                 self.branch_label(start, at.c, LOOP_CAPTION);
-                let top = at.c + HALF;
+                let top = at.c + self.card_height() / 2.;
                 let inner = self.lane(
                     &body,
                     start,
@@ -290,10 +310,10 @@ impl<'a> Graph<'a> {
                 let under = self.frame(ground, Under::Inside(node));
                 // Clear the body's first row, including any nested exits.
                 let exit = turn + ASIDE;
-                let above = at.c - HALF - (measure.headroom - EXIT_HEADROOM);
+                let above = at.c - self.card_height() / 2. - (measure.headroom - EXIT_HEADROOM);
                 // The line from the preceding row enters the top centre.
                 let out = middle + CARD / 4.;
-                self.line(out, at.c - HALF, out, above);
+                self.line(out, at.c - self.card_height() / 2., out, above);
                 self.line(out, above, exit, above);
                 self.line(exit, above, exit, inner.c);
                 self.branch_label(exit, above, LOOP_EXIT_CAPTION);
@@ -332,11 +352,11 @@ impl<'a> Graph<'a> {
             at.p += Self::GAP;
             self.arrow(at.p, at.c);
         }
-        self.push(at.p, at.c, CARD, 2. * HALF, Kind::Ghost);
+        self.push(at.p, at.c, CARD, self.card_height(), Kind::Ghost);
         at.p += CARD;
         at.leave = Leave::Card;
         at.reach = at.reach.max(at.p);
-        at.bottom = at.bottom.max(at.c + HALF);
+        at.bottom = at.bottom.max(at.c + self.card_height() / 2.);
     }
 
     fn end_block(&mut self, block: folds::Open, at: &mut End<'a>) {
@@ -400,8 +420,8 @@ impl<'a> Graph<'a> {
         self.down(x, top);
         *at = End {
             p: left,
-            c: top + HALF,
-            bottom: top + 2. * HALF,
+            c: top + self.card_height() / 2.,
+            bottom: top + self.card_height(),
             reach: at.reach,
             leave: Leave::Card,
         };
@@ -420,7 +440,7 @@ impl<'a> Graph<'a> {
     fn leave(&mut self, at: &mut End<'a>, left: f32) -> (f32, f32) {
         let x = self.leaves_at(at);
         let start = match at.leave {
-            Leave::Card => at.c + HALF,
+            Leave::Card => at.c + self.card_height() / 2.,
             Leave::Loop => {
                 self.line(at.p, at.c, x, at.c);
                 at.c
@@ -446,6 +466,7 @@ impl<'a> Graph<'a> {
         self.line(x, start, x, between);
         if x != middle {
             self.line(x, between, middle, between);
+            self.segments.last_mut().unwrap().between_rows = true;
         }
         at.reach = at.reach.max(x + Self::PLACE / 2.);
         (middle, start)
@@ -723,6 +744,29 @@ mod tests {
     }
 
     #[test]
+    fn canvas_direction_values_leave_all_insertion_targets_clear() {
+        let sample = Draft::sample();
+        let mut folds = Folds::new(Default::default(), vec![]);
+        folds.values = true;
+        let folds = Rc::new(folds);
+        let original = Graph::new(sample.root(), Orientation::Vertical);
+        for mut graph in [
+            Graph::folded(sample.root(), Orientation::Vertical, folds.clone()),
+            Graph::folded(sample.root(), Orientation::Horizontal, folds.clone()),
+            Graph::rows(sample.root(), 820., folds),
+        ] {
+            graph.add_margin([21., 42., 18., 12.]);
+            assert_eq!(order(&graph), order(&original));
+            assert_clear("with values", &graph);
+            for item in &graph.items {
+                if matches!(item.kind, Kind::Node(..)) {
+                    assert_eq!(item.size.1, 104.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_line_to_the_next_row_takes_the_short_way() {
         // One card in a row: straight down, with no line beside the cards.
         let draft = draft(logs("s", 6));
@@ -752,6 +796,49 @@ mod tests {
             let line = Graph::new(draft.root(), Orientation::Horizontal);
             assert!(rows.size.1 > line.size.1);
         }
+    }
+
+    #[test]
+    fn a_final_loop_on_the_upper_arm_leaves_by_its_own_rail() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let each = Node::ForEach {
+            id: id("each"),
+            items: id("parts"),
+            item: id("part"),
+            cells: vec![],
+            body: logs("log", 2),
+        };
+        let vars = [("parts", Scalar::List), ("part", Scalar::Text)]
+            .into_iter()
+            .map(|(key, ty)| Variable {
+                id: id(key),
+                name: key.into(),
+                ty,
+                scope: Scope::Local,
+            })
+            .collect();
+        let body = vec![split(), check("check", vec![each], logs("other", 1))];
+        let doc = WorkflowDocument::with_variables(id("loop"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Across", EditorSession::new(doc)));
+        let graph = Graph::new(draft.root(), Orientation::Horizontal);
+        let exit = graph
+            .items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Branch(LOOP_EXIT_CAPTION)))
+            .unwrap();
+        let gap = graph
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind, Kind::Slot(t) if t.key() == "insert/check/then/each"))
+            .unwrap();
+        assert_eq!(gap.origin.1 + gap.size.1 / 2., exit.origin.1);
+        assert!(
+            graph
+                .segments
+                .iter()
+                .all(|s| s.from.0 != exit.origin.0 || s.from.1 == s.to.1)
+        );
+        assert_clear("loop at join", &graph);
     }
 
     #[test]

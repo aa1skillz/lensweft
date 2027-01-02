@@ -13,6 +13,8 @@ pub(super) mod icons;
 #[path = "library/live_status.rs"]
 mod live_status;
 pub(super) use live_status::polite;
+#[path = "library/landing.rs"]
+pub(super) mod landing;
 #[path = "library/panel.rs"]
 mod panel;
 #[path = "library/run_support.rs"]

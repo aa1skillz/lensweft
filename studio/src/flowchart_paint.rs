@@ -6,7 +6,7 @@ pub(super) type Line = ((f32, f32), (f32, f32));
 /// The tip and the two corners behind it.
 pub(super) type ArrowHead = [(f32, f32); 3];
 
-pub(super) const WIRE_DIPS: f32 = 2.;
+pub(super) const WIRE_DIPS: f32 = 1.5;
 const MIN_JOIN_DIPS: f32 = 6.;
 pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 
@@ -119,7 +119,7 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
 
 /// The least size of a target on the canvas.
 const TARGET: f32 = 28.;
-const RING_DIPS: f32 = 8.;
+
 const PLUS_DIPS: f32 = 24.;
 /// How long the outline of a step to come is.
 const PREVIEW: f32 = 180.;
@@ -176,12 +176,10 @@ pub(super) fn outline(
     })
 }
 
-/// A place for a new step: a small ring on the line, and a plus when the
-/// pointer or the keyboard is there or something is being dragged. Far out the
-/// rings go and only the last place stays, as a plus.
+/// Keep every gap hittable. Show the plus only when it can guide an action.
 pub(super) fn gap(
     focus: gpui::FocusHandle,
-    ink: u32,
+    _ink: u32,
     zoom: f32,
     (last, preview): (bool, Option<lensweft_editor::Orientation>),
     theme: super::Theme,
@@ -195,12 +193,12 @@ pub(super) fn gap(
                 || hitbox.is_hovered(window)
                 || (focus.is_focused(window) && window.last_input_was_keyboard())
                 || cx.has_active_drag();
-            if !near && !show_detail(zoom) {
+            if !near {
                 #[cfg(test)]
                 record_gap(None);
                 return;
             }
-            let side = if near { PLUS_DIPS } else { RING_DIPS };
+            let side = PLUS_DIPS;
             #[cfg(test)]
             record_gap(Some(side));
             let centered = |w: f32, h: f32| {
@@ -224,13 +222,13 @@ pub(super) fn gap(
                 );
                 window.paint_quad(quad);
             }
-            let outline = if near { theme.control_outline } else { ink };
+            let outline = theme.control_outline;
             // Where a drop would land, the ground of the target itself shows.
             if !(cx.has_active_drag() && hitbox.is_hovered(window)) {
                 window.paint_quad(
                     fill(centered(side, side), rgb(theme.node))
                         .corner_radii(px(side / 2.))
-                        .border_widths(px(if near { 1. } else { 2. }))
+                        .border_widths(px(1.))
                         .border_color(rgb(outline)),
                 );
             }
@@ -435,6 +433,7 @@ pub(super) fn join_port(x: f32, y: f32, width: f32, height: f32) -> PaintBox {
 pub(super) struct Ink {
     pub(super) color: u32,
     pub(super) passed: bool,
+    pub(super) between_rows: bool,
 }
 
 impl From<u32> for Ink {
@@ -442,6 +441,7 @@ impl From<u32> for Ink {
         Self {
             color,
             passed: false,
+            between_rows: false,
         }
     }
 }
@@ -492,13 +492,14 @@ pub(super) fn intersects_clip(
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PaintCounts {
+    pub(super) built: usize,
     pub(super) total: usize,
     pub(super) submitted: usize,
 }
 
 #[cfg(test)]
 thread_local! {
-    static LAST_PAINT: std::cell::Cell<PaintCounts> = const { std::cell::Cell::new(PaintCounts { total: 0, submitted: 0 }) };
+    static LAST_PAINT: std::cell::Cell<PaintCounts> = const { std::cell::Cell::new(PaintCounts { total: 0, submitted: 0, built:0 }) };
 }
 
 #[cfg(test)]
@@ -641,9 +642,9 @@ mod tests {
         assert_eq!(
             vertical,
             PaintBox {
-                x: 11.25,
+                x: 11.5,
                 y: 20.,
-                width: 2.,
+                width: 1.5,
                 height: 60.,
             }
         );
@@ -654,19 +655,19 @@ mod tests {
             horizontal,
             PaintBox {
                 x: 5.,
-                y: 9.75,
+                y: 10.,
                 width: 30.,
-                height: 2.,
+                height: 1.5,
             }
         );
         let degenerate = connector_quad((1., 4.), (1., 4.));
         assert_eq!(
             degenerate,
             PaintBox {
-                x: 0.,
-                y: 3.,
-                width: 2.,
-                height: 2.,
+                x: 0.25,
+                y: 3.25,
+                width: 1.5,
+                height: 1.5,
             }
         );
     }

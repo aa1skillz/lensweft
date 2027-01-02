@@ -15,6 +15,8 @@ pub(super) struct Choices {
     pub(super) threads: Threads,
     /// Left to right, all steps stand on one line and not in rows.
     pub(super) one_line: bool,
+    /// Most recently chosen canvas directions, by workflow, newest first.
+    directions: Vec<(String, bool)>,
     /// The height that the user gave the results under the workflow. None: as
     /// high as the rows need.
     pub(super) sheet: Option<u16>,
@@ -30,6 +32,7 @@ impl Default for Choices {
             numbers: true,
             threads: Threads::Chosen,
             one_line: false,
+            directions: Vec::new(),
             sheet: None,
             separator: Separator::Comma,
             closed: Vec::new(),
@@ -108,6 +111,28 @@ fn group_code(group: Group) -> String {
 }
 
 impl Choices {
+    const RECENT: usize = 64;
+
+    pub(super) fn direction(&self, workflow: &str) -> Option<Orientation> {
+        let (_, across) = self.directions.iter().find(|(key, _)| key == workflow)?;
+        Some(if *across {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        })
+    }
+
+    pub(super) fn forget_direction(&mut self, workflow: &str) {
+        self.directions.retain(|(key, _)| key != workflow);
+    }
+
+    pub(super) fn remember_direction(&mut self, workflow: String, direction: Orientation) {
+        self.forget_direction(&workflow);
+        self.directions
+            .insert(0, (workflow, direction == Orientation::Horizontal));
+        self.directions.truncate(Self::RECENT);
+    }
+
     /// A value that says nothing here is left at its default.
     pub(super) fn read(data: &Value) -> Self {
         let view = &data[VIEW];
@@ -121,6 +146,13 @@ impl Choices {
             choices.threads = known;
         }
         choices.one_line = view["one_line"].as_bool().unwrap_or(false);
+        choices.directions = view["canvas_directions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(Self::RECENT)
+            .filter_map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_bool()?)))
+            .collect();
         let height = view["results_height"].as_u64();
         choices.sheet = height.and_then(|height| u16::try_from(height).ok());
         let separator = view["csv_separator"].as_str();
@@ -142,6 +174,7 @@ impl Choices {
             "step_numbers": self.numbers,
             "data_threads": self.threads.code(),
             "one_line": self.one_line,
+            "canvas_directions": self.directions,
             "results_height": self.sheet,
             "csv_separator": self.separator.code(),
             "closed_groups": closed,
@@ -159,6 +192,7 @@ mod tests {
             numbers: false,
             threads: Threads::None,
             one_line: true,
+            directions: vec![("orders".into(), true)],
             sheet: Some(312),
             separator: Separator::Semicolon,
             closed: vec![Group::Excel, Group::Data],

@@ -491,7 +491,7 @@ impl Studio {
                     .h(px(high))
                     .min_w_0()
                     .children(self.sheet_threads(open, theme))
-                    .child(self.results_head(open, width, theme, cx))
+                    .child(self.results_head(open, width, shell, theme, cx))
                     .when(drawn, |sheet| {
                         sheet.child(self.results_body(width, theme, cx))
                     }),
@@ -530,6 +530,7 @@ impl Studio {
         &self,
         open: bool,
         width: f32,
+        shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -548,11 +549,7 @@ impl Studio {
             .h(px(m::RESULTS_BAR as f32))
             .pl(px(results::INSET))
             .pr(px(4.));
-        let Some(results) = self
-            .results
-            .as_ref()
-            .filter(|results| results.page != results::Page::Earlier || !open)
-        else {
+        let Some(results) = self.results.as_ref() else {
             // Nothing ran yet, or only runs of another day can be looked at.
             let can = self.results_can_open();
             let words = match (open, can) {
@@ -586,13 +583,6 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(words),
                 );
-            // From the list of runs back to what the last one gave.
-            use results::results_menu::SheetMenu;
-            let line = line.children(
-                { self.results.as_ref().filter(|_| open) }.and_then(|results| {
-                    self.sheet_menu(results, SheetMenu::View, width, theme, cx)
-                }),
-            );
             return if can {
                 self.results_press(line, open, name.into(), theme, cx)
             } else {
@@ -600,7 +590,30 @@ impl Studio {
             };
         };
         let spoken = format!("{}. {}", results.answer(locale), results.heading(locale));
-        let line = line.child(self.run_outcome(results, open, width, theme, cx));
+        let timeline = self.strip_width(shell).is_some()
+            && self
+                .results_summary()
+                .is_some_and(|summary| summary.has_marks());
+        let line = line
+            .when(open, |line| {
+                line.child(self.result_tabs(
+                    results,
+                    !timeline && !self.canvas_run_active(),
+                    theme,
+                    cx,
+                ))
+            })
+            .map(|line| {
+                if open
+                    && !self.canvas_run_active()
+                    && (results.page == results::Page::Earlier
+                        || results.status() != in_memory_run::ExecutionStatus::Succeeded)
+                {
+                    line.child(div().flex_1())
+                } else {
+                    line.child(self.run_outcome(results, open, width, theme, cx))
+                }
+            });
         let line = line.when(open, |line| {
             use results::results_menu::SheetMenu;
             let output = results.page == results::Page::Results;
@@ -611,8 +624,8 @@ impl Studio {
                     || self.result_export.active.is_some()))
             .then(|| self.sheet_menu(results, SheetMenu::Export, width, theme, cx))
             .flatten();
-            line.children(self.sheet_menu(results, SheetMenu::View, width, theme, cx))
-                .children(save)
+            line.children(save)
+                .children(self.sheet_menu(results, SheetMenu::View, width, theme, cx))
                 .children(self.full_view_button(results, theme, cx))
         });
         self.results_press(line, open, spoken, theme, cx)

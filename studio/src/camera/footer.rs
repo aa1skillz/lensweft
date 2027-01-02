@@ -1,4 +1,4 @@
-//! The controls of the camera: one row in the lower right corner, whatever
+//! The controls of the camera: one row in the lower left corner, whatever
 //! panel is open. No camera or document mutations.
 use super::*;
 
@@ -10,7 +10,6 @@ pub(super) const GAP: f32 = 8.;
 pub(super) struct Footer {
     pub(super) cell: f32,
     pub(super) percent: f32,
-    pub(super) chevron: bool,
     /// How much of the text size is left for the percentage.
     pub(super) text: f32,
 }
@@ -25,34 +24,26 @@ impl Footer {
     /// button until nothing else would fit, then it stops growing.
     pub(super) fn measure(pane: f32, text: f32) -> Self {
         // The least target is 28 DIP, in the narrowest canvas too.
-        let (cell, least) = if pane < 320. { (28., 46.) } else { (32., 54.) };
+        let (cell, least) = (28., 46.);
         let mut footer = Self {
             cell,
             percent: 0.,
-            chevron: false,
             text: 1.,
         };
         let most = (pane - footer.width(Self::EXTRA)).max(least);
-        // Prefer the full number to a chevron on a narrow canvas.
-        let with_chevron = text + Self::ROOM + metrics::GLYPH + metrics::SPACE_4;
-        footer.chevron = with_chevron <= most;
-        if footer.chevron {
-            footer.percent = with_chevron.max(least);
-        } else {
-            footer.percent = (text + Self::ROOM).clamp(least, most);
-            footer.text = ((footer.percent - Self::ROOM) / text).min(1.);
-        }
+        footer.percent = (text + Self::ROOM).clamp(least, most);
+        footer.text = ((footer.percent - Self::ROOM) / text).min(1.);
         footer
     }
 
-    /// Both groups with `extra` buttons beside Layout, their outlines, and the
+    /// Direction and percentage with `extra` contextual buttons and the
     /// room to the edges of the canvas.
     pub(super) fn width(&self, extra: usize) -> f32 {
         (3 + extra) as f32 * self.cell + self.percent + 4. + GAP + 2. * metrics::SPACE_8
     }
 }
 
-/// The two groups share one surface.
+/// Each group occupies its own place in the row.
 pub(super) fn group() -> Div {
     div().relative().flex().flex_none().items_center()
 }
@@ -101,7 +92,7 @@ mod tests {
             let f = Footer::measure(pane, text);
             assert!(f.cell >= 28.);
             assert!(f.width(Footer::EXTRA) <= pane, "{pane} {text}");
-            // The text never reaches over minus and plus.
+            // The text stays inside its target.
             assert!(text * f.text + 4. <= f.percent, "{pane} {text}");
         }
         assert_eq!(Footer::measure(242., 32.).text, 1.);

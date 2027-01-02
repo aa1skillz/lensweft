@@ -55,6 +55,7 @@ impl Studio {
             .locale
             .label(Msg::Source("No step chosen", "Chưa chọn bước nào"));
         div()
+            .pt(px(6.))
             .min_w_0()
             .child(
                 div()

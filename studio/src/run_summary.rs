@@ -126,7 +126,7 @@ impl TerminalMark {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
             Self::Caught => (Icon::Warning, theme.warning),
-            Self::Raised => (Icon::Warning, theme.warning),
+            Self::Raised => (Icon::Warning, theme.danger),
             Self::Rejected => (Icon::CannotRun, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
         }
@@ -430,6 +430,15 @@ impl Summary {
             .iter()
             .find(|step| matches!(step.state, State::Failed))
             .map(|step| &step.id)
+    }
+
+    pub(in crate::studio) fn has_marks(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step.state,
+                State::Completed | State::Caught | State::Failed | State::Raised | State::Rejected
+            )
+        })
     }
 
     pub(in crate::studio) fn terminal_mark(&self, node: &Id) -> Option<TerminalMark> {

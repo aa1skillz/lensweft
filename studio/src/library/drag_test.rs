@@ -187,7 +187,10 @@ fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
         cx.simulate_mouse_up(end, button, Default::default());
         cx.update(|_, app| {
             let state = studio.read(app);
-            assert!(!app.has_active_drag() && state.no_open_form(), "{cancel}");
+            assert!(
+                !app.has_active_drag() && state.no_open_form() && state.landing.is_none(),
+                "{cancel}"
+            );
             assert!(!state.document.editable().unwrap().is_dirty());
         });
     }
@@ -247,4 +250,74 @@ fn control_leaf_library_drag_checks_the_drop_slot_and_inserts_stop_once(cx: &mut
         assert_eq!(next.slot.left, draft.selected);
         assert!(next.key().starts_with("insert/intake_valid/else/stop_"));
     });
+}
+
+#[gpui::test]
+fn drag_preview_opens_a_card_between_steps_and_accepts_the_same_gap(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let key = "insert/intake";
+    let distance = |cx: &VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let a = controls["node-intake"].bounds.get().center();
+            let b = controls["node-intake_valid"].bounds.get().center();
+            (b.x - a.x).abs() + (b.y - a.y).abs()
+        })
+    };
+    let before = distance(cx);
+    let at = drag(&studio, cx, "system.log", key);
+    cx.run_until_parked();
+    cx.update(|w, c| w.draw(c).clear(c));
+    let card = cx.debug_bounds("action-landing").expect("a reserved card");
+    assert!(distance(cx) > before + px(20.));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.landing.as_ref().unwrap().target.key(), key);
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+    });
+    cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
+    for i in 1..=24 {
+        let mouse = at + (card.center() - at) * (i as f32 / 24.);
+        cx.simulate_mouse_move(mouse, MouseButton::Left, Default::default());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.landing
+                    .as_ref()
+                    .expect("continuous drop area")
+                    .target
+                    .key(),
+                key
+            );
+        });
+    }
+    cx.simulate_mouse_up(card.center(), MouseButton::Left, Default::default());
+    studio.read_with(cx, |s, _| {
+        assert!(s.landing.is_none());
+        assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+    });
+    cx.simulate_keystrokes("x enter");
+    studio.read_with(cx,|s,_|{
+        let draft=s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(),1);
+        assert!(matches!(&draft.document().body()[1],Node::Action {action,..} if action.id()=="system.log"));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(draft.document().body(), Draft::sample().document().body());
+    });
+}
+#[gpui::test]
+fn drag_preview_retires_the_old_anchor_on_scroll(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let at = drag(&studio, cx, "system.log", "insert/intake");
+    assert!(studio.read_with(cx, |s, _| s.landing.is_some()));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| s.landing.is_none()));
 }

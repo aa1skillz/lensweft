@@ -78,7 +78,7 @@ use filter::Filter;
 use formula::Calculation;
 pub(super) use formula::holds_formula;
 use group::Group;
-pub(super) use in_words::in_words;
+pub(super) use in_words::{in_words, value_words};
 use join::Join;
 pub(super) use join::{
     PairPart,
@@ -95,6 +95,7 @@ use script::Script;
 pub(super) use script::{holds_script, kind_words as script_kind_words};
 use shape::Shape;
 use sort::Sort;
+pub(super) use sort::way_words;
 use view::REMOVE;
 
 const CHOOSE_COLUMN: Msg = Msg::Source("Choose a column", "Chọn cột");

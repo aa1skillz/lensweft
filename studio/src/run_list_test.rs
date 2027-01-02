@@ -325,6 +325,15 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         settle(cx);
         crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
         look(&studio, cx);
+        assert!(cx.debug_bounds("result-page-2").is_some());
+        for (key, page) in [
+            ("right", results::Page::Results),
+            ("left", results::Page::Earlier),
+        ] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert!(studio.read_with(cx, |s, _| s.results.as_ref().unwrap().page == page));
+        }
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let names = match locale {
             Locale::En => ["All 1, All runs", "Issues 0, Runs with problems"],
@@ -1067,4 +1076,45 @@ fn a_new_workflow_has_an_id_of_its_own() {
     let id = |one: Example| one.draft().unwrap().editor().document().id().clone();
     let (first, second) = (id(Example::Blank), id(Example::Blank));
     assert_ne!(first, second);
+}
+
+#[gpui::test]
+fn earlier_runs_keeps_keyboard_and_status_while_running_or_lost(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (1366., 720.), vec![]);
+    replace_with_log(&studio, cx);
+    settle(cx);
+    press(cx, "runtime-v1-run");
+    wait_for_log_report(&studio, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
+    for lost in [false, true] {
+        if lost {
+            studio.update_in(cx, |s, w, c| s.disconnect_held_run(w, c));
+        }
+        settle(cx);
+        cx.update(|w, c| {
+            let menu =
+                studio.read(c).sheet.menus[results::results_menu::SheetMenu::View as usize].clone();
+            w.focus(&menu, c);
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(cx.debug_bounds("results-tab-earlier").is_some());
+        cx.simulate_keystrokes("down down enter");
+        settle(cx);
+        assert!(studio.read_with(cx, |s, _| s.results.as_ref().unwrap().page
+            == results::Page::Earlier));
+        settle(cx);
+        assert!(cx.debug_bounds("result-page-2").is_some());
+        assert!(cx.debug_bounds("run-results-running").is_some());
+        for (key, page) in [
+            ("right", results::Page::Results),
+            ("left", results::Page::Earlier),
+            ("right", results::Page::Results),
+        ] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert!(studio.read_with(cx, |s, _| s.results.as_ref().unwrap().page == page));
+        }
+    }
 }

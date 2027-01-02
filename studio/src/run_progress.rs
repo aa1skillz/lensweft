@@ -410,6 +410,10 @@ impl Studio {
                 panel.back.clone(),
             ]),
         }
+        if self.sheet.results && active.stepping.is_none() {
+            stops.extend(self.result_page_focus().cloned());
+            stops.push(self.sheet.menus[results::results_menu::SheetMenu::View as usize].clone());
+        }
         let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
             w.prevent_default();
             c.stop_propagation();
@@ -524,6 +528,7 @@ impl Studio {
                 }
             }
             "escape" if plain && self.close_whole(w, c) => {}
+            "escape" | "tab" if (plain || shift) && self.close_sheet_menu(w, c) => {}
             // The rows that are open have keys of their own.
             _ if self.whole_has_focus(w, c) && key.key != "tab" => return,
             // A press on Stop that lasts must not close what comes in its place.
@@ -539,6 +544,17 @@ impl Studio {
                 if let Some(stop) = stops.get(next) {
                     w.focus(stop, c);
                 }
+            }
+            // Only navigation in the read-only View menu passes through.
+            _ if self.sheet.menu == Some(results::results_menu::SheetMenu::View)
+                && self.sheet.entries.iter().any(|entry| entry.is_focused(w))
+                && plain
+                && matches!(
+                    key.key.as_str(),
+                    "enter" | "space" | "up" | "down" | "home" | "end"
+                ) =>
+            {
+                return;
             }
             // A key of the locked workbench brings the keyboard back.
             _ if at.is_none() => {

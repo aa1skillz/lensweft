@@ -1132,7 +1132,7 @@ impl Studio {
                             Some((corners, ink.into()))
                         })
                         .collect();
-                    Self::flowchart_paths(segments, arrows)
+                    Self::flowchart_paths(segments, arrows, 0)
                 }),
             )
             .into_any_element();
@@ -1617,15 +1617,17 @@ impl Studio {
     }
 }
 
-/// Opens the Layout menu and says where its preview choice is.
+/// Find the preview in the command palette, including in a narrow window.
 #[cfg(test)]
 pub(super) fn preview_row(test: &mut gpui::VisualTestContext) -> Point<Pixels> {
-    let trigger = test.debug_bounds("canvas-layout").expect("Layout button");
-    test.simulate_click(trigger.center(), Default::default());
+    test.simulate_keystrokes("ctrl-k");
     test.run_until_parked();
     test.update(|w, c| w.draw(c).clear(c));
-    test.debug_bounds("view.layout-preview")
-        .expect("the Layout menu holds the preview")
+    test.simulate_input("view.layout-preview");
+    test.run_until_parked();
+    test.update(|w, c| w.draw(c).clear(c));
+    test.debug_bounds("command-active")
+        .expect("the palette holds the preview")
         .center()
 }
 
@@ -2651,7 +2653,7 @@ mod tests {
             )
         });
         // Its menu holds the preview above the step numbers and the three threads.
-        visual.simulate_keystrokes("enter end up up up up enter");
+        visual.simulate_keystrokes("down end up up up up enter");
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.as_ref().unwrap().focus.is_focused(w));
@@ -2802,10 +2804,13 @@ mod tests {
             c.notify();
         });
         draw(visual);
-        let disabled = preview_row(visual);
-        visual.simulate_click(disabled, Default::default());
+        visual.simulate_keystrokes("ctrl-k");
         draw(visual);
-        visual.simulate_keystrokes("end up up up up enter");
+        visual.simulate_input("view.layout-preview");
+        draw(visual);
+        assert!(visual.debug_bounds("command-active").is_none());
+        draw(visual);
+        visual.simulate_keystrokes("enter");
         draw(visual);
         studio.update_in(visual, |s, _, _| {
             assert!(s.smart_layout_preview.is_none());
@@ -2813,7 +2818,7 @@ mod tests {
                 s.reason(palette::Command::LayoutPreview),
                 Some("Add a step to preview layout.")
             );
-            assert!(s.menu == Some(Menu::Layout));
+            assert!(s.palette.is_some());
         });
         assert!(visual.debug_bounds("smart-layout-preview-view").is_none());
     }

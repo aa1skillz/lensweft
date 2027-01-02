@@ -137,6 +137,8 @@ fn every_state_of_a_card_is_readable_beside_the_selection(cx: &mut TestAppContex
                     let step = format!("{name}-{selected}");
                     let at = format!("{step} at {zoom}");
                     let card = find(cx, format!("card-{step}")).unwrap();
+                    let active = find(cx, format!("flowchart-running-{step}"));
+                    assert_eq!(active.is_some(), name == "running", "{at}");
                     let ring = find(cx, format!("flowchart-selection-{step}"));
                     assert_eq!(ring.is_some(), selected, "{at}");
                     if let Some(ring) = ring {
@@ -180,8 +182,8 @@ fn a_place_on_the_line_grows_under_the_pointer_and_the_keyboard(cx: &mut TestApp
         draw(cx);
         take_gaps();
         draw(cx);
-        // Six rings; the seventh place says "Add a step" all the time.
-        assert_eq!(take_gaps(), vec![Some(8.); 6], "{orientation:?}");
+        // Six quiet gaps; the seventh place says "Add a step" all the time.
+        assert_eq!(take_gaps(), vec![None; 6], "{orientation:?}");
         let (gaps, cards) = studio.read_with(cx, |s, _| {
             let all = s.canvas_controls.borrow();
             let of = |start: &str| -> Vec<_> {

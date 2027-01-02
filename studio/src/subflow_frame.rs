@@ -220,7 +220,7 @@ impl Studio {
         let orientation = child.editor().orientation();
         let graph = Graph::new(child.root(), orientation);
         let ink = |_: crate::graph::Source<'_>, _: Option<usize>| theme.meaningful_edge.into();
-        let paths = Self::graph_paths(&graph, orientation, 1., ink);
+        let paths = Self::graph_paths(&graph, orientation, 1., ink, |_, _| false);
         let (wide, high) = graph.size;
         let end = |start: bool| {
             { graph.items.iter() }

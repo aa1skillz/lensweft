@@ -11,6 +11,10 @@ const STEPS: usize = 40;
 
 /// Steps one below the other, most of them far from the window.
 fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    mount_steps(app, STEPS)
+}
+
+fn mount_steps(app: &mut TestAppContext, count: usize) -> (Entity<Studio>, &mut VisualTestContext) {
     let step = |at: usize| {
         json!({"id": format!("trim_{at}"), "kind": "action", "action": "text.trim", "version": 1,
             "label": format!("Trim {at}"), "outputs": {"text": "text"},
@@ -20,7 +24,7 @@ fn mount(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         "schema_version": 1, "workflow_id": "long", "name": "Long", "revision": 0,
         "variables": [{"id": "text", "name": "Text", "type": "Text", "scope": "output"}],
         "resources": [], "subflows": [], "layout": {"positions": {}},
-        "body": (0..STEPS).map(step).collect::<Vec<_>>(),
+        "body": (0..count).map(step).collect::<Vec<_>>(),
     });
     let OpenedWorkflow::Editable(flow) = decode_for_run(wire.to_string().as_bytes()).unwrap()
     else {
@@ -435,14 +439,19 @@ fn a_run_repaints_progress_then_failure_and_replacing_the_draft_clears_it(
             break;
         }
     }
-    assert!(cx.debug_bounds("run-results-show-step").is_some());
+    assert_eq!(
+        cx.debug_bounds("run-results-show-step").is_none(),
+        studio.read_with(cx, |s, _| s.shows_step_form())
+    );
     assert!(cx.debug_bounds(progress).is_none());
     assert!(cx.debug_bounds(ended).is_some());
+    assert!(cx.debug_bounds("canvas-run-strip").is_some());
     studio.update_in(cx, |s, w, c| {
         s.replace_document(Document::Editable(Box::new(draft("x"))), "", w, c);
         c.notify();
     });
     rest(cx);
+    assert!(cx.debug_bounds("canvas-run-strip").is_none());
     assert!(cx.debug_bounds("flowchart-title-last").is_some());
     assert!(cx.debug_bounds(ended).is_none());
 }
@@ -527,4 +536,50 @@ fn a_screen_reader_is_told_of_every_step(app: &mut TestAppContext) {
     for at in 0..STEPS {
         assert!(said.contains(&format!("Trim {at}.")), "{at}");
     }
+}
+
+#[gpui::test]
+fn canvas_pan_work_is_bounded_by_the_view(app: &mut TestAppContext) {
+    fn measure(app: &mut TestAppContext, count: usize) -> (usize, usize) {
+        let (studio, cx) = mount_steps(app, count);
+        let layouts = studio.read_with(cx, |s, _| s.navigation.layouts.get());
+        assert!(layouts > 0);
+        studio.update(cx, |s, c| {
+            s.scroll.set_offset(point(px(0.), px(-240.)));
+            c.notify();
+        });
+        rest(cx);
+        let cards = studio.read_with(cx, |s, _| s.navigation.cards.get());
+        let wires = flowchart_paint::last_paint().built;
+        assert!(
+            (1..=18).contains(&cards) && (1..=48).contains(&wires),
+            "{count}: {cards}, {wires}"
+        );
+        studio.update_in(cx, |s, w, c| s.change_zoom(Some(-0.15), w, c));
+        rest(cx);
+        let at = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-trim_4"]
+                .bounds
+                .get()
+                .center()
+        });
+        cx.simulate_mouse_move(at, None, Default::default());
+        rest(cx);
+        cx.simulate_click(at, Default::default());
+        rest(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.navigation.layouts.get(), layouts);
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .map(Id::as_str),
+                Some("trim_4")
+            );
+        });
+        (cards, wires)
+    }
+    assert_eq!(measure(app, 200), measure(app, 1000));
 }

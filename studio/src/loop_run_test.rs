@@ -183,7 +183,7 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
                     &s.document.editable().unwrap().document().body()[2].branch(
                         lensweft_editor::Branch::Body).unwrap()[0], locale)), "{text}");
         });
-        assert!(test.debug_bounds("run-results-show-step").is_some());
+        assert_eq!(test.debug_bounds("run-results-show-step").is_none(), studio.read_with(test, |s, _| s.shows_step_form()));
         let shown = loop_tree(test);
         assert!(shown.contains(expected));
         assert!(!shown.contains("SECRETSECRET"), "an item value is on screen");

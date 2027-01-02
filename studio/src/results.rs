@@ -129,6 +129,9 @@ pub(super) struct Results {
     until: Option<Until>,
     ended: Instant,
     summary: Summary,
+    loop_steps: HashSet<Id>,
+    scalar_sources: HashMap<Id, usize>,
+    card_times: HashMap<Id, Duration>,
     /// Which loop values survived the run.
     origins: HashMap<Id, (Id, Option<Round>)>,
     /// The names of the results and of the tables of the steps.
@@ -504,6 +507,9 @@ impl Results {
             inside,
             names: names(draft),
             summary,
+            loop_steps: flowchart_run::loop_steps(draft.root().nodes),
+            scalar_sources: flowchart_run::scalar_sources(draft, &report),
+            card_times: HashMap::new(),
             origins: origins(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
             rule_offer: None,
@@ -797,6 +803,21 @@ impl Results {
         });
     }
 
+    fn private_output(&self) -> bool {
+        let Some((report, at)) = self.held() else {
+            return false;
+        };
+        let id = &report.outputs[at].0;
+        let names = match self.item {
+            Some(Item::Previous(_)) => self.previous.as_ref().map(|old| &old.names),
+            _ => Some(&self.names),
+        };
+        private_values::is_secret(id.as_str())
+            || names
+                .and_then(|names| names.get(id))
+                .is_some_and(|name| private_values::is_secret(name))
+    }
+
     /// The output that is shown, with the run that has it.
     fn held(&self) -> Option<(Arc<RunReport>, usize)> {
         match self.item {
@@ -867,7 +888,11 @@ impl Results {
                         names: vec![name],
                         rows: rows.collect(),
                     };
-                    of(cells, window, cx)
+                    let rows = RowsView::of(cells, None, locale, window, cx);
+                    if self.private_output() {
+                        rows.hide_list_values(cx);
+                    }
+                    Some(rows)
                 }
                 _ => None,
             },
@@ -945,6 +970,7 @@ impl Results {
                     Value::Table(table) => match self.comparisons.get(&at) {
                         Some(facts) => {
                             results_differences::height_of(table.rows().len(), facts.pairs.len())
+                                - 24.
                         }
                         None => lines(table.rows().len()),
                     },
@@ -1028,8 +1054,13 @@ const LIST_HEAD: Msg = Msg::Source("Text", "Văn bản");
 fn whole_text(value: &Value, locale: Locale) -> String {
     match value {
         Value::Table(_) | Value::ListText(_) => String::new(),
-        value => view::shown_text(value, locale),
+        value => private_values::result_text(&view::shown_text(value, locale), locale),
     }
+}
+
+/// Only for painted and spoken previews. Copy still reads the original value.
+pub(super) fn preview_text(text: &str, locale: Locale) -> String {
+    private_values::safe_json_text(text, 8192, locale)
 }
 
 /// The whole result where the run has it, or the rows that it kept.
@@ -1532,8 +1563,8 @@ impl Studio {
     }
 
     pub(super) fn results_summary(&self) -> Option<&Summary> {
-        // From the moment that the progress of a run shows, only its own marks do.
-        if self.run_progress_shows() {
+        // The previous sheet can stay open, but its ticks do not belong to this run.
+        if self.canvas_run_active() {
             return None;
         }
         Some(&self.current_results()?.summary)
@@ -1582,6 +1613,11 @@ impl Studio {
             page => results.focus.pages[page as usize].clone(),
         };
         window.focus(&focus, cx);
+    }
+
+    pub(super) fn result_page_focus(&self) -> Option<&FocusHandle> {
+        let results = self.results.as_ref()?;
+        Some(&results.focus.pages[results.page as usize])
     }
 
     pub(super) fn choose_results_page(
@@ -1924,6 +1960,134 @@ impl Studio {
     #[cfg(test)]
     pub(super) fn last_report(&self) -> Option<&RunReport> {
         Some(&self.results.as_ref()?.report)
+    }
+}
+
+impl Studio {
+    pub(super) fn canvas_loop_step(&self, id: &Id) -> bool {
+        self.current_results()
+            .is_some_and(|r| r.loop_steps.contains(id))
+    }
+
+    pub(super) fn canvas_stop_id(&self) -> Option<&Id> {
+        if self.canvas_run_active() {
+            return None;
+        }
+        let report = &self.current_results()?.report;
+        let last = report.events.last()?;
+        (report.terminal == Terminal::WorkflowStopped && last.phase == Phase::Completed)
+            .then_some(&last.node)
+    }
+
+    pub(super) fn canvas_elapsed(&self) -> Option<String> {
+        if self.canvas_run_active() {
+            return self
+                .run_goes_on()
+                .then(|| self.toolbar_run_time())
+                .flatten();
+        }
+        Some(took_words(self.current_results()?.took, self.locale))
+    }
+
+    pub(super) fn canvas_evidence(&self, node: &Node) -> Option<flowchart_run::Evidence> {
+        use in_memory_run::run_summary::TerminalMark;
+        use lensweft_editor::Branch;
+        if self.canvas_run_active() {
+            return None;
+        }
+        let results = self.current_results()?;
+        let report = &results.report;
+        let id = node.id();
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi)).to_owned();
+        // A loop can write a different value on each visit. A final report
+        // alone does not establish the round of every displayed value.
+        if results.loop_steps.contains(id) {
+            return None;
+        }
+        let mark = results.summary.terminal_mark(id);
+        let stop = self.canvas_stop_id() == Some(id);
+        let skipped = matches!(mark, Some(TerminalMark::NotTaken))
+            || (matches!(
+                report.terminal,
+                Terminal::WorkflowStopped | Terminal::Failed(_)
+            ) && results.until.is_none()
+                && mark.is_none()
+                && !report.events.iter().any(|event| &event.node == id));
+        let row = if skipped {
+            Some((String::new(), say("Not run", "Chưa chạy")))
+        } else if stop {
+            Some((String::new(), say("Stopped", "Đã dừng")))
+        } else if matches!(mark, Some(TerminalMark::Raised)) {
+            report.business_reason.as_ref().map(|r| {
+                (
+                    String::new(),
+                    run_results::excerpt(r.message.as_deref().unwrap_or(&r.code), false),
+                )
+            })
+        } else if let Some(branch) = results.summary.taken(id) {
+            Some((
+                say("Answer", "Trả lời"),
+                if branch == Branch::Then {
+                    say("Yes", "Có")
+                } else {
+                    say("No", "Không")
+                },
+            ))
+        } else if !matches!(mark, Some(TerminalMark::Completed)) {
+            None
+        } else if let Some(table) = report
+            .tables
+            .iter()
+            .find(|t| &t.node == id && !t.overwritten_in_loop)
+        {
+            Some((say("Rows", "Số dòng"), table.rows.to_string()))
+        } else {
+            results.scalar_sources.get(id).and_then(|at| {
+                let (output, value) = report.outputs.get(*at)?;
+                if !matches!(
+                    value,
+                    Value::Text(_) | Value::Integer(_) | Value::Boolean(_) | Value::Date(_)
+                ) {
+                    return None;
+                }
+                let name = self.document.editable()?.variable_name(output)?;
+                let text = if private_values::is_secret(name)
+                    || private_values::is_secret(output.as_str())
+                {
+                    say("Hidden", "Đã ẩn")
+                } else if let Value::Text(text) = value
+                    && !text.is_empty()
+                {
+                    format!(
+                        "“{}”",
+                        run_results::excerpt(&preview_text(text, self.locale), false)
+                    )
+                } else {
+                    shown_text(value, self.locale)
+                };
+                Some((name.to_owned(), text))
+            })
+        };
+        Some(flowchart_run::Evidence {
+            row,
+            stop,
+            skipped,
+            time: results
+                .card_times
+                .get(id)
+                .filter(|_| !skipped)
+                .map(|d| took_words(*d, self.locale)),
+        })
+    }
+
+    pub(super) fn publish_card_times(
+        &mut self,
+        identity: RunIdentity,
+        times: HashMap<Id, Duration>,
+    ) {
+        if let Some(results) = self.results.as_mut().filter(|r| r.identity == identity) {
+            results.card_times = times;
+        }
     }
 }
 

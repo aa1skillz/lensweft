@@ -109,6 +109,8 @@ impl Cells {
 
 struct Grid {
     masked: Vec<bool>,
+    // A private Results list retains the original snapshot for explicit export.
+    hide_list: bool,
     preview: Option<fn(&str, Locale) -> String>,
     // Native labels and painted cells share only sanitized text. Key by
     // source position so changing the sort order cannot mix up two rows.
@@ -308,6 +310,7 @@ impl Grid {
             .collect(),
             counts,
             masked,
+            hide_list: false,
             preview: None,
             previews: Default::default(),
             reader: None,
@@ -339,6 +342,9 @@ impl Grid {
     }
 
     fn visible(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
+        if self.hide_list {
+            return self.locale.label(Msg::Source("Hidden", "Đã ẩn")).into();
+        }
         let cell = self.raw(row, column);
         match self.preview {
             Some(preview) => {
@@ -520,7 +526,12 @@ impl TableDelegate for Grid {
         let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
             Some(at) => {
-                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning);
+                // Align figures with the header text before Kit's sort button
+                // (12 px icon with 2 px padding on each side).
+                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning)
+                    .when(self.numbers[at] && self.reader.is_some(), |value| {
+                        value.pr(px(16.))
+                    });
                 if let Some((_, max)) = self.measure.filter(|(i, _)| *i == at) {
                     let ratio = self.raw(row, at).parse::<f32>().unwrap_or_default() / max;
                     div()
@@ -831,6 +842,11 @@ impl RowsView {
                     .collect::<Vec<_>>()
             }),
         )
+    }
+
+    pub(crate) fn hide_list_values(&self, cx: &mut App) {
+        self.table
+            .update(cx, |table, _| table.delegate_mut().hide_list = true);
     }
 
     pub(crate) fn rename(&self, name: &str, cx: &mut App) {

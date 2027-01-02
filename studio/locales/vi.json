@@ -411,7 +411,7 @@
   ["SaveWorkflow", "Lưu quy trình"],
   ["Saved", "Đã lưu {title}"],
   ["Search", "Tìm kiếm"],
-  ["SearchActions", "Tìm kiếm hành động"],
+  ["SearchActions", "Tìm hành động"],
   ["SearchCommands", "Tìm lệnh"],
   ["SearchComposing", "Nhập xong để chọn lệnh"],
   ["SearchEmpty", "Không tìm thấy lệnh"],

@@ -192,6 +192,19 @@ impl Studio {
             div()
                 .flex()
                 .flex_none()
+                .when_some(back, |row, receipt| {
+                    row.child(
+                        branch_footer_button(theme, height, width, &receipt.focus)
+                            .debug_selector(|| "view.flow-branch-return".into())
+                            .aria_label(back_label)
+                            .aria_keyshortcuts("Alt+ArrowRight")
+                            .tooltip(commands::tip(theme, &tip))
+                            .child(Icon::Back.glyph(theme.ink))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_flow_return(&receipt, window, cx);
+                            })),
+                    )
+                })
                 .when_some(parent, |row, receipt| {
                     row.child(
                         branch_footer_button(theme, height, width, &receipt.focus)
@@ -207,19 +220,6 @@ impl Studio {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_flow_parent(&receipt, window, cx);
-                            })),
-                    )
-                })
-                .when_some(back, |row, receipt| {
-                    row.child(
-                        branch_footer_button(theme, height, width, &receipt.focus)
-                            .debug_selector(|| "view.flow-branch-return".into())
-                            .aria_label(back_label)
-                            .aria_keyshortcuts("Alt+ArrowRight")
-                            .tooltip(commands::tip(theme, &tip))
-                            .child(Icon::Back.glyph(theme.ink))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_flow_return(&receipt, window, cx);
                             })),
                     )
                 }),

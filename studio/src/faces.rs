@@ -194,6 +194,88 @@ impl Studio {
     }
 }
 
+// Keep native Tab order even across a long invisible run of cards. Only the
+// stop order is cached. World bounds for reveal are published every prepaint.
+pub(super) enum Place {
+    Draw(AnyElement),
+    Stop(FocusHandle),
+}
+
+struct Stops(Vec<FocusHandle>);
+
+impl Render for Stops {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().children(self.0.iter().map(|focus| {
+            div()
+                .id(ElementId::from(focus))
+                .track_focus(focus)
+                .absolute()
+                .size(px(1.))
+        }))
+    }
+}
+
+type StopSlot = Rc<RefCell<Option<Entity<Stops>>>>;
+#[derive(Default)]
+pub(super) struct StopCache(RefCell<HashMap<usize, StopSlot>>);
+
+fn tab_stops(slot: StopSlot, handles: Vec<FocusHandle>) -> AnyElement {
+    canvas(
+        move |_, window, cx| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_none_or(|old| old.read(cx).0 != handles) {
+                *slot = Some(cx.new(|_| Stops(handles)));
+            }
+            // A stable absolute origin lets GPUI replay the native tab list even
+            // as the scroll container clamps its offset during this prepaint.
+            let mut view = slot
+                .as_ref()
+                .unwrap()
+                .clone()
+                .cached(gpui::StyleRefinement::default().size(px(1.)))
+                .into_any_element();
+            view.prepaint_as_root(Point::default(), size(px(1.), px(1.)).into(), window, cx);
+            view
+        },
+        |_, mut view, window, cx| view.paint(window, cx),
+    )
+    .absolute()
+    .size(px(1.))
+    .into_any_element()
+}
+
+impl StopCache {
+    pub(super) fn mount(&self, items: impl Iterator<Item = Place>) -> Vec<AnyElement> {
+        let mut views = Vec::new();
+        let mut handles = Vec::new();
+        let mut cache = self.0.borrow_mut();
+        let flush = |views: &mut Vec<AnyElement>,
+                     handles: &mut Vec<FocusHandle>,
+                     end: usize,
+                     cache: &mut HashMap<usize, StopSlot>| {
+            if handles.is_empty() {
+                return;
+            }
+            let slot = Rc::clone(cache.entry(end).or_default());
+            views.push(tab_stops(slot, std::mem::take(handles)));
+        };
+        for (at, item) in items.enumerate() {
+            if at % 64 == 0 {
+                flush(&mut views, &mut handles, at, &mut cache);
+            }
+            match item {
+                Place::Stop(focus) => handles.push(focus),
+                Place::Draw(view) => {
+                    flush(&mut views, &mut handles, at, &mut cache);
+                    views.push(view);
+                }
+            }
+        }
+        flush(&mut views, &mut handles, usize::MAX, &mut cache);
+        views
+    }
+}
+
 #[cfg(test)]
 #[path = "faces_test.rs"]
 mod tests;

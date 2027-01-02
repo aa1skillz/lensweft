@@ -233,12 +233,12 @@ impl ExecutionStatus {
     pub(super) fn tone(self, theme: Theme) -> u32 {
         match self {
             Self::Succeeded => theme.success,
-            Self::Failed | Self::Rejected | Self::TimedOut => theme.danger,
-            Self::UnsupportedInputs
-            | Self::Stopping
-            | Self::Disconnected
-            | Self::Uncertain
-            | Self::BusinessException => theme.warning,
+            Self::Failed | Self::Rejected | Self::TimedOut | Self::BusinessException => {
+                theme.danger
+            }
+            Self::UnsupportedInputs | Self::Stopping | Self::Disconnected | Self::Uncertain => {
+                theme.warning
+            }
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.ink,
             Self::Paused => theme.ink,
             Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
@@ -409,6 +409,9 @@ struct Active {
     identity: RunIdentity,
     /// The steps, and what each of them has reported.
     progress: progress::Progress,
+    last_card_event: Option<usize>,
+    card_starts: HashMap<Id, Duration>,
+    card_times: HashMap<Id, Duration>,
     stepping: Option<stepping::Stepping>,
     pause: pause::Pause,
     /// The wait on screen and its whole seconds left.
@@ -452,7 +455,7 @@ impl RunningMark {
             Self::Next => (Icon::Pause, theme.accent),
             Self::Now => (Icon::Start, theme.ink),
             Self::Done => (Icon::Check, theme.success),
-            Self::Failed => (Icon::Warning, theme.warning),
+            Self::Failed => (Icon::Warning, theme.danger),
         }
     }
 }
@@ -665,6 +668,13 @@ impl Studio {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn disconnect_held_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let a = self.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let (receipt, run) = (a.receipt.clone(), a.identity.run);
+        assert!(!self.apply_in_memory_observation(&receipt, run, (vec![], 0), (None, true), w, c));
+    }
+
     /// Start a run whose report waits until `let_run_end`.
     #[cfg(test)]
     pub(super) fn run_and_hold(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -699,6 +709,11 @@ impl Studio {
     pub(super) fn let_run_end(&self) {
         let panel = self.in_memory.as_ref().expect("a run is on");
         panel.hold_terminal_delivery.set(false);
+    }
+
+    /// Even a lost worker owns the canvas until its panel closes.
+    pub(super) fn canvas_run_active(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|p| p.active.is_some())
     }
 
     /// A run is on, and it will still give its report.
@@ -1453,6 +1468,9 @@ impl Studio {
             disconnected: false,
             python: python.is_some(),
             web: web.is_some(),
+            last_card_event: None,
+            card_starts: HashMap::new(),
+            card_times: HashMap::new(),
             started: c.background_executor().now(),
         });
         // A step needs the flowchart, even when Results filled the window.
@@ -1879,20 +1897,47 @@ impl Studio {
         let mut changed = false;
         let (completed, disconnected) = terminal;
         for update in updates {
-            // What a subflow does inside is the work of the step that calls it.
-            let draft = self.document.editable();
-            if draft.is_some_and(|draft| draft.node(&update.event.node).is_none()) {
-                continue;
-            }
             if update.workflow_id != active.workflow
                 || update.revision != active.revision
                 || update.generation != generation.get()
                 || active
-                    .progress
-                    .latest()
-                    .is_some_and(|last| update.ordinal <= last.ordinal)
+                    .last_card_event
+                    .is_some_and(|last| update.ordinal <= last)
             {
                 continue;
+            }
+            // Inner events belong to the call's elapsed time. Only a missing
+            // ordinal breaks continuity, even when the missing event was inside.
+            if active
+                .last_card_event
+                .replace(update.ordinal)
+                .is_some_and(|last| last.checked_add(1) != Some(update.ordinal))
+            {
+                active.card_starts.clear();
+            }
+            if self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.node(&update.event.node).is_none())
+            {
+                continue;
+            }
+            let at = c.background_executor().now().duration_since(active.started);
+            let id = &update.event.node;
+            match update.event.phase {
+                Phase::Started => {
+                    active.card_times.remove(id);
+                    active.card_starts.insert(id.clone(), at);
+                }
+                Phase::Completed => {
+                    active.card_times.remove(id);
+                    if let Some(start) = active.card_starts.remove(id) {
+                        active
+                            .card_times
+                            .insert(id.clone(), at.saturating_sub(start));
+                    }
+                }
+                _ => {}
             }
             active.progress.observe(update);
             changed = true;
@@ -1964,6 +2009,16 @@ impl Studio {
                 python.is_some_and(python_run::Outcome::uncertain),
                 self.locale,
             );
+            // A failed final step has no Completed event. Only time a start
+            // observed during this run, up to receipt of its terminal report.
+            if matches!(finished.terminal, runtime_v1::Terminal::Failed(_))
+                && let Some(last) = finished.events.last()
+                && let Some(start) = active.card_starts.remove(&last.node)
+            {
+                active
+                    .card_times
+                    .insert(last.node.clone(), took.saturating_sub(start));
+            }
             let ended = results::Ended {
                 identity: active.identity,
                 started: active.entry.started(),
@@ -1981,7 +2036,10 @@ impl Studio {
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
+            let identity = active.identity;
+            let times = std::mem::take(&mut active.card_times);
             self.show_ended_run(ended, (!panel.in_results).then_some(panel.origin), w, c);
+            self.publish_card_times(identity, times);
             return false;
         }
         if disconnected {
@@ -2447,7 +2505,10 @@ mod tests {
                 }
             }
             // A failed run opens on its reason, the others on a result.
-            assert_eq!(test.debug_bounds("run-results-show-step").is_some(), fail);
+            assert_eq!(
+                test.debug_bounds("run-results-show-step").is_some(),
+                fail && !studio.read_with(test, |s, _| s.shows_step_form())
+            );
             assert_eq!(test.debug_bounds("result-value").is_some(), !fail);
             studio.read_with(test, |s, _| {
                 let report = s.last_report().unwrap();
@@ -2571,9 +2632,12 @@ mod tests {
             });
             if fail {
                 // The reason leads to its step, in view and selected.
-                let show_step = test.debug_bounds("run-results-show-step").unwrap();
-                assert!(show_step.size.height >= px(24.));
-                test.simulate_click(show_step.center(), Modifiers::default());
+                if let Some(show_step) = test.debug_bounds("run-results-show-step") {
+                    assert!(show_step.size.height >= px(24.));
+                    test.simulate_click(show_step.center(), Modifiers::default());
+                } else {
+                    assert!(studio.read_with(test, |s, _| s.shows_step_form()));
+                }
                 for _ in 0..3 {
                     draw(test);
                     test.update(|w, c| w.simulate_next_frame(c));
@@ -2589,12 +2653,20 @@ mod tests {
             }
             let dock = test.debug_bounds("results-dock").unwrap();
             assert!(test.debug_bounds("designer-scroll").unwrap().bottom() <= dock.top());
-            // The step was chosen already, so the button opened its form.
+            // The failed step may already be open in the panel.
             if studio.read_with(test, |s, _| s.picker.is_some()) {
                 test.simulate_keystrokes("escape");
                 draw(test);
             }
-            results::tests::choose_entry(test, "results-tab-steps");
+            if !studio.read_with(test, |s, _| s.sheet.results) {
+                studio.update_in(test, |s, w, c| s.toggle_results(w, c));
+                draw(test);
+            }
+            if let Some(activity) = test.debug_bounds("result-page-1") {
+                test.simulate_click(activity.center(), Modifiers::default());
+            } else {
+                results::tests::choose_entry(test, "results-tab-steps");
+            }
             draw(test);
             for step in ["first", "last", "never", "after"] {
                 let row = format!("run-summary-step-{step}").leak();
@@ -3223,7 +3295,15 @@ mod tests {
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            results::tests::choose_entry(test, "results-tab-steps");
+            if !studio.read_with(test, |s, _| s.sheet.results) {
+                studio.update_in(test, |s, w, c| s.toggle_results(w, c));
+                draw(test);
+            }
+            if let Some(activity) = test.debug_bounds("result-page-1") {
+                test.simulate_click(activity.center(), Modifiers::default());
+            } else {
+                results::tests::choose_entry(test, "results-tab-steps");
+            }
             draw(test);
             let step = test.debug_bounds("run-summary-step-replace_order").unwrap();
             test.simulate_click(step.center(), Modifiers::default());

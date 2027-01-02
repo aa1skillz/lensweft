@@ -615,6 +615,9 @@ impl Studio {
                 return;
             }
             s.library_pressed = false;
+            if s.landing.take().is_some() {
+                c.notify();
+            }
             if e.button != MouseButton::Left {
                 s.cancel_sources(w, c);
             } else if s.reorder.is_some() {
@@ -653,6 +656,9 @@ impl Studio {
 
     fn cancel_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.library_pressed = false;
+        if self.landing.take().is_some() {
+            cx.notify();
+        }
         self.reorder = None;
         cx.stop_active_drag(w);
     }
@@ -823,6 +829,7 @@ impl Studio {
         let flows = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
         let right = match flows && layout.panel(Side::Right).mode == Mode::Docked {
             true => layout.panel(Side::Right).size + layout.gutter,
+            false if flows => shell.beside,
             false => 0,
         };
         let closed = !self.sheet.results || layout.results.h <= crate::workbench::m::RESULTS_BAR;
@@ -844,6 +851,8 @@ impl Studio {
         let side = panel.side();
         let solved = layout.panel(side);
         let progress = panel == Panel::Properties && self.stepping_beside();
+        // The step form may be narrower than the dock it covers.
+        let covered = panel == Panel::Properties && self.shows_step_form();
         let content = match (panel, &self.document) {
             (Panel::Actions, _) => self
                 .left_panel(self.document.editable(), solved.size as f32, theme, cx)
@@ -890,7 +899,6 @@ impl Studio {
             .when(solved.mode == Mode::Docked && !progress, |d| {
                 let edge = px(layout.gutter as f32);
                 // The form over it has the shadow then.
-                let covered = panel == Panel::Properties && self.shows_step_form();
                 d.rounded(px(metrics::CARD_RADIUS))
                     .when(!covered, |d| d.shadow(self.theme().floats()))
                     .map(|d| match panel {
@@ -918,7 +926,7 @@ impl Studio {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(!progress, |d| {
+                    .when(!progress && !covered, |d| {
                         d.bg(rgb(theme.workspace)).rounded(px(metrics::CARD_RADIUS))
                     })
                     .child(content),

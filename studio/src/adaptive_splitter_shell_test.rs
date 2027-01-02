@@ -95,11 +95,11 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     test.simulate_keystrokes("shift-right shift-right shift-right");
     draw(test);
     test.update(|w, c| w.focus(&studio.read(c).separators[Side::Right as usize].clone(), c));
-    test.simulate_keystrokes("shift-left shift-left left left");
+    test.simulate_keystrokes("shift-left shift-left shift-left");
     draw(test);
     studio.read_with(test, |s, _| {
         assert_eq!(s.workbench.pref(Side::Left).size, 344);
-        assert_eq!(s.workbench.pref(Side::Right).size, 440);
+        assert_eq!(s.workbench.pref(Side::Right).size, 436);
     });
 
     test.simulate_resize(size(px(1080.), px(700.)));
@@ -109,9 +109,9 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let state = s.workbench.clone();
         let layout = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(layout.panel(Side::Left).size, 248);
+        assert_eq!(layout.panel(Side::Left).size, 252);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
-        assert_eq!(layout.panel(Side::Right).size, 440);
+        assert_eq!(layout.panel(Side::Right).size, 436);
         assert_eq!(layout.canvas.w, 376);
         assert!(s.separators[Side::Left as usize].is_rendered(w));
         assert!(s.document.editable().unwrap().view == View::Steps);
@@ -143,9 +143,9 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
             solved.canvas.w > layout.canvas.w && after > aperture,
             "A96_INTENDED_STOCK_RED: ArrowLeft changed only the hidden preference, not the painted splitter or canvas"
         );
-        assert_eq!(solved.panel(Side::Left).size, 240);
+        assert_eq!(solved.panel(Side::Left).size, 244);
         assert_eq!(solved.panel(Side::Right), layout.panel(Side::Right));
-        assert_eq!(s.workbench.pref(Side::Left).size, 240);
+        assert_eq!(s.workbench.pref(Side::Left).size, 244);
         assert_eq!(s.workbench.persisted, before.persisted + 1);
         assert_eq!(blocked, before, "blocked growth cannot write a hidden future size");
         assert!(s.separators[Side::Left as usize].is_focused(w));
@@ -162,7 +162,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
         // The canvas goes to the edge of the window.
         assert_eq!(closed.side_strip_width(Side::Left), 0);
-        assert_eq!(closed.canvas.w, 632);
+        assert_eq!(closed.canvas.w, 636);
         assert!(s.scroll.bounds().size.width > shrunken_aperture);
         assert!(s.trigger(Side::Left, w).is_focused(w));
     });
@@ -172,7 +172,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let s = studio.read(c);
         let reopened = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(reopened.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(reopened.panel(Side::Left).size, 240);
+        assert_eq!(reopened.panel(Side::Left).size, 244);
         assert_eq!(reopened.panel(Side::Right), layout.panel(Side::Right));
         assert_eq!(s.scroll.bounds().size.width, shrunken_aperture);
         assert!(s.library_search.focus_handle(c).is_focused(w));

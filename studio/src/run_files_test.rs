@@ -202,8 +202,7 @@ mod run_files_journey {
         });
     }
 
-    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
-        author_read(studio, cx, path);
+    fn declare_order_columns(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         studio.update_in(cx, |s, w, c| s.open_variables(w, c));
         settle(cx);
         click(cx, "define-columns-raw");
@@ -214,6 +213,11 @@ mod run_files_journey {
         }
         click(cx, "schema-apply");
         keys(cx, "escape");
+    }
+
+    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
+        author_read(studio, cx, path);
+        declare_order_columns(studio, cx);
         author_filter_and_sort(studio, cx);
 
         offer(cx, "data.group", "picker-group-authorized");
@@ -427,6 +431,10 @@ mod run_files_journey {
             studio.read_with(cx, |s, _| {
                 let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+                let steps = s.document.editable().unwrap().root().nodes;
+                let (_, rows) = s.canvas_evidence(&steps[0]).unwrap().row.unwrap();
+                assert_eq!(rows, "4");
+                assert_eq!(s.filter_counts(&steps[1]), Some((3, 1)));
                 assert_eq!(
                     s.document.editable().unwrap().workflow_bytes(),
                     before,
@@ -1346,6 +1354,99 @@ mod run_files_journey {
     include!("review8_edit_saved_test.rs");
     include!("file_sizes_test.rs");
     include!("unpaid_orders_test.rs");
+    include!("canvas_run_test.rs");
+
+    #[gpui::test]
+    fn card_names_fit_after_a_real_run_in_both_languages(app: &mut TestAppContext) {
+        let wire = flow(
+            json!([variable("depot", "Text", "output")]),
+            json!([
+                step(
+                    "clean",
+                    "text.trim",
+                    json!({"text":typed("Text","  North  ")}),
+                    json!({"text":"depot"})
+                ),
+                step(
+                    "log",
+                    "system.log",
+                    json!({"message":{"kind":"variable","id":"depot"}}),
+                    json!({})
+                ),
+                step(
+                    "check",
+                    "queue.raise_business",
+                    json!({"code":typed("Text","CHECK"),"message":typed("Text","Missing number")}),
+                    json!({})
+                )
+            ]),
+        );
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = mount(app, &wire, locale, false);
+            resize(cx, (1366., 720.));
+            click(cx, "canvas-direction");
+            studio.update_in(cx, |s, w, c| {
+                s.change_zoom(Some(0.85 - s.flow_zoom()), w, c);
+                s.open_in_memory(None, w, c);
+                s.start_in_memory(w, c);
+            });
+            assert!(matches!(
+                terminal(&studio, cx),
+                runtime_v1::Terminal::Failed(_)
+            ));
+            let names = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                draft
+                    .root()
+                    .nodes
+                    .iter()
+                    .map(|node| draft.localized_title(node, locale).to_owned())
+                    .collect::<Vec<_>>()
+            });
+            for (id, name) in [
+                "flowchart-title-clean",
+                "flowchart-title-log",
+                "flowchart-title-check",
+            ]
+            .into_iter()
+            .zip(names)
+            {
+                let bounds = cx.debug_bounds(id).expect("visible title");
+                assert!(says(cx, &name));
+                cx.update(|w, _| {
+                    let width = |text: &str| {
+                        let run = gpui::TextRun {
+                            len: text.len(),
+                            font: gpui::Font {
+                                weight: FontWeight::SEMIBOLD,
+                                ..crate::style::interface_font()
+                            },
+                            color: rgb(0).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        w.text_system()
+                            .shape_line(
+                                text.to_owned().into(),
+                                px(crate::style::metrics::BODY * 0.85),
+                                &[run],
+                                None,
+                            )
+                            .width()
+                    };
+                    let room = bounds.size.width + px(1.);
+                    let fits = width(&name) <= room
+                        || bounds.size.height > px(20.)
+                            && name.match_indices(' ').any(|(at, _)| {
+                                width(&name[..at]) <= room && width(&name[at + 1..]) <= room
+                            });
+                    assert!(fits, "{name} in {bounds:?}");
+                });
+            }
+        }
+    }
+
     include!("compare_tables_test.rs");
     mod reconciliation {
         include!("reconciliation_test.rs");

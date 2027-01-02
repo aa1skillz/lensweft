@@ -71,7 +71,9 @@ fn explicit_reveal_carries_the_same_nested_selection_round_trip_and_retires_manu
         paint(test);
         let reveal = |test: &mut VisualTestContext| {
             studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-            test.simulate_keystrokes("enter home down down down enter");
+            test.simulate_keystrokes(
+                "down home down down down down down down down down down enter",
+            );
             paint(test);
         };
         reveal(test);
@@ -201,7 +203,7 @@ fn steps_return_reveals_exact_nested_step_after_responsive_aperture_change(
         test.simulate_keystrokes("alt-1 f");
         paint(test);
         studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-        test.simulate_keystrokes("enter home down down down enter");
+        test.simulate_keystrokes("down home down down down down down down down down down enter");
         paint(test);
         let snap = |s: &Studio| {
             let d = s.document.editable().unwrap();

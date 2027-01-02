@@ -78,7 +78,7 @@ fn mount_with_trailing_root_steps(
 
 fn layout_open(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-    test.simulate_keystrokes("enter home down down down down");
+    test.simulate_keystrokes("down home down down down down down down down down down down");
     draw(test);
 }
 
@@ -109,7 +109,9 @@ fn focus_selected_card_resumes_keyboard_navigation_without_changing_zoom_or_hist
             // Existing Reveal pans, but deliberately leaves focus with
             // Layout. Don't silently change that established behavior.
             studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-            test.simulate_keystrokes("enter home down down down enter");
+            test.simulate_keystrokes(
+                "down home down down down down down down down down down enter",
+            );
             draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -682,7 +684,7 @@ fn enter_camera_pan_for_whole_fit(
     });
 }
 
-/// Enter on the percentage opens its menu, whose last choice is 100%.
+/// Enter on the percentage opens its menu, whose fourth choice is 100%.
 fn reset_from_zoom_menu(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     test.simulate_keystrokes("enter");
     test.simulate_event(gpui::KeyUpEvent {
@@ -690,7 +692,7 @@ fn reset_from_zoom_menu(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     });
     draw(test);
     assert!(studio.read_with(test, |s, _| s.menu == Some(Menu::Zoom)));
-    test.simulate_keystrokes("end enter");
+    test.simulate_keystrokes("home down down down enter");
     draw(test);
 }
 

@@ -103,6 +103,25 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         "no output is declared"
     );
 
+    // Keep the final filter selected so the run opens its answer.
+    settle(cx);
+    let number = format!("flowchart-number-{}-4", wire["body"][3]["id"].as_str().unwrap());
+    let number: &'static str = Box::leak(number.into_boxed_str());
+    assert!(cx.debug_bounds(number).is_some());
+    studio.update(cx, |s, c| {
+        s.choose(|choices| choices.numbers = false);
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(number).is_none());
+    assert_eq!(bytes(&studio, cx), made);
+    studio.update(cx, |s, c| {
+        s.choose(|choices| choices.numbers = true);
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(number).is_some());
+
     // The files are confirmed once more for the run.
     setup(cx);
     for confirm in ["run-file-confirm-0", "run-file-confirm-1"] {
@@ -152,6 +171,11 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         assert_eq!(draft.selected.as_ref(), Some(draft.document().body()[0].id()));
     });
     settle(cx);
+    let first = wire["body"][0]["id"].as_str().unwrap();
+    let number: &'static str = Box::leak(format!("flowchart-number-{first}-1").into_boxed_str());
+    let elapsed = format!("flowchart-time-{first}");
+    assert!(cx.debug_bounds(Box::leak(elapsed.into_boxed_str())).is_some());
+    assert!(cx.debug_bounds(number).is_some());
     assert!(cx.debug_bounds("step-rows-table").is_some());
     assert!(says(cx, "6 rows") && says(cx, "Phạm Dung"));
 
@@ -246,16 +270,4 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("search-tab-steps").is_some());
     keys(cx, "escape");
     assert_eq!(bytes(&studio, cx), made, "looking changes nothing");
-
-    // The number of a step can be off, and that is no change of the workflow.
-    let number = format!("flowchart-number-{}-1", wire["body"][0]["id"].as_str().unwrap());
-    let number: &'static str = Box::leak(number.into_boxed_str());
-    assert!(cx.debug_bounds(number).is_some());
-    studio.update(cx, |s, c| {
-        s.choose(|choices| choices.numbers = false);
-        c.notify();
-    });
-    settle(cx);
-    assert!(cx.debug_bounds(number).is_none());
-    assert_eq!(bytes(&studio, cx), made);
 }

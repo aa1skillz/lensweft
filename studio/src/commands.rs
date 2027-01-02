@@ -48,10 +48,28 @@ impl Menu {
                 Appearance,
                 Resources,
             ],
-            Self::Layout if editable => &[
-                Vertical,
-                Horizontal,
+            Self::Zoom if editable => &[
                 OneLine,
+                Vertical,
+                Fit,
+                ActualSize,
+                ZoomLarger,
+                ZoomSmaller,
+                StepNumbers,
+                ThreadsOfStep,
+                AllThreads,
+                NoThreads,
+            ],
+            Self::Layout if editable => &[
+                OneLine,
+                Vertical,
+                Fit,
+                ActualSize,
+                ZoomLarger,
+                ZoomSmaller,
+                Horizontal,
+                FitSelection,
+                FitBlock,
                 RevealSelected,
                 FocusSelected,
                 FocusCameraNavigation,
@@ -61,10 +79,11 @@ impl Menu {
                 AllThreads,
                 NoThreads,
             ],
-            Self::Layout => &[Vertical, Horizontal, OneLine],
+            Self::Layout | Self::Zoom => {
+                &[OneLine, Vertical, Fit, ActualSize, ZoomLarger, ZoomSmaller]
+            }
             // The step or the place itself says what it offers.
             Self::Step | Self::Place => &[],
-            Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
         }
     }
 }
@@ -72,22 +91,27 @@ impl Menu {
 /// The longest menu has a stop for the keyboard at every entry.
 pub(super) const MENU_ROOM: usize = 18;
 
-/// How the steps lie, drawn small.
-fn shape_picture(cmd: Cmd, active: bool, theme: Theme) -> gpui::Div {
-    let ink = rgb(if active { theme.accent } else { theme.muted });
-    let step = || div().flex_none().w(px(12.)).h(px(6.)).rounded_sm().bg(ink);
-    let row = |count: usize| div().flex().gap_1().children((0..count).map(|_| step()));
-    let steps = div().flex().flex_col().items_center().gap_1();
+/// Two linked squares show the direction even when the menu is closed.
+pub(super) fn direction_picture(down: bool, ink: u32, side: f32) -> Div {
+    let node = || {
+        div()
+            .size(px(side))
+            .border_color(rgb(ink))
+            .border_1()
+            .rounded(px(crate::style::metrics::FOCUS))
+    };
     div()
         .flex()
         .items_center()
-        .justify_center()
-        .h(px(30.))
-        .child(match cmd {
-            Cmd::OneLine => steps.child(row(4)),
-            Cmd::Horizontal => steps.child(row(3)).child(row(3)).child(row(3)),
-            _ => steps.child(row(1)).child(row(1)).child(row(1)),
-        })
+        .when(down, |d| d.flex_col())
+        .child(node())
+        .child(
+            div()
+                .bg(rgb(ink))
+                .w(px(if down { 1. } else { 4. }))
+                .h(px(if down { 4. } else { 1. })),
+        )
+        .child(node())
 }
 
 /// Why a run cannot end after a step now.
@@ -122,6 +146,14 @@ fn is_fold(cmd: Cmd) -> bool {
 
 /// The workflow menu names what opens, not the command behind it.
 fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
+    if matches!(menu, Menu::Layout | Menu::Zoom) {
+        return match cmd {
+            Cmd::OneLine => Some(Msg::Source("Across", "Ngang")),
+            Cmd::Vertical => Some(Msg::Source("Down", "Dọc")),
+            Cmd::ActualSize => Some(Msg::Source("Actual size", "Cỡ thực")),
+            _ => None,
+        };
+    }
     (menu == Menu::File).then_some(())?;
     Some(match cmd {
         Cmd::Manager => Msg::Source("Open recent…", "Mở gần đây…"),
@@ -150,11 +182,11 @@ impl Studio {
         if menu == Menu::Place {
             return self.place_menu_entries();
         }
-        let mut entries = menu.entries(draft.is_some()).to_vec();
-        if self.navigation.fit_button.get() {
-            entries.retain(|cmd| menu != Menu::Zoom || *cmd != Cmd::Fit);
-        }
-        entries
+        menu.entries(draft.is_some())
+            .iter()
+            .copied()
+            .filter(|&cmd| menu != Menu::Zoom || draft.is_none() || self.reason(cmd).is_none())
+            .collect()
     }
 
     /// "Run up to" names the step that it means.
@@ -470,11 +502,7 @@ impl Studio {
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
             Menu::File | Menu::Zoom | Menu::Step | Menu::Place | Menu::Run => 0,
-            Menu::Layout => match self.flow_shape() {
-                Some(Cmd::Horizontal) => 1,
-                Some(Cmd::OneLine) => 2,
-                _ => 0,
-            },
+            Menu::Layout => usize::from(self.flow_shape() == Some(Cmd::Vertical)),
         };
         window.focus(&self.menu_items[selected], cx);
         self.reveal_menu_focus(window);
@@ -488,11 +516,37 @@ impl Studio {
                 .iter()
                 .position(|focus| focus.is_focused(window))
         {
-            self.menu_scroll.scroll_to_item(row);
+            let mut index = row;
+            if let Some(menu @ (Menu::Zoom | Menu::Layout)) = self.menu {
+                let entries = self.menu_entries(menu);
+                if menu == Menu::Zoom
+                    && let Some(start) = entries.iter().position(|cmd| cmd.threads().is_some())
+                {
+                    index = index.min(start);
+                }
+                if index == 1 {
+                    index = 0;
+                } else if index >= 2 && !self.zoom_has_overview.get() {
+                    index -= 1;
+                }
+            }
+            self.menu_scroll.scroll_to_item(index);
         }
     }
 
     pub(super) fn reason(&self, cmd: Cmd) -> Option<&'static str> {
+        if cmd == Cmd::ZoomLarger && self.flow_zoom() >= camera::MAX {
+            return Some(self.locale.label(Msg::Source(
+                "Maximum zoom reached",
+                "Đã đạt mức thu phóng tối đa",
+            )));
+        }
+        if cmd == Cmd::ZoomSmaller && self.flow_zoom() <= camera::MIN {
+            return Some(self.locale.label(Msg::Source(
+                "Minimum zoom reached",
+                "Đã đạt mức thu phóng tối thiểu",
+            )));
+        }
         if self.property.is_some() {
             return Some(self.locale.label(Msg::FinishPropertyEdit));
         }
@@ -676,6 +730,17 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        self.choice_menu_with_overview(menu, shell, theme, cx, None)
+    }
+
+    pub(super) fn choice_menu_with_overview(
+        &self,
+        menu: Menu,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+        overview: Option<Stateful<Div>>,
+    ) -> impl IntoElement {
         let (id, context) = match menu {
             Menu::Node => ("node-menu", "NodeMenu"),
             Menu::File => ("file-menu", "FileMenu"),
@@ -688,8 +753,16 @@ impl Studio {
         let entries = self.menu_entries(menu);
         let n = entries.len();
         let height = metrics::BUTTON.max(shell.line + 4.);
-        let at_shapes = menu == Menu::Layout;
+        let at_shapes = matches!(menu, Menu::Layout | Menu::Zoom);
         let zoom = menu == Menu::Zoom;
+        if at_shapes {
+            self.zoom_has_overview.set(overview.is_some());
+        }
+        let segments = if zoom {
+            entries.iter().filter(|cmd| cmd.threads().is_some()).count()
+        } else {
+            0
+        };
         let content = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -745,12 +818,29 @@ impl Studio {
                     .iter()
                     .position(|f| f.is_focused(w))
                     .unwrap_or(0);
-                let next = match e.keystroke.key.as_str() {
+                let key = e.keystroke.key.as_str();
+                if zoom && this.zoom_has_overview.get() && let Some(toggle)=this.menu_toggle(w) {
+                    if toggle.is_focused(w) && matches!(key, "up" | "down") {
+                        c.stop_propagation();
+                        w.focus(&this.menu_items[if key == "up" { 1 } else { 2 % n }],c);
+                        this.reveal_menu_focus(w);
+                        c.notify();
+                        return;
+                    }
+                    if (current == 1 && key == "down") || (current == 2 && key == "up") {
+                        c.stop_propagation();
+                        w.focus(toggle, c);
+                        this.menu_scroll.scroll_to_item(1);
+                        c.notify();
+                        return;
+                    }
+                }
+                let next = match key {
                     "up" => (current + n - 1) % n,
                     "down" => (current + 1) % n,
                     // The shapes stand side by side.
-                    "left" if menu == Menu::Layout && (1..3).contains(&current) => current - 1,
-                    "right" if menu == Menu::Layout && current < 2 => current + 1,
+                    "left" if at_shapes && current==1 => current - 1,
+                    "right" if at_shapes && current==0 => current + 1,
                     "home" => 0,
                     "end" => n - 1,
                     _ => return,
@@ -785,7 +875,7 @@ impl Studio {
                         cmd,
                         Cmd::RevealSelected | Cmd::LayoutPreview | Cmd::ThreadsOfStep
                     ),
-                    Menu::Zoom => cmd == Cmd::ActualSize,
+                    Menu::Zoom => cmd==Cmd::StepNumbers,
                     _ => false,
                 };
                 let active = match cmd {
@@ -813,7 +903,8 @@ impl Studio {
                     Cmd::AboutStep => self.step_details_open(),
                     _ => false,
                 };
-                let shape = at_shapes && i < 3;
+                let shape = at_shapes && i < 2;
+                let segment=zoom && cmd.threads().is_some();
                 // One key goes through the three, so it stands at the next one.
                 let shortcut = match cmd.threads() {
                     Some(threads) if threads == self.choices.threads.next() => "T",
@@ -848,7 +939,7 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
-                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || cmd == Cmd::LayoutPreview || cmd.threads().is_some(), |d| {
+                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place | Menu::Run) || matches!(cmd, Cmd::Fit | Cmd::LayoutPreview) || cmd.threads().is_some(), |d| {
                         d.debug_selector(move || cmd.id().into())
                     })
                     .when(menu == Menu::Step, |d| {
@@ -897,8 +988,7 @@ impl Studio {
                     .px_2()
                     .when(shape, |d| d.w_full().flex_col().gap_1().py_2())
                     .when(zoom, |row| {
-                        row.min_h(px(height.max(metrics::ROW_COMFORTABLE)))
-                            .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
+                        row.min_h(px(height))
                             .when(reason.is_some(), |row| row.opacity(0.7))
                     })
                     .aria_label(label.clone())
@@ -926,18 +1016,19 @@ impl Studio {
                         d.debug_selector(move || cmd.id().into())
                             .aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
                             .when(reason.is_none(), |d| d.tooltip(tip(theme, &tip_words)))
-                            .child(shape_picture(cmd, active, theme))
+                            .child(div().h(px(26.)).flex().items_center().child(direction_picture(cmd==Cmd::Vertical,if active{theme.ink}else{theme.muted},10.)))
                             .child(div().whitespace_nowrap().child(label.clone()))
                     })
-                    .when(zoom, |row| {
-                        let icon = match cmd {
-                            Cmd::Fit => Icon::FitWorkflow,
-                            Cmd::FitSelection => Icon::Focus,
-                            Cmd::FitBlock => Icon::Block,
-                            _ => Icon::Search,
+                    .when(segment,|d|{
+                        let words = match cmd {
+                            Cmd::ThreadsOfStep=>Msg::Source("Selected","Đã chọn"),
+                            Cmd::AllThreads=>Msg::Source("All","Tất cả"),
+                            _=>Msg::Source("None","Tắt"),
                         };
-                        row.child(icon.glyph(if active { theme.ink } else { theme.muted }))
-                            .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                        d.px_1().justify_center().when(active, |d|d.bg(rgb(theme.selection))).child(self.locale.label(words))
+                    })
+                    .when(zoom && !shape && !segment, |row| {
+                        row.child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
                             .when(active, |row| row.child(Icon::Check.glyph(theme.ink)))
                     })
                     .when(!shape && !zoom, |d| {
@@ -961,7 +1052,7 @@ impl Studio {
                             ),
                         })
                     })
-                    .when(!shape && !shortcut.is_empty(), |d| {
+                    .when(!shape && !segment && !shortcut.is_empty(), |d| {
                         d.when(reason.is_none(), |d| {
                             d.aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
                         })
@@ -987,13 +1078,18 @@ impl Studio {
                     .when(starts_group, |row| {
                         row.child(div().h(px(1.)).mx_2().my_1().bg(rgb(theme.border)))
                     })
-                    .when(shape, |place| place.flex_1().min_w_0())
+                    .when(shape || segment, |place| place.flex_1().min_w_0())
                     .child(item)
                 }).collect();
-                if at_shapes {
-                    let rest = entries.split_off(3);
+                if at_shapes && entries.len() >= 2 {
+                    let lines = entries.split_off(entries.len() - segments);
+                    let rest = entries.split_off(2);
                     list.child(div().flex().flex_none().gap_1().children(entries))
+                        .children(overview.map(|button| button.w_full().flex_none().h(px(height)).justify_start().px_2()
+                            .child(self.locale.label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ")))))
                         .children(rest)
+                        .when(segments>0,|d|d.child(div().flex().flex_none().items_center().gap_1().pl_2()
+                            .child(self.locale.label(Msg::Source("Lines","Đường nối"))).children(lines)))
                 } else {
                     list.children(entries)
                 }
@@ -1026,8 +1122,8 @@ impl Studio {
             // actual viewport instead of covering/clipping its last choices.
             let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
-                    div().bottom(px(height + 6.)).right_0(),
-                    gpui::Anchor::BottomRight,
+                    div().bottom(px(height + 6.)).left_0(),
+                    gpui::Anchor::BottomLeft,
                 )
             } else if menu == Menu::Run {
                 (div().top(px(height + 3.)).right_0(), gpui::Anchor::TopRight)
@@ -1145,7 +1241,7 @@ mod tests {
             assert!(shell.menu_width < shell.layout.canvas.w as f32);
             w.focus(&s.layout_trigger.clone(), c);
         });
-        cx.simulate_keystrokes("enter down enter");
+        cx.simulate_keystrokes("down home down down down down down down enter");
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.layout_trigger.is_focused(w));
@@ -1157,7 +1253,7 @@ mod tests {
         super::camera::choose_zoom(cx, "view.fit");
         assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Fit)));
         cx.update(|w, c| w.focus(&studio.read(c).layout_trigger.clone(), c));
-        cx.simulate_keystrokes("enter home enter");
+        cx.simulate_keystrokes("down home down enter");
         assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
         cx.simulate_keystrokes("enter home down down down down down down down down enter");

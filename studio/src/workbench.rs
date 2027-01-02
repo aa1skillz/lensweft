@@ -43,7 +43,7 @@ impl Side {
     pub fn range(self) -> (i32, i32, i32) {
         match self {
             Side::Left => (200, 360, 248),
-            Side::Right => (300, 480, 360),
+            Side::Right => (300, 480, 340),
             Side::Bottom => (100, 300, 180),
         }
     }
@@ -796,7 +796,7 @@ mod tests {
         assert_eq!(s.solve(1366, 768).panel(Side::Right).size, 300);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drag"));
-        assert_eq!(s.pref(Side::Right).size, 360);
+        assert_eq!(s.pref(Side::Right).size, 340);
         let (s, c) = s.escape();
         assert_eq!(c, Some("drawer"));
         let (s, c) = s.escape();
@@ -881,7 +881,17 @@ mod r4_closed_panel_tests {
     fn a_wider_right_dock_takes_its_width_from_the_canvas() {
         let properties = State::default().solve_r4(1366, 768);
         let data = State::default().with_right_dock(414).solve_r4(1366, 768);
-        assert_eq!(properties.panel(Side::Right).size, 360);
+        assert_eq!(properties.panel(Side::Right).size, 340);
+        let narrower = State::default().key_resize_docked(Side::Right, -1, false, 1366, 768);
+        assert!(narrower.solve_r4(1366, 768).panel(Side::Right).size < 340);
+        assert_eq!(
+            State::default()
+                .with_panel_size(Side::Right, 360)
+                .solve_r4(1366, 768)
+                .panel(Side::Right)
+                .size,
+            360
+        );
         assert_eq!(data.panel(Side::Right).size, 414);
         assert!(data.canvas.w < properties.canvas.w);
     }

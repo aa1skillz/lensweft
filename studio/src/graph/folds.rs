@@ -17,6 +17,9 @@ pub struct Folds {
     pub rooms: Vec<Room>,
     /// Where a step stands that is being filled in.
     pub ghost: Option<lensweft_editor::InsertionSlot>,
+    /// All cards in this projection reserve the same space for values.
+    pub values: bool,
+    pub heights: HashMap<Id, f32>,
     starts: HashMap<Id, usize>,
 }
 
@@ -41,6 +44,8 @@ impl Folds {
             blocks,
             rooms: Vec::new(),
             ghost: None,
+            values: false,
+            heights: HashMap::new(),
             starts,
         }
     }

@@ -18,8 +18,6 @@ const COMPACT_ITEM: f32 = 28.;
 pub(in crate::studio) const INSET: f32 = 24.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 0.;
-/// Leave room for the answer before labelling Copy and Save.
-pub(super) const NAMED_ACTIONS: f32 = 600.;
 const WIDE_STEPS: f32 = 900.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
@@ -432,6 +430,9 @@ impl Results {
     pub(super) fn output_title(&self, at: usize, locale: Locale) -> String {
         let (id, value) = &self.report.outputs[at];
         let name = self.name(id);
+        if private_values::is_secret(id.as_str()) || private_values::is_secret(&name) {
+            return locale.label(Msg::Source("Hidden", "Đã ẩn")).into();
+        }
         match value {
             Value::Table(_) if self.unmatched_filter(at) => locale
                 .label(Msg::Source("No rows matched", "Không có hàng nào khớp"))
@@ -458,8 +459,15 @@ impl Studio {
     ) -> Div {
         let locale = self.locale;
         let status = results.status();
-        let running = self.run_goes_on().then(|| {
-            let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
+        let running = self.canvas_run_active().then(|| {
+            let heading = if self.run_goes_on() {
+                locale.label(Msg::Source("Running again…", "Đang chạy lại…"))
+            } else {
+                locale.label(Msg::Source(
+                    "Run outcome unknown",
+                    "Chưa rõ kết quả lượt chạy",
+                ))
+            };
             let mark = if self.run_progress_shows() {
                 div()
                     .debug_selector(|| "run-results-spinner".into())
@@ -622,19 +630,24 @@ impl Studio {
                 if let Some(check) = &results.check
                     && results.item == Some(Item::Rows(check.input)) =>
             {
-                let number = locale.quantity(
+                let rows = row_words(
                     results
                         .visible_count(self.plain_comparison, cx)
                         .unwrap_or_default(),
+                    locale,
                 );
                 let title = match (locale, check.group) {
-                    (Locale::En, 2) => format!("{number} {name} left out"),
-                    (Locale::En, 1) => format!("{number} {name} stayed"),
-                    (Locale::Vi, 2) => format!("Đã bỏ {number} {name}"),
-                    (Locale::Vi, 1) => format!("Đã giữ {number} {name}"),
-                    _ => format!("{number} {name}"),
+                    (Locale::En, 2) => format!("{rows} left out"),
+                    (Locale::En, 1) => format!("{rows} stayed"),
+                    (Locale::Vi, 2) => format!("Đã bỏ {rows}"),
+                    (Locale::Vi, 1) => format!("Đã giữ {rows}"),
+                    _ => rows,
                 };
-                vec![words(title).into_any_element()]
+                vec![
+                    words(title).into_any_element(),
+                    crate::ui::form_controls::field::result_tag(theme, name.into())
+                        .into_any_element(),
+                ]
             }
             (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
@@ -642,9 +655,17 @@ impl Studio {
             }
             (None, None, _) => vec![words(answer).into_any_element()],
         };
+        let body_value = selected.is_some_and(|at| {
+            matches!(
+                results.report.outputs[at].1,
+                Value::Text(_) | Value::Integer(_) | Value::Boolean(_) | Value::Date(_)
+            )
+        });
         let source = results
             .shown_step()
-            .filter(|_| primary && !stale && self.in_memory.is_none() && comparison.is_none())
+            .filter(|_| {
+                primary && !body_value && !stale && self.in_memory.is_none() && comparison.is_none()
+            })
             .filter(|step| self.step_is_there(step))
             .map(|step| {
                 let title = results.summary.title(step, locale);
@@ -716,7 +737,7 @@ impl Studio {
             })
             .map(|check| {
                 let identity = results.identity;
-                let output = results.output_title(check.output, locale);
+                let output = results.name(&results.report.outputs[check.output].0);
                 let back = Parts::new(theme, Density::Compact).button(
                     "return-output",
                     Button::Quiet,
@@ -740,17 +761,19 @@ impl Studio {
             .min_w_0()
             .items_center()
             .gap(px(8.))
-            .child(
-                div()
-                    .id("run-results-mark")
-                    .flex_none()
-                    .tooltip(rail::status_tip(theme, &spoken))
-                    .child(if went_on {
-                        Icon::Warning.glyph(theme.warning)
-                    } else {
-                        status.icon().glyph(status.tone(theme))
-                    }),
-            )
+            .when(!open || went_on, |row| {
+                row.child(
+                    div()
+                        .id("run-results-mark")
+                        .flex_none()
+                        .tooltip(rail::status_tip(theme, &spoken))
+                        .child(if went_on {
+                            Icon::Warning.glyph(theme.warning)
+                        } else {
+                            status.icon().glyph(status.tone(theme))
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("run-results-status")
@@ -762,7 +785,7 @@ impl Studio {
                     .items_center()
                     .gap(px(6.))
                     .min_w_0()
-                    .children(answers)
+                    .when(!body_value, |row| row.children(answers))
                     .children(source)
                     .children(check)
                     .child(div().flex_1())
@@ -780,14 +803,10 @@ impl Studio {
                             let item = results.item;
                             let copy = locale.label(Msg::Source("Copy", "Sao chép"));
                             let parts = Parts::new(theme, Density::Compact);
-                            let button = if width >= NAMED_ACTIONS {
-                                parts.button("copy-result", Button::Quiet, copy, None)
-                            } else {
-                                parts
-                                    .action("copy-result", Button::Icon, copy)
-                                    .tooltip(rail::status_tip(theme, copy))
-                                    .child(Icon::ClipboardWrite.glyph(theme.muted))
-                            };
+                            let button = parts
+                                .action("copy-result", Button::Icon, copy)
+                                .tooltip(rail::status_tip(theme, copy))
+                                .child(Icon::ClipboardWrite.glyph(theme.muted));
                             in_memory_run::pressed(
                                 button.px_1().debug_selector(|| "copy-result".into()),
                                 cx,
@@ -824,9 +843,13 @@ impl Studio {
         running.unwrap_or(finished)
     }
 
-    /// What is below the line with the answer.
-    fn result_tabs(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Div {
-        use gpui_component::{Sizable, tab::TabBar};
+    pub(in crate::studio) fn result_tabs(
+        &self,
+        results: &Results,
+        show_time: bool,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let locale = self.locale;
         let labels = [
             lower_panel::RESULTS,
@@ -835,21 +858,51 @@ impl Studio {
         ];
         let pages = [Page::Results, Page::Steps, Page::Earlier];
         let count = if self.has_run_list() { 3 } else { 2 };
-        let tabs = TabBar::new("result-pages")
-            .segmented()
-            .small()
-            .children(
-                labels
-                    .into_iter()
-                    .take(count)
-                    .map(|label| locale.label(label)),
-            )
-            .selected_index(results.page as usize)
-            .on_click(cx.listener(move |s, at: &usize, w, c| {
-                if let Some(page) = pages.get(*at) {
-                    s.choose_results_page(*page, w, c);
-                }
-            }));
+        let tabs = div()
+            .id("result-pages")
+            .role(Role::TabList)
+            .aria_label(locale.label(lower_panel::RESULTS))
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(pages.into_iter().zip(labels).take(count).enumerate().map(
+                |(at, (page, label))| {
+                    let active = page == results.page;
+                    let words = locale.label(label);
+                    let tab = div()
+                        .id(("result-page", at))
+                        .debug_selector(move || format!("result-page-{at}"))
+                        .role(Role::Tab)
+                        .aria_selected(active)
+                        .aria_label(words)
+                        .track_focus(&results.focus.pages[at])
+                        .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, c| {
+                            if e.keystroke.modifiers != Modifiers::default() {
+                                return;
+                            }
+                            let next = match e.keystroke.key.as_str() {
+                                "left" => (at + count - 1) % count,
+                                "right" => (at + 1) % count,
+                                _ => return,
+                            };
+                            c.stop_propagation();
+                            s.choose_results_page(pages[next], w, c);
+                        }))
+                        .cursor_pointer()
+                        .rounded(px(crate::style::metrics::CHIP_RADIUS))
+                        .pr_1()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .focus_visible(move |d| theme.focus_ring(d))
+                        .text_color(rgb(if active { theme.ink } else { theme.muted }))
+                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(words);
+                    in_memory_run::pressed(tab, cx, move |s, w, c| {
+                        s.choose_results_page(page, w, c)
+                    })
+                },
+            ));
         let check_input = results
             .check
             .as_ref()
@@ -916,30 +969,24 @@ impl Studio {
                         }),
                 )
             });
-        let tone = if results.went_on() {
-            theme.warning
-        } else {
-            results.status().tone(theme)
-        };
         div()
             .debug_selector(|| "result-pages".into())
             .flex()
-            .flex_none()
+            .flex_initial()
+            .min_w_0()
             .items_center()
-            .justify_between()
             .gap_2()
-            .px_3()
-            .h(px(38.))
             .child(tabs)
             .children(check_input)
             .children(filters)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(tone))
-                    .child(took_words(results.took, locale)),
-            )
+            .when(show_time, |row| {
+                row.child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(took_words(results.took, locale)),
+                )
+            })
     }
 
     pub(in crate::studio) fn results_body(
@@ -981,6 +1028,22 @@ impl Studio {
                     .child(words),
             )
         });
+        let page = page.when(
+            results.page != Page::Earlier
+                && results.status() != ExecutionStatus::Succeeded
+                && !self.canvas_run_active(),
+            |page| {
+                page.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .pl(px(INSET))
+                        .h(px(36.))
+                        .child(self.run_outcome(results, true, width, theme, cx)),
+                )
+            },
+        );
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
@@ -989,7 +1052,7 @@ impl Studio {
                 .results_and_viewer(results, width, theme, cx)
                 .into_any_element(),
         };
-        let page = page.child(
+        page.child(
             div()
                 .flex()
                 .flex_col()
@@ -997,16 +1060,9 @@ impl Studio {
                 .min_h_0()
                 .min_w_0()
                 .overflow_hidden()
-                .when(self.run_goes_on(), |body| body.opacity(DIMMED))
+                .when(self.canvas_run_active(), |body| body.opacity(DIMMED))
                 .child(body),
-        );
-        page.when(width >= 400. && self.sheet.height.get() >= 78, |page| {
-            if self.run_goes_on() {
-                page.child(div().flex_none().h(px(38.)))
-            } else {
-                page.child(self.result_tabs(results, theme, cx))
-            }
-        })
+        )
     }
 
     fn results_and_viewer(
@@ -1052,6 +1108,30 @@ impl Studio {
         });
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
+            // A workflow stop retains its events but no output payloads.
+            // Name the last completed step without inventing a returned value.
+            None if results.report.terminal == Terminal::WorkflowStopped
+                && let Some(event) = results
+                    .report
+                    .events
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .find(|event| event.phase == Phase::Completed) =>
+            {
+                let title = results.summary.title(&event.node, locale);
+                let words = match locale {
+                    Locale::En => format!("Completed before stopping: {title}"),
+                    Locale::Vi => format!("Đã hoàn tất trước khi dừng: {title}"),
+                };
+                div()
+                    .id("results-before-stop")
+                    .role(Role::Status)
+                    .aria_label(words.clone())
+                    .p_4()
+                    .pl(px(INSET))
+                    .child(words)
+            }
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -1414,23 +1494,92 @@ impl Studio {
                             .into_any_element(),
                     }),
                 None => {
-                    let text = results.text.clone();
                     let held = results.held();
+                    let hidden = locale.label(Msg::Source("Hidden", "Đã ẩn"));
+                    let private = results.private_output();
+                    let text = if private {
+                        hidden.to_owned()
+                    } else {
+                        results.text.clone()
+                    };
                     let value = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
-                    let in_title = self.last_width >= 900
+                    let main = self.last_width >= 900
                         && results.status() == ExecutionStatus::Succeeded
-                        && matches!(item, Item::Output(_));
+                        && matches!(item, Item::Output(_))
+                        && matches!(
+                            value,
+                            Some(
+                                Value::Text(_)
+                                    | Value::Integer(_)
+                                    | Value::Date(_)
+                                    | Value::Boolean(_)
+                            )
+                        );
+                    let source = results
+                        .shown_step()
+                        .filter(|step| {
+                            main && !self.last_run_is_old()
+                                && self.in_memory.is_none()
+                                && self.step_is_there(step)
+                        })
+                        .map(|step| {
+                            let step = step.clone();
+                            let title = results.summary.title(&step, locale);
+                            let identity = results.identity;
+                            let words = match locale {
+                                Locale::En => format!("From {title}"),
+                                Locale::Vi => format!("Từ {title}"),
+                            };
+                            let button = div()
+                                .id("result-source")
+                                .debug_selector(|| "result-source".into())
+                                .role(Role::Button)
+                                .aria_label(words.clone())
+                                .track_focus(&results.focus.source)
+                                .focus_visible(move |d| theme.focus_ring(d))
+                                .cursor_pointer()
+                                .text_color(rgb(theme.muted))
+                                .text_size(px(metrics::CAPTION))
+                                .child(words);
+                            in_memory_run::pressed(button, cx, move |s, w, c| {
+                                if s.in_memory.is_none()
+                                    && s.results.as_ref().is_some_and(|r| {
+                                        r.identity == identity
+                                            && r.pin.same_steps(s)
+                                            && r.shown_step() == Some(&step)
+                                    })
+                                {
+                                    s.show_run_step(&step, w, c);
+                                }
+                            })
+                        });
                     let content = div()
                         .id("result-value")
                         .debug_selector(|| "result-value".into())
+                        .flex_none()
                         .role(Role::Label)
                         .aria_label(text.clone())
                         .whitespace_normal();
                     let content = match value {
-                        Some(Value::Integer(_) | Value::Date(_) | Value::Boolean(_))
-                            if in_title =>
-                        {
-                            content
+                        _ if private => content.child(text),
+                        _ if main => {
+                            let Item::Output(at) = item else {
+                                unreachable!()
+                            };
+                            let words = if matches!(value, Some(Value::Text(_))) {
+                                text
+                            } else {
+                                results.output_title(at, locale)
+                            };
+                            content.flex().flex_col().items_start().child(
+                                div()
+                                    .max_w_full()
+                                    .debug_selector(|| "run-answer".into())
+                                    .text_size(px(22.))
+                                    .line_height(px(30.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(words),
+                            )
                         }
                         Some(Value::Record(fields)) => {
                             content.children(fields.iter().map(|(key, value)| {
@@ -1445,9 +1594,13 @@ impl Studio {
                                             .text_color(rgb(theme.muted))
                                             .child((*key).to_string()),
                                     )
-                                    .child(
-                                        div().flex_1().min_w_0().child(shown_text(value, locale)),
-                                    )
+                                    .child(div().flex_1().min_w_0().child(
+                                        if private_values::is_secret(key) {
+                                            hidden.to_owned()
+                                        } else {
+                                            whole_text(value, locale)
+                                        },
+                                    ))
                             }))
                         }
                         Some(Value::ListText(items)) => {
@@ -1463,7 +1616,9 @@ impl Studio {
                                             .text_color(rgb(theme.muted))
                                             .child(locale.quantity(at + 1)),
                                     )
-                                    .child(run_results::readable(item))
+                                    .child(run_results::readable(&private_values::result_text(
+                                        item, locale,
+                                    )))
                             }))
                         }
                         _ => content.child(text),
@@ -1473,6 +1628,7 @@ impl Studio {
                             reading.px_2().py_1()
                         })
                         .child(content)
+                        .children(source)
                         .into_any_element()
                 }
             },
@@ -1866,18 +2022,30 @@ impl Studio {
                     div()
                         .flex()
                         .gap_2()
-                        .child(
-                            Parts::new(theme, Density::Compact)
-                                .button("run-results-show-step", Button::Secondary, words, icon)
-                                .debug_selector(|| "run-results-show-step".into())
-                                .key_context("ActivateChoice")
-                                .track_focus(&results.focus.show)
-                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                    s.mend_run_step(&step, w, c)
-                                }))
-                                .on_click(
-                                    cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c)),
-                                ),
+                        .when(
+                            !chosen || inside.is_some() || !self.shows_step_form(),
+                            |row| {
+                                row.child(
+                                    Parts::new(theme, Density::Compact)
+                                        .button(
+                                            "run-results-show-step",
+                                            Button::Secondary,
+                                            words,
+                                            icon,
+                                        )
+                                        .debug_selector(|| "run-results-show-step".into())
+                                        .key_context("ActivateChoice")
+                                        .track_focus(&results.focus.show)
+                                        .on_action(cx.listener(
+                                            move |s, _: &ActivateChoice, w, c| {
+                                                s.mend_run_step(&step, w, c)
+                                            },
+                                        ))
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.mend_run_step(&click, w, c)
+                                        })),
+                                )
+                            },
                         )
                         .children(offer),
                 )

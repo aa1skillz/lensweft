@@ -65,7 +65,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(pos(300.), MouseButton::Left, Default::default());
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":360}}})
+        json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":340}}})
     );
     cx.update(|w, c| {
         let s = s.read(c);
@@ -93,7 +93,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
         s.read_with(cx, |s, _| s.workbench.pref(Side::Right).size),
-        392
+        372
     );
     let right = splitter_bounds(cx, Side::Right).center();
     cx.simulate_event(gpui::MouseDownEvent {
@@ -182,14 +182,14 @@ fn restart_preserves_intent_and_apply_only(cx: &mut TestAppContext) {
     let path = dir.join(FILE);
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":360}}})
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":340}}})
     );
     assert_eq!(s.read_with(cx, |s, _| s.locale), Locale::En);
     cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
     cx.simulate_keystrokes("tab space tab tab space tab tab space tab tab enter");
     assert_eq!(
         snapshot(&path),
-        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":360}},"locale":"vi","theme":"dark","density":"comfortable"})
+        json!({"version":1,"docks":{"left":{"open":true,"size":248},"right":{"open":false,"size":340}},"locale":"vi","theme":"dark","density":"comfortable"})
     );
     cx.update(|w, c| {
         assert_eq!(s.read(c).preferences.as_ref().unwrap().writes, 2);
@@ -401,7 +401,7 @@ fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) 
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
         assert_eq!(
             snapshot(&s.preferences.as_ref().unwrap().dir.join(FILE))["docks"]["right"],
-            json!({"open": false, "size": 360})
+            json!({"open": false, "size": 340})
         );
     });
 }
@@ -430,14 +430,14 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
     });
     cx.simulate_keystrokes("left");
     let file = dir.join(FILE);
-    assert_eq!(snapshot(&file)["docks"]["right"]["size"], 368);
+    assert_eq!(snapshot(&file)["docks"]["right"]["size"], 348);
     let other = b"[1,[false,310],[true,290],null]";
     fs::write(&file, other).unwrap();
     cx.simulate_keystrokes("right right");
     s.read_with(cx, |s, _| {
         assert!(s.document.editable().is_none());
         assert!(s.error && s.preference_access() == Access::Conflict);
-        assert_eq!(s.workbench.pref(Side::Right).size, 352);
+        assert_eq!(s.workbench.pref(Side::Right).size, 332);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
     });
     assert_eq!(fs::read(&file).unwrap(), other);

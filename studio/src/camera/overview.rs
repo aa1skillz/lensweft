@@ -284,6 +284,7 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
+    inset_left: f32,
     bar_height: Pixels,
     map_width: f32,
     map_height: f32,
@@ -330,6 +331,7 @@ fn inset_with_selection(
     theme: Theme,
 ) -> Stateful<Div> {
     let OverviewGeometry {
+        inset_left,
         bar_height,
         map_width,
         map_height,
@@ -371,7 +373,7 @@ fn inset_with_selection(
             inset
                 .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
-                .right_0()
+                .left(px(inset_left))
                 .bottom(bar_height + px(10.))
                 .w(px(map_width + 2.))
                 .h(px(HEAD + map_height + 2.))
@@ -442,6 +444,14 @@ fn overview_continuation_button(
 }
 
 impl Studio {
+    pub(in crate::studio) fn menu_toggle(&self, window: &Window) -> Option<&FocusHandle> {
+        self.navigation
+            .overview
+            .toggle
+            .get()
+            .filter(|toggle| toggle.is_rendered(window))
+    }
+
     fn overview_available(&self, cx: &App) -> bool {
         self.camera_local_fit_available(cx)
             && self.navigation.pinch.is_none()
@@ -514,6 +524,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
+                inset_left: 0.,
                 bar_height: px(shell.canvas_bar()),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
@@ -1121,6 +1132,8 @@ impl Studio {
         slot.close();
         if let Some(toggle) = slot.toggle.get().filter(|f| f.is_rendered(window)) {
             window.focus(toggle, cx);
+        } else if self.layout_trigger.is_rendered(window) {
+            window.focus(&self.layout_trigger, cx);
         }
         cx.notify();
     }
@@ -1222,18 +1235,17 @@ impl Studio {
             .aria_label(label)
             .aria_expanded(current.is_some())
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Canvas.glyph(theme.ink))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !toggle.is_rendered(window)
                     || !window.is_window_active()
                     || !draft.matches(this)
                     || !Rc::ptr_eq(&camera_visit, &this.navigation.fit_visit)
-                    || !this.overview_available(cx)
+                    || (!matches!(this.menu, Some(Menu::Layout | Menu::Zoom))
+                        && !this.overview_available(cx))
                 {
                     return;
                 }
-                let slot = &this.navigation.overview;
-                let mounted = slot.current.borrow().clone();
+                let mounted = this.navigation.overview.current.borrow().clone();
                 let same = match (&rendered_open, &rendered_epoch, &mounted) {
                     (None, None, None) => true,
                     (Some(a), Some(epoch), Some(b)) => {
@@ -1244,6 +1256,13 @@ impl Studio {
                 if !same {
                     return;
                 }
+                if matches!(this.menu, Some(Menu::Layout | Menu::Zoom)) {
+                    this.close_menu(window, cx);
+                    if !this.overview_available(cx) {
+                        return;
+                    }
+                }
+                let slot = &this.navigation.overview;
                 if mounted.is_some() {
                     slot.close();
                 } else if let Some(draft) = DraftPin::current(this) {
@@ -1288,6 +1307,7 @@ impl Studio {
                     v,
                     label,
                     OverviewGeometry {
+                        inset_left: (width - map_width - 26.).max(0.),
                         bar_height,
                         map_width,
                         map_height,

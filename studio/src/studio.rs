@@ -150,10 +150,14 @@ mod flowchart_paint;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "flowchart_paint_test.rs"]
 mod flowchart_paint_test;
+#[path = "flowchart_run.rs"]
+mod flowchart_run;
 #[path = "flowchart_tables.rs"]
 mod flowchart_tables;
 #[path = "flowchart_threads.rs"]
 mod flowchart_threads;
+#[path = "flowchart_values.rs"]
+mod flowchart_values;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
 #[cfg(test)]
@@ -497,8 +501,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenRunMenu, Some("RunMenuTrigger")),
         KeyBinding::new("space", OpenRunMenu, Some("RunMenuTrigger")),
         KeyBinding::new("down", OpenRunMenu, Some("RunMenuTrigger")),
-        KeyBinding::new("enter", OpenLayout, Some("LayoutTrigger")),
-        KeyBinding::new("space", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("down", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("enter", ChooseMenu, Some("CommandItem")),
         KeyBinding::new("space", ChooseMenu, Some("CommandItem")),
@@ -527,6 +529,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
         KeyBinding::new("ctrl-0", ResetZoom, canvas_keys),
+        KeyBinding::new("ctrl-=", ZoomIn, canvas_keys),
+        KeyBinding::new("ctrl--", ZoomOut, canvas_keys),
         KeyBinding::new("f", Fit, canvas_keys),
         KeyBinding::new("t", NextThreads, canvas_keys),
         KeyBinding::new("alt-1", Vertical, workspace),
@@ -620,14 +624,14 @@ impl DraftPin {
         Self {
             session: session.clone(),
             revision: draft.document().revision(),
-            orientation: draft.editor().orientation(),
+            orientation: draft.direction(),
         }
     }
 
     fn matches_draft(&self, session: &Rc<()>, draft: &Draft) -> bool {
         Rc::ptr_eq(&self.session, session)
             && self.revision == draft.document().revision()
-            && self.orientation == draft.editor().orientation()
+            && self.orientation == draft.direction()
     }
 
     /// The steps are the same. The flowchart can be turned meanwhile.
@@ -768,9 +772,12 @@ pub struct Studio {
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
+    strip_focus: FocusHandle,
+    strip_cursor: Option<(DraftPin, usize)>,
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; commands::MENU_ROOM],
     menu_scroll: ScrollHandle,
+    zoom_has_overview: Cell<bool>,
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
@@ -802,6 +809,7 @@ pub struct Studio {
     typed_json_path_focus: FocusHandle,
     scroll: ScrollHandle,
     library_pressed: bool,
+    landing: Option<library::landing::Landing>,
     reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     step_box: Option<step_box::StepBox>,
@@ -892,6 +900,7 @@ enum NodePresentation {
         digits: usize,
     },
     Flow {
+        values: bool,
         width: f32,
         scale: f32,
         ordinal: usize,
@@ -904,7 +913,7 @@ enum NodePresentation {
 
 /// Cards this far outside the window are drawn already, so that scrolling
 /// always meets a whole card.
-const AWAY: f32 = 400.;
+const AWAY: f32 = 160.;
 
 struct JsonTextEditPin {
     // A new Open may reuse workflow, revision and node IDs.
@@ -1074,6 +1083,8 @@ struct CanvasControl {
     /// Where a step goes that is added or pasted here.
     target: Option<Target>,
 }
+
+type DistantControl = (Rc<Cell<Bounds<Pixels>>>, Bounds<Pixels>);
 
 impl CanvasControl {
     fn new(node: Option<&lensweft_editor::Id>, focus: FocusHandle) -> Self {
@@ -1284,9 +1295,12 @@ impl Studio {
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
+            strip_focus: cx.focus_handle().tab_stop(true),
+            strip_cursor: None,
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             menu_scroll: ScrollHandle::new(),
+            zoom_has_overview: Cell::new(false),
             file_trigger: cx.focus_handle().tab_stop(true),
             navigation: Default::default(),
             camera: Camera::default(),
@@ -1316,6 +1330,7 @@ impl Studio {
             typed_json_path_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             library_pressed: false,
+            landing: None,
             reorder: None,
             canvas_controls: RefCell::default(),
             copied_steps: None,
@@ -1768,7 +1783,12 @@ impl Studio {
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
+        self.navigation.direction_margin = Default::default();
+        if let Some(draft) = self.document.editable_mut() {
+            draft.canvas_direction = self.choices.direction(draft.document().id().as_str());
+        }
         self.document_session = Rc::new(());
+        self.navigation.layout.get_mut().take();
         self.web_catalog = Default::default();
         self.refresh_document_connections(cx);
         self.copied_steps = None;
@@ -1778,7 +1798,15 @@ impl Studio {
         }
         self.retire_focus_camera_return();
         self.cancel_navigation();
-        self.camera = Camera::default();
+        self.camera = if self
+            .document
+            .editable()
+            .is_some_and(|draft| draft.direction() == Orientation::Horizontal)
+        {
+            Camera::Initial
+        } else {
+            Camera::default()
+        };
         self.before_focus = None;
         self.before_focus_drawer = None;
         self.workbench.right_dock_in_focus = false;
@@ -2508,8 +2536,7 @@ impl Studio {
         }
         let continuation = self.take_reveal_view_switch(view, window, cx);
         if self.document.editable().is_some_and(|draft| {
-            draft.view != view
-                || (view == View::Flowchart && draft.editor().orientation() != orientation)
+            draft.view != view || (view == View::Flowchart && draft.direction() != orientation)
         }) {
             self.retire_focus_camera_return();
         }
@@ -2517,14 +2544,21 @@ impl Studio {
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        let orientation_changed =
-            view == View::Flowchart && draft.editor().orientation() != orientation;
+        let orientation_changed = view == View::Flowchart && draft.direction() != orientation;
         if draft.view != view || orientation_changed {
             cx.stop_active_drag(window);
             self.scroll.set_offset(Point::default());
         }
         match view {
-            View::Flowchart => draft.orient(orientation),
+            View::Flowchart if orientation_changed => {
+                self.navigation.direction_margin = Default::default();
+                let key = draft.document().id().as_str().to_owned();
+                draft.orient(orientation);
+                if self.choices.direction(&key).is_some() {
+                    self.choose(|choices| choices.remember_direction(key, orientation));
+                }
+            }
+            View::Flowchart => draft.select_view(view),
             View::Steps => draft.select_view(View::Steps),
         }
         self.finish_reveal_view_switch(continuation, window, cx);
@@ -4016,7 +4050,7 @@ impl Studio {
             .map(|element| match (place, lands, &offer) {
                 (GapPlace::Line(_, zoom), _, Some(offer)) => {
                     let orientation = { self.document.editable() }
-                        .map_or(Orientation::Vertical, |d| d.editor().orientation());
+                        .map_or(Orientation::Vertical, |d| d.direction());
                     let words = words || paste_places::worded(zoom, orientation);
                     paste_places::offered(element, offer, zoom, words, theme)
                 }
@@ -4235,6 +4269,22 @@ impl Studio {
                 })
                 .or_else(|| self.check_mark(node, folded))
         });
+        let evidence = row
+            .is_none()
+            .then(|| self.canvas_evidence(node))
+            .flatten()
+            .unwrap_or_default();
+        let mark = if evidence.stop {
+            Some(flowchart_card::RunMark {
+                kind: "terminal",
+                label: self.locale.label(Msg::Source("Stopped", "Đã dừng")),
+                glyph: (Icon::Stop, theme.muted),
+                ended: false,
+            })
+        } else {
+            mark
+        };
+        let counts = row.is_none().then(|| self.filter_counts(node)).flatten();
         let said = aloud.as_deref().unwrap_or(detail);
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
@@ -4245,9 +4295,22 @@ impl Studio {
         } else {
             format!("{title}. {said}. {scope}")
         };
+        if let Some((name, value)) = &evidence.row {
+            accessible_label.push_str(&format!(". {name} {value}"));
+        }
+        if let Some(time) = &evidence.time {
+            accessible_label.push_str(&format!(". {time}"));
+        }
         if let Some(mark) = mark {
             accessible_label.push_str(". ");
             accessible_label.push_str(mark.label);
+        }
+        if let Some((kept, removed)) = counts {
+            accessible_label.push_str(&format!(
+                ". {} {kept} · {} {removed}",
+                self.locale.label(Msg::Source("Kept", "Giữ")),
+                self.locale.label(Msg::Source("Removed", "Bỏ"))
+            ));
         }
         if draft.stops_before(&id) {
             accessible_label.push_str(". ");
@@ -4326,7 +4389,7 @@ impl Studio {
         }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
         // Across, no line is long enough to name a table beside it.
-        let across = draft.editor().orientation() == Orientation::Horizontal;
+        let across = draft.direction() == Orientation::Horizontal;
         let card_detail = match &named {
             Some(named) if !across => named.line(),
             _ => output_detail.clone(),
@@ -4336,8 +4399,10 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|named| named.cut_in_the_middle());
         // A wide row names the result in a column of its own.
-        let named = named.filter(|_| columns > steps_place::Columns::Step);
-        let row_detail = match &named {
+        let row_named = named
+            .as_deref()
+            .filter(|_| columns > steps_place::Columns::Step);
+        let row_detail = match row_named {
             Some(named) => named.goes_in().unwrap_or_default(),
             None => output_detail.clone(),
         };
@@ -4346,7 +4411,7 @@ impl Studio {
             Some(words) => format!("{row_detail} · {words}"),
             None => row_detail,
         };
-        let results = named.and_then(|named| {
+        let results = row_named.and_then(|named| {
             steps_place::results(id.as_str(), &named.results, columns, self.locale, theme)
         });
         // The whole text of a card that shortens it, and the word for its mark.
@@ -4362,7 +4427,7 @@ impl Studio {
         let tooltip_label =
             { stopped.into_iter() }.fold(tooltip_label, |label, words| format!("{label}\n{words}"));
         // The pale card and its dashed line say it, as in Steps the heading does.
-        let passed = row.is_none() && quiet;
+        let passed = row.is_none() && (quiet || evidence.skipped);
         let mark = mark.filter(|_| !passed);
         // A chosen step is read, so it keeps its colours.
         let pale = passed && !selected;
@@ -4379,6 +4444,16 @@ impl Studio {
                 c.stop_propagation();
             }
         });
+        let (wrap_name, clock) = evidence
+            .time
+            .as_deref()
+            .map_or((detailed_flow, None), |time| {
+                flowchart_run::title_clock(&title, time, room, whole, cx)
+            });
+        let tooltip_label = match &evidence.time {
+            Some(time) => format!("{tooltip_label}\n{time}"),
+            None => tooltip_label,
+        };
         let visual_title = div()
             .font_weight(FontWeight::SEMIBOLD)
             .when(quiet, |title| title.text_color(rgb(theme.muted)))
@@ -4408,15 +4483,27 @@ impl Studio {
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
                 .mr(px(flow_ordinal
-                    .filter(|_| self.choices.numbers && !(narrow_card && mark.is_some()))
+                    .filter(|_| self.choices.numbers && mark.is_none())
                     .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
                     })))
-                .truncate()
+                .when(wrap_name, |name| {
+                    name.flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .line_height(px(17. * zoom.max(0.85)))
+                        .line_clamp(2)
+                })
+                .when(!wrap_name, |name| name.truncate())
                 .into_any_element()
         };
         let writes = naming.is_some();
+        let instrument = matches!(presentation, NodePresentation::Flow { values: true, .. })
+            && detailed_flow
+            && !narrow_card
+            && !writes
+            && top.is_none();
         let visual_title = naming.unwrap_or(visual_title);
         element
             .aria_label(accessible_label)
@@ -4453,8 +4540,10 @@ impl Studio {
             .px(px(10. * whole))
             .when(row.is_some(), |step| step.pr(px(30.)).gap(px(8.)))
             .when(row.is_none(), |card| {
-                card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
-                    .gap(px(10. * zoom))
+                card.when(mark.is_some() && !instrument, |card| {
+                    card.pr(px(30. * zoom.max(0.75)))
+                })
+                .gap(px(10. * zoom))
             })
             .text_size(px(if row.is_some() {
                 metrics::BODY
@@ -4483,7 +4572,7 @@ impl Studio {
                         .child(index.to_string()),
                 )
             })
-            .child({
+            .map(|element| {
                 let icon = node_icon(node);
                 let size = px(16. * zoom.max(0.75));
                 let selector = format!("designer-glyph-{}-{}", id.as_str(), icon.asset());
@@ -4495,10 +4584,11 @@ impl Studio {
                     .flex_none()
                     .size(size)
                     .child(icon.glyph(tint).size(size));
-                {
+                let tile = {
                     // The tile gives each step a face that is found at a glance.
                     let (side, radius) = match row {
                         Some(_) => (26., metrics::CONTROL_RADIUS),
+                        None if instrument => (22. * zoom, 6. * zoom),
                         None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
                     };
                     div()
@@ -4506,71 +4596,125 @@ impl Studio {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(narrow_card || holds, |tile| tile.hidden())
+                        .when(narrow_card || (holds && !instrument), |tile| tile.hidden())
                         .size(px(side))
                         .rounded(px(radius))
                         .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
                         .bg(rgb(tone.fill))
                         .child(glyph)
-                        .into_any_element()
+                };
+                if instrument {
+                    let header = div()
+                        .w_full()
+                        .flex_none()
+                        .flex()
+                        .relative()
+                        .items_center()
+                        .min_h(px(if clock.is_some() { 34. } else { 22. } * zoom))
+                        .gap(px(7. * zoom))
+                        .when(mark.is_some() || clock.is_some(), |header| {
+                            header.pr(px(if clock.is_some() || self.choices.numbers {
+                                50. * zoom.max(0.85)
+                            } else {
+                                22. * zoom.max(0.75)
+                            }))
+                        })
+                        .child(tile)
+                        .child(visual_title)
+                        .when_some(clock, |header, time| {
+                            header.child(
+                                div()
+                                    .debug_selector(|| format!("flowchart-time-{}", id.as_str()))
+                                    .absolute()
+                                    .right_0()
+                                    .bottom_0()
+                                    .flex_none()
+                                    .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                                    .text_color(rgb(theme.muted))
+                                    .child(time.to_owned()),
+                            )
+                        });
+                    let card = element
+                        .flex_col()
+                        .items_start()
+                        .justify_start()
+                        .pt(px(9. * zoom))
+                        .gap(px(5. * zoom))
+                        .child(header);
+                    if let Some(inside) = inside.filter(|i| i.stopped.is_some()) {
+                        let room = (room - 20.) * whole;
+                        return card.child(inside.view(id.as_str(), room, zoom, theme));
+                    }
+                    let face = flowchart_values::Face::new(
+                        draft,
+                        node,
+                        named.as_deref(),
+                        detail,
+                        self.locale,
+                    );
+                    return card.child(
+                        face.observed(evidence.row.as_ref(), counts.is_some())
+                            .view(id.as_str(), zoom, theme, counts, self.locale)
+                            .when(pale, |v| v.opacity(0.7)),
+                    );
                 }
+                element.child(tile).child(
+                    div()
+                        .flex()
+                        .when(row.is_none(), |label| label.flex_col())
+                        .when(row.is_some(), |label| {
+                            label.items_center().gap_3().h(px(step_height))
+                        })
+                        .min_w_0()
+                        .flex_1()
+                        .when(pale, |label| label.opacity(0.7))
+                        .child(visual_title)
+                        .when(row.is_some() && !writes, |label| {
+                            let selector = format!("steps-detail-{}", id.as_str());
+                            label.child(
+                                div()
+                                    .id(selector.clone())
+                                    .debug_selector(move || selector)
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .truncate()
+                                    .child(row_detail),
+                            )
+                        })
+                        .children(inside.map(|inside| {
+                            let room = (room - 20.) * whole - 24. * zoom;
+                            inside
+                                .view(id.as_str(), room, zoom, theme)
+                                .mt(px(3. * zoom))
+                        }))
+                        .when(detailed_flow && !writes && !holds, |label| {
+                            let prefix = if output.is_some() {
+                                "flowchart-node-output"
+                            } else {
+                                "flowchart-detail"
+                            };
+                            let selector = format!("{prefix}-{}", id.as_str());
+                            label.child(
+                                div()
+                                    .id(selector.clone())
+                                    .debug_selector(move || selector)
+                                    .text_size(px(flowchart_paint::caption_size(
+                                        metrics::CAPTION,
+                                        zoom,
+                                    )))
+                                    .line_height(px(16. * zoom.max(0.85)))
+                                    .text_color(rgb(theme.muted))
+                                    .when(long, |detail| detail.whitespace_normal().line_clamp(3))
+                                    .when(!long, |detail| {
+                                        detail.truncate().when(middle, Styled::text_ellipsis_middle)
+                                    })
+                                    .child(card_detail),
+                            )
+                        }),
+                )
             })
-            .child(
-                div()
-                    .flex()
-                    .when(row.is_none(), |label| label.flex_col())
-                    .when(row.is_some(), |label| {
-                        label.items_center().gap_3().h(px(step_height))
-                    })
-                    .min_w_0()
-                    .flex_1()
-                    .when(pale, |label| label.opacity(0.7))
-                    .child(visual_title)
-                    .when(row.is_some() && !writes, |label| {
-                        let selector = format!("steps-detail-{}", id.as_str());
-                        label.child(
-                            div()
-                                .id(selector.clone())
-                                .debug_selector(move || selector)
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .truncate()
-                                .child(row_detail),
-                        )
-                    })
-                    .children(inside.map(|inside| {
-                        let room = (room - 20.) * whole - 24. * zoom;
-                        inside
-                            .view(id.as_str(), room, zoom, theme)
-                            .mt(px(3. * zoom))
-                    }))
-                    .when(detailed_flow && !writes && !holds, |label| {
-                        let prefix = if output.is_some() {
-                            "flowchart-node-output"
-                        } else {
-                            "flowchart-detail"
-                        };
-                        let selector = format!("{prefix}-{}", id.as_str());
-                        label.child(
-                            div()
-                                .id(selector.clone())
-                                .debug_selector(move || selector)
-                                .text_size(px(flowchart_paint::caption_size(
-                                    metrics::CAPTION,
-                                    zoom,
-                                )))
-                                .line_height(px(16. * zoom.max(0.85)))
-                                .text_color(rgb(theme.muted))
-                                .when(long, |detail| detail.whitespace_normal().line_clamp(3))
-                                .when(!long, |detail| {
-                                    detail.truncate().when(middle, Styled::text_ellipsis_middle)
-                                })
-                                .child(card_detail),
-                        )
-                    }),
-            )
             .children(results)
             .children(rows)
             .when_some(
@@ -4584,11 +4728,15 @@ impl Studio {
                             .debug_selector(move || selector)
                             .absolute()
                             .top(px(5. * zoom))
-                            .right(px(6. * zoom))
+                            .right(px(if mark.is_some() {
+                                26. * zoom
+                            } else {
+                                6. * zoom
+                            }))
                             .px(px(5. * zoom))
                             .rounded(px(metrics::CHIP_RADIUS * zoom))
                             .bg(rgb(theme.hover))
-                            .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                            .text_size(px(flowchart_paint::caption_size(12., zoom)))
                             .line_height(px(14. * zoom.max(0.85)))
                             .text_color(rgb(theme.muted))
                             .child(ordinal.to_string()),
@@ -4707,14 +4855,23 @@ impl Studio {
     fn flowchart(
         &self,
         draft: &Draft,
-        graph: Graph,
+        layout: &camera::Layout,
         // The zoom, the window's reach and where it looks.
         (z, reach, offset): (f32, (f32, f32), Point<Pixels>),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let orientation = draft.editor().orientation();
+        let orientation = draft.direction();
 
+        let graph = layout.borrow_dependent();
+        // Keep a margin around the window for the next frame.
+        let far = |at: (f32, f32), size: (f32, f32)| {
+            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
+                let at = at * z + f32::from(offset);
+                at + size * z < -AWAY || at > reach + AWAY
+            };
+            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
+        };
         let passed = self.passed_arms(&graph.arms);
         let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
         // The other arm was passed by, so the run went along this one.
@@ -4728,8 +4885,7 @@ impl Studio {
             .collect();
         // A literal condition is known before a run. Only quiet its wire,
         // without claiming execution or disabling authoring in either arm.
-        let mut literal_conditions = HashMap::new();
-        Self::literal_conditions(draft.root().nodes, &mut literal_conditions);
+        let literal_conditions = &layout.borrow_owner().conditions;
         let mut skipped = Vec::with_capacity(graph.arms.len());
         for arm in &graph.arms {
             let literal = arm.steps.scope.last().and_then(|step| {
@@ -4743,28 +4899,44 @@ impl Studio {
             skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
         }
         // While a run waits, what it has not come to yet stands back.
-        let stands_back = |node: &Node| self.is_ahead(node.id());
+        let stands_back = |node: &Node| {
+            self.is_ahead(node.id())
+                || (!self.run_goes_on()
+                    && matches!(
+                        self.run_terminal_mark(node.id()),
+                        Some(in_memory_run::run_summary::TerminalMark::NotTaken)
+                    ))
+        };
+        let flows = &layout.borrow_owner().flows;
         let ink = |source: crate::graph::Source<'_>, arm: Option<usize>| {
             let passed = is_passed(arm) || arm.is_some_and(|arm| skipped[arm]);
             let color = if passed || source.is_some_and(|node| self.leads_ahead(node.id())) {
                 theme.control_outline
             } else {
-                theme.meaningful_edge
+                flows.ink(source, theme)
             };
-            flowchart_paint::Ink { color, passed }
+            flowchart_paint::Ink {
+                color,
+                passed,
+                between_rows: false,
+            }
         };
-        let connectors = Self::graph_paths(&graph, orientation, z, ink);
+        let connectors = Self::graph_paths(graph, orientation, z, ink, far);
         let folds = graph.folds.clone();
-        let frames = graph.frames.iter().map(|frame| {
-            let passed = is_passed(frame.arm);
-            self.frame_under(draft, frame, &folds, (z, passed), theme)
-        });
+        let frames = graph
+            .frames
+            .iter()
+            .filter(|f| !far(f.origin, f.size))
+            .map(|frame| {
+                let passed = is_passed(frame.arm);
+                self.frame_under(draft, frame, &folds, (z, passed), theme)
+            });
         let frames: Vec<_> = frames.collect();
         // The fold buttons stand over the cards, on the edge where the line leaves.
         let tags: Vec<_> = graph
             .items
             .iter()
-            .filter(|_| flowchart_paint::show_detail(z))
+            .filter(|item| flowchart_paint::show_detail(z) && !far(item.origin, item.size))
             .filter_map(|item| {
                 use step_blocks::Fold;
                 let (what, count) = match item.kind {
@@ -4814,15 +4986,30 @@ impl Studio {
         // The words of a place take the room of the name beside the line.
         let places =
             self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
-        // Keep a margin around the window for the next frame.
-        let far = |at: (f32, f32), size: (f32, f32)| {
-            let beyond = |at: f32, size: f32, offset: Pixels, reach: f32| {
-                let at = at * z + f32::from(offset);
-                at + size * z < -AWAY || at > reach + AWAY
-            };
-            beyond(at.0, size.0, offset.x, reach.0) || beyond(at.1, size.1, offset.y, reach.1)
-        };
         let dots = dots(&far);
+        let incoming = self
+            .run_goes_on()
+            .then(|| {
+                graph.items.iter().find_map(|item| {
+                    let Kind::Node(node, _) = item.kind else {
+                        return None;
+                    };
+                    if far(item.origin, item.size)
+                        || self.running_mark(node.id()) != Some(in_memory_run::RunningMark::Now)
+                    {
+                        return None;
+                    }
+                    flowchart_run::incoming(
+                        graph,
+                        orientation,
+                        node.id(),
+                        z,
+                        theme,
+                        cx.reduce_motion(),
+                    )
+                })
+            })
+            .flatten();
         let data = subflow_card::CardData::for_draft(&self.card_data, draft);
         let tables: Vec<_> = graph
             .items
@@ -4836,7 +5023,9 @@ impl Studio {
                         item.origin.1 + item.size.1,
                     );
                     let line = (line.0 * z, line.1 * z);
-                    if self.gives_what_stands_there(node) {
+                    if (folds.values && (self.last_run().is_none() || self.last_run_is_old()))
+                        || self.gives_what_stands_there(node)
+                    {
                         return None;
                     }
                     self.step_tables(draft, node, data.passed_on(node.id()), (line, z), theme, cx)
@@ -4871,11 +5060,20 @@ impl Studio {
             .collect();
         let mut authored_ordinal = 0;
         let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
-        let items = graph.items.into_iter().map(|item| {
+        #[cfg(test)]
+        self.navigation.cards.set(0);
+        let mut distant = Vec::new();
+        let items = graph.items.iter().cloned().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
             match item.kind {
+                Kind::Node(..)
+                    if folds.values && !flowchart_paint::show_detail(z) && h > 64. * z =>
+                {
+                    y += (h - 64. * z) / 2.;
+                    h = 64. * z;
+                }
                 Kind::Slot(ref target) => {
                     let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
@@ -4917,7 +5115,7 @@ impl Studio {
                 _ => {}
             }
             if far(item.origin, item.size)
-                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), cx)
+                && let Some(place) = self.far_place(&item.kind, ((x, y), (w, h)), &mut distant, cx)
             {
                 if let Kind::Node(node, _) = item.kind {
                     authored_ordinal += 1;
@@ -4926,6 +5124,10 @@ impl Studio {
                     }
                 }
                 return place;
+            }
+            #[cfg(test)]
+            if matches!(item.kind, Kind::Node(..)) {
+                self.navigation.cards.update(|n| n + 1);
             }
             let is_end = matches!(item.kind, Kind::End);
             let ahead = match item.kind {
@@ -4972,7 +5174,7 @@ impl Studio {
                     let block = &folds.blocks[at].0;
                     let place = block.steps.first().and_then(|id| draft.root().locate(id));
                     let Some((sequence, first)) = place else {
-                        return gpui::Empty.into_any_element();
+                        return faces::Place::Draw(gpui::Empty.into_any_element());
                     };
                     let shown = step_blocks::Shown {
                         block,
@@ -5006,6 +5208,7 @@ impl Studio {
                         node,
                         self.locale.label(scope),
                         NodePresentation::Flow {
+                            values: folds.values,
                             width: item.size.0,
                             scale: z,
                             ordinal,
@@ -5031,7 +5234,9 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
-                Kind::Ghost => self.ghost_card(z, theme, cx),
+                Kind::Ghost => self
+                    .landing_card(theme, cx)
+                    .unwrap_or_else(|| self.ghost_card(z, theme, cx)),
                 // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
                     if (label == crate::graph::LOOP_CAPTION
@@ -5073,40 +5278,60 @@ impl Studio {
                     .bg(rgb(ink(item.source, item.arm).color))
                     .into_any_element(),
             };
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .line_height(px(18. * z))
-                .when(is_end, |terminal| {
-                    terminal.debug_selector(|| "flowchart-end".into())
-                })
-                .when(leaves || matches!(does, Some((_, None))), |step| {
-                    step.opacity(0.4)
-                })
-                .when(ahead, |step| step.opacity(0.55))
-                .children(
-                    holds
-                        .then(|| subflow_card::sheets(z, theme))
-                        .into_iter()
-                        .flatten(),
-                )
-                .child(content)
-                .children(does.and_then(|(family, words)| {
-                    flowchart_card::data_pill(words?, family, z, theme)
-                }))
-                .into_any_element()
+            faces::Place::Draw(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .line_height(px(18. * z))
+                    .when(is_end, |terminal| {
+                        terminal.debug_selector(|| "flowchart-end".into())
+                    })
+                    .when(leaves, |step| step.opacity(0.4))
+                    .when(matches!(does, Some((_, None))), |step| step.opacity(0.82))
+                    .when(ahead, |step| step.opacity(0.55))
+                    .children(
+                        holds
+                            .then(|| subflow_card::sheets(z, theme))
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .child(content)
+                    .children(does.and_then(|(family, words)| {
+                        flowchart_card::data_pill(words?, family, z, theme)
+                    }))
+                    .into_any_element(),
+            )
+        });
+        let items = layout.borrow_owner().stops.mount(items);
+        // The same world origin serves every distant Tab stop. Publish their
+        // bounds in one prepaint instead of laying out a canvas inside each.
+        let locations = (!distant.is_empty()).then(|| {
+            canvas(
+                move |bounds, _, _| {
+                    for (slot, rect) in distant {
+                        slot.set(Bounds::new(rect.origin + bounds.origin, rect.size));
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element()
         });
         Self::flowchart_frame(
             graph.size,
             z,
             (frames, connectors),
-            { threads.into_iter() }
+            incoming
+                .into_iter()
+                .chain(threads)
                 .chain(tables)
                 .chain(beside)
                 .chain(items)
+                .chain(locations)
                 .chain(dots)
                 .chain(tags),
         )
@@ -5119,8 +5344,9 @@ impl Studio {
         &self,
         kind: &Kind<'_>,
         ((x, y), (w, h)): ((f32, f32), (f32, f32)),
+        distant: &mut Vec<DistantControl>,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<faces::Place> {
         let (key, node, target) = match kind {
             Kind::Node(node, _) if self.step_name_input(node.id(), cx).is_none() => (
                 format!("node-{}", node.id().as_str()),
@@ -5128,24 +5354,25 @@ impl Studio {
                 None,
             ),
             Kind::Slot(target) => (target.key(), None, Some(target)),
-            Kind::Branch(_) | Kind::Join if self.faces.reader.passes(None) => {
-                return Some(gpui::Empty.into_any_element());
+            Kind::Branch(_) if self.faces.reader.passes(None) => {
+                return Some(faces::Place::Draw(gpui::Empty.into_any_element()));
             }
             _ => return None,
         };
-        let place = div().id(SharedString::from(key.clone()));
-        let (place, control) = self.canvas_control_on(place, key.clone(), node, cx);
+        let mut controls = self.canvas_controls.borrow_mut();
+        let control = controls
+            .entry(key)
+            .or_insert_with(|| CanvasControl::new(node, cx.focus_handle().tab_stop(true)));
         if !self.faces.reader.passes(Some(&control.focus)) {
             return None;
         }
-        if let Some(target) = target
-            && let Some(control) = self.canvas_controls.borrow_mut().get_mut(&key)
-        {
-            control.target = Some(target.clone());
-        }
-        // The bounds of a card are those within its edge.
-        let place = place.border_1().absolute().left(px(x)).top(px(y));
-        Some(place.w(px(w)).h(px(h)).into_any_element())
+        control.drawn = true;
+        control.target = target.cloned();
+        distant.push((
+            control.bounds.clone(),
+            Bounds::new(point(px(x + 1.), px(y + 1.)), size(px(w - 2.), px(h - 2.))),
+        ));
+        Some(faces::Place::Stop(control.focus.clone()))
     }
 
     fn flowchart_terminal(start: bool, label: SharedString, z: f32, theme: Theme) -> AnyElement {
@@ -5172,6 +5399,7 @@ impl Studio {
         orientation: Orientation,
         z: f32,
         ink: impl Fn(crate::graph::Source<'_>, Option<usize>) -> flowchart_paint::Ink,
+        far: impl Fn((f32, f32), (f32, f32)) -> bool,
     ) -> AnyElement {
         let (bx, by, dx, dy) = match orientation {
             Orientation::Vertical => (0., -7., 4., 0.),
@@ -5186,7 +5414,7 @@ impl Studio {
             .map(|arrow| (arrow, (bx, by, dx, dy)))
             .chain(graph.returns.iter().map(|arrow| (arrow, side)))
             .chain(graph.rises.iter().map(|arrow| (arrow, rise)))
-            .filter(|_| flowchart_paint::show_arrowheads(z))
+            .filter(|(arrow, _)| flowchart_paint::show_arrowheads(z) && !far(arrow.tip, (8., 8.)))
             .map(|(arrow, (bx, by, dx, dy))| {
                 let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
                 let corners = [
@@ -5201,20 +5429,27 @@ impl Studio {
             graph
                 .segments
                 .iter()
+                .filter(|line| {
+                    let ((x, y), (u, v)) = (line.from, line.to);
+                    !far((x.min(u), y.min(v)), ((x - u).abs(), (y - v).abs()))
+                })
                 .map(|line| {
                     let ((x1, y1), (x2, y2)) = (line.from, line.to);
                     let mut ink = ink(line.source, line.arm);
                     ink.passed |= line.quiet;
+                    ink.between_rows = line.between_rows;
                     (((x1 * z, y1 * z), (x2 * z, y2 * z)), ink)
                 })
                 .collect(),
             arrows,
+            graph.segments.len() + graph.arrows.len() + graph.returns.len() + graph.rises.len(),
         )
     }
 
     fn flowchart_paths(
         segments: Vec<(flowchart_paint::Line, flowchart_paint::Ink)>,
         arrows: Vec<(flowchart_paint::ArrowHead, flowchart_paint::Ink)>,
+        _route_count: usize,
     ) -> AnyElement {
         canvas(
             |_, _, _| {},
@@ -5224,13 +5459,20 @@ impl Studio {
                 // stable focus/hit geometry even when their routes are offscreen.
                 let mask = window.content_mask().bounds;
                 #[cfg(test)]
-                let mut counts = flowchart_paint::PaintCounts::default();
+                let mut counts = flowchart_paint::PaintCounts {
+                    total: _route_count.max(segments.len() + arrows.len()),
+                    ..Default::default()
+                };
                 for ((from, to), ink) in segments {
                     #[cfg(test)]
                     {
-                        counts.total += 1;
+                        counts.built += 1;
                     }
-                    let quad = flowchart_paint::connector_quad(from, to);
+                    let mut quad = flowchart_paint::connector_quad(from, to);
+                    if ink.between_rows {
+                        quad.y += (quad.height - 1.) / 2.;
+                        quad.height = 1.;
+                    }
                     let origin = bounds.origin + point(px(quad.x), px(quad.y));
                     let extent = size(px(quad.width), px(quad.height));
                     let wire = Bounds::new(origin, extent);
@@ -5241,18 +5483,23 @@ impl Studio {
                     {
                         counts.submitted += 1;
                     }
+                    let color = gpui::Hsla::from(rgb(ink.color)).opacity(if ink.between_rows {
+                        0.55
+                    } else {
+                        1.
+                    });
                     if ink.passed {
                         for dash in flowchart_paint::dashes(wire, mask) {
-                            window.paint_quad(fill(dash, rgb(ink.color)));
+                            window.paint_quad(fill(dash, color));
                         }
                     } else {
-                        window.paint_quad(fill(wire, rgb(ink.color)));
+                        window.paint_quad(fill(wire, color));
                     }
                 }
                 for ([(x, y), (lx, ly), (rx, ry)], ink) in arrows {
                     #[cfg(test)]
                     {
-                        counts.total += 1;
+                        counts.built += 1;
                     }
                     // A conservative 1 DIP guard includes antialiased triangle edges.
                     let left = x.min(lx).min(rx) - 1.;
@@ -5563,7 +5810,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // The controls stand in the lower right corner, whatever opens beside or
+        // The controls stand in the lower left corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
         // The map in its own strip has the controls in it.
@@ -5591,7 +5838,8 @@ impl Studio {
                 );
                 let canvas = shell.layout.canvas;
                 let held = self.held_ground((canvas.w as f32 + right, canvas.h as f32 + under));
-                let graph = self.flow_graph(draft);
+                let layout = self.canvas_layout_graph(draft);
+                let graph = layout.borrow_dependent();
                 let viewport = self.graph_viewport_with_overview(shell);
                 let z = held.map_or_else(
                     || self.camera.scale(graph.size, viewport),
@@ -5613,7 +5861,7 @@ impl Studio {
                     },
                     |(pose, _)| point(px(pose.start.0), px(pose.start.1)),
                 );
-                let flow = self.flowchart(draft, graph, (z, reach, offset), theme, cx);
+                let flow = self.flowchart(draft, &layout, (z, reach, offset), theme, cx);
                 // The canvas goes on behind the controls. Leave enough room
                 // to scroll its ends fully into view.
                 if let Some((_, (across, down))) = held {
@@ -5699,6 +5947,7 @@ impl Studio {
             .h(px(scroll_height + under))
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .map(|scroll| self.watch_library_drag(scroll, cx))
             .map(|scroll| self.file_drop_zone(scroll, None, false, cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::step_box_start))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
@@ -5744,6 +5993,7 @@ impl Studio {
                     )
                 }))
                 .child(scroll)
+                .children(self.landing_gap(theme, cx))
                 .child(self.sideways_bar(cx))
                 .into_any_element()
         } else {
@@ -5779,6 +6029,7 @@ impl Studio {
             })
             .child(TabPlace::Steps.wrap(scroll))
             .children(self.drop_message(false))
+            .children(self.run_strip(draft, shell, theme, cx))
             .when_some(zoom, |designer, zoom| {
                 let measured = self.navigation.buttons.clone();
                 designer.child(
@@ -5787,7 +6038,7 @@ impl Studio {
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
                         .bottom_0()
-                        .right(shell.camera_footer_gap())
+                        .left(px(12.))
                         .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()
@@ -5801,10 +6052,7 @@ impl Studio {
                             .absolute()
                             .inset_0(),
                         )
-                        .child(
-                            ui::parts::quiet_group(theme, "canvas-controls")
-                                .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
-                        ),
+                        .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
                 )
             })
             // After the steps, so the dots of the ground stay below it.
@@ -6227,6 +6475,9 @@ impl Render for Studio {
 impl Studio {
     /// Everything in the window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.landing = None;
+        }
         self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);

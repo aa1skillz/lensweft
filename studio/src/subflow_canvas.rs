@@ -262,7 +262,7 @@ impl Studio {
 
     /// The small picture on that card, which goes as the card grows.
     fn steps_on_card(&self, draft: &Draft, step: &Id, card: Bounds<Pixels>) -> Option<Steps> {
-        let wide = match draft.editor().orientation() {
+        let wide = match draft.direction() {
             Orientation::Vertical => 272.,
             Orientation::Horizontal => 216.,
         };

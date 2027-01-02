@@ -279,8 +279,7 @@ pub(in crate::studio::in_memory_run) struct Shown {
 impl Studio {
     /// Looks where the next card is now, before anything moves.
     pub(super) fn hold_scene(&self, scene: &mut Scene, draft: &Draft, next: &Id, c: &App) {
-        let flows =
-            draft.view == View::Flowchart && draft.editor().orientation() == Orientation::Vertical;
+        let flows = draft.view == View::Flowchart && draft.direction() == Orientation::Vertical;
         let Some(start) = self.world_to_screen((0., 0.)).filter(|_| flows) else {
             scene.way = None;
             return;
@@ -486,7 +485,7 @@ impl Studio {
 
     /// The step in the flowchart that the run has not come to while it waits.
     pub(in crate::studio) fn is_ahead(&self, node: &Id) -> bool {
-        let Some(active) = self.held_run() else {
+        let Some(active) = self.canvas_run() else {
             return false;
         };
         active.waits_before() != Some(node)
@@ -498,13 +497,21 @@ impl Studio {
 
     /// The line from this step leads to what is ahead.
     pub(in crate::studio) fn leads_ahead(&self, node: &Id) -> bool {
-        self.held_run().is_some_and(|active| {
+        self.canvas_run().is_some_and(|active| {
             active.waits_before() == Some(node)
                 || !matches!(
                     active.progress.stage(node),
                     None | Some(progress::Stage::Done | progress::Stage::Now)
                 )
         })
+    }
+
+    fn canvas_run(&self) -> Option<&Active> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        panel
+            .active
+            .as_ref()
+            .filter(|a| !a.disconnected && (a.progress.shown || a.shows_stop()))
     }
 
     fn held_run(&self) -> Option<&Active> {

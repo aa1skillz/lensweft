@@ -14,6 +14,17 @@ const OPEN: f32 = 132.;
 const ROOM: f32 = 260.;
 
 const CARD_COLUMNS: usize = 5;
+
+fn card_cell(
+    column: Option<&lensweft_runtime::runtime_v1::ShortText>,
+    text: &str,
+    locale: Locale,
+) -> String {
+    if column.is_none_or(|name| name.cut || private_values::is_secret(&name.text)) {
+        return locale.label(Msg::Source("Hidden", "Đã ẩn")).into();
+    }
+    run_results::readable(&results::preview_text(text, locale))
+}
 /// Where the rows begin, how high one is, and what is free below them.
 const CARD_HEAD: f32 = 52.;
 const CARD_LINE: f32 = 15.5;
@@ -148,7 +159,11 @@ impl Studio {
         }
         let shown = room / CARD_LINE;
         let (id, _) = tables(draft, node).into_iter().next()?;
-        let (report, _) = self.last_run().filter(|_| !self.last_run_is_old())?;
+        let (report, _) = self.last_run().filter(|_| {
+            !self.canvas_run_active()
+                && !self.last_run_is_old()
+                && !self.canvas_loop_step(node.id())
+        })?;
         let found = report.cells.iter().find(|cells| cells.node == *node.id());
         let found = found.and_then(|cells| cells.compare.as_ref());
         let lines: Vec<Vec<String>> = match (found, compared(draft, node)) {
@@ -172,14 +187,20 @@ impl Studio {
             }
             _ => {
                 let few = report.first_rows.get(node.id(), &id)?;
-                let line = |cells: &[lensweft_runtime::runtime_v1::ShortText]| {
+                let line = |header: bool, cells: &[lensweft_runtime::runtime_v1::ShortText]| {
                     let cells = cells.iter().take(CARD_COLUMNS);
                     cells
-                        .map(|cell| run_results::readable(&cell.text))
+                        .enumerate()
+                        .map(|(i, cell)| {
+                            if header {
+                                return run_results::readable(&cell.text);
+                            }
+                            card_cell(few.columns.get(i), &cell.text, self.locale)
+                        })
                         .collect()
                 };
-                { std::iter::once(line(&few.columns)) }
-                    .chain(few.rows.iter().map(|row| line(row)))
+                { std::iter::once(line(true, &few.columns)) }
+                    .chain(few.rows.iter().map(|row| line(false, row)))
                     .collect()
             }
         };
@@ -231,9 +252,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !flowchart_paint::show_detail(zoom)
-            || draft.editor().orientation() != Orientation::Vertical
-        {
+        if !flowchart_paint::show_detail(zoom) || draft.direction() != Orientation::Vertical {
             return None;
         }
         let mut tables: Vec<_> = { tables(draft, node).into_iter() }
@@ -254,7 +273,11 @@ impl Studio {
         // The rows of a run from before a change say nothing about this step.
         let report = self
             .last_run()
-            .filter(|_| !self.last_run_is_old())
+            .filter(|_| {
+                !self.canvas_run_active()
+                    && !self.last_run_is_old()
+                    && !self.canvas_loop_step(node.id())
+            })
             .map(|(report, _)| report);
         let rows = |table: &Id| {
             let sizes = &report.as_ref()?.tables;
@@ -265,7 +288,7 @@ impl Studio {
             Some(results::row_words(size.rows, self.locale))
         };
         // Nothing came out of a step that failed.
-        if self.last_failed_step() == Some(node.id()) {
+        if report.is_some() && self.last_failed_step() == Some(node.id()) {
             return None;
         }
         let found = report
@@ -528,6 +551,21 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_cells_do_not_expose_named_or_nested_secrets() {
+        use lensweft_runtime::runtime_v1::ShortText;
+        let mut column = ShortText {
+            text: "Mật khẩu".into(),
+            cut: false,
+        };
+        assert_eq!(card_cell(Some(&column), "CANARY", Locale::Vi), "Đã ẩn");
+        column.text = "Order".into();
+        assert_eq!(card_cell(Some(&column), "A1", Locale::En), "A1");
+        assert!(!card_cell(Some(&column), r#"{"token":"CANARY"}"#, Locale::En).contains("CANARY"));
+        column.cut = true;
+        assert_eq!(card_cell(Some(&column), "CANARY", Locale::En), "Hidden");
+    }
 
     #[test]
     fn a_card_opens_only_where_a_value_fits_below_the_names() {

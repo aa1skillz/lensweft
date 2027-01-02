@@ -365,7 +365,7 @@ impl Studio {
         &self,
         results: &Results,
         menu: SheetMenu,
-        width: f32,
+        _width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -404,14 +404,8 @@ impl Studio {
             )),
             false => parts,
         };
-        let label = if copy {
-            locale.label(Msg::Source("Copy", "Sao chép"))
-        } else {
-            locale.label(Msg::Source("Save", "Lưu"))
-        };
-        let named = menu == SheetMenu::Export && width >= super::view::NAMED_ACTIONS;
         let button = parts
-            .action(id, if named { Button::Quiet } else { Button::Icon }, words)
+            .action(id, Button::Icon, words)
             .debug_selector(move || id.into())
             .track_focus(&self.sheet.menus[menu as usize])
             .aria_expanded(open)
@@ -420,8 +414,7 @@ impl Studio {
             .when(!open && parts.state.available(), |button| {
                 button.tooltip(commands::tip(theme, words))
             })
-            .when(named, |button| button.px_1().child(label))
-            .when(!named, |button| button.child(icon.glyph(theme.muted)));
+            .child(icon.glyph(theme.muted));
         let button = button.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, e: &gpui::MouseDownEvent, _, c| {

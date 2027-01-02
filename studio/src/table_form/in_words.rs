@@ -18,7 +18,7 @@ fn joined(names: Vec<&str>, locale: Locale) -> String {
 }
 
 /// A number with its thousands apart, the way its column writes a number.
-fn value_words(compare: CellCompare, text: &str) -> String {
+pub(in crate::studio) fn value_words(compare: CellCompare, text: &str) -> String {
     let RuleValue::Literal(shown) =
         rules::shown_value(compare, RuleValue::Literal(text.to_owned()))
     else {

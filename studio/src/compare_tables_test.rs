@@ -1282,7 +1282,7 @@ fn compare_tables_run_names_the_table_and_key_that_stopped_it(app: &mut TestAppC
         assert!(says(cx, words), "{words}");
     }
     assert!(!says(cx, "Unpaid has more than one row"));
-    assert!(cx.debug_bounds("run-results-show-step").is_some());
+    assert_eq!(cx.debug_bounds("run-results-show-step").is_none(), studio.read_with(cx, |s, _| s.shows_step_form()));
 }
 
 #[test]
@@ -1871,7 +1871,7 @@ fn the_threads_are_shown_as_the_person_chose(app: &mut TestAppContext) {
     keys(cx, "t");
     assert_eq!((chosen(cx), into_results(cx)), (Threads::None, None));
     // The menu says which one it is, and sets it.
-    click(cx, "canvas-layout");
+    click(cx, "zoom-reset");
     assert!(cx.debug_bounds("view.no_threads").is_some());
     click(cx, "view.all_threads");
     assert_eq!(chosen(cx), Threads::All);
