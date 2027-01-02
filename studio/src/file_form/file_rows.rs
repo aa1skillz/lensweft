@@ -30,21 +30,6 @@ impl Drop for Inspection {
     }
 }
 
-pub(super) fn counted(
-    locale: Locale,
-    count: usize,
-    singular: &str,
-    plural: &str,
-    vi: &str,
-) -> String {
-    let unit = match locale {
-        Locale::En if count == 1 => singular,
-        Locale::En => plural,
-        Locale::Vi => vi,
-    };
-    format!("{} {unit}", locale.quantity(count))
-}
-
 struct PdfRowDrag {
     field: usize,
     origin: FocusHandle,

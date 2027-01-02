@@ -75,7 +75,7 @@ impl Row {
             let files =
                 typed_editors::file_paths_from_json(text, 1, typed_editors::ZIP_FILE_LIST_REQUIRED)
                     .ok()?;
-            return Some(file_rows::counted(
+            return Some(path_browse::counted(
                 locale,
                 files.paths().len(),
                 "file",

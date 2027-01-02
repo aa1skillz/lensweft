@@ -14,6 +14,21 @@ pub(in crate::studio::file_form) mod path_sample;
 #[path = "pdf_intake.rs"]
 mod pdf_intake;
 
+pub(super) fn counted(
+    locale: Locale,
+    count: usize,
+    singular: &str,
+    plural: &str,
+    vi: &str,
+) -> String {
+    let unit = match locale {
+        Locale::En if count == 1 => singular,
+        Locale::En => plural,
+        Locale::Vi => vi,
+    };
+    format!("{} {unit}", locale.quantity(count))
+}
+
 /// What a path field means to its Action, which decides the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
