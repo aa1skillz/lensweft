@@ -47,6 +47,7 @@ pub(in crate::studio) fn family(id: &str) -> Family {
         "number" | "date" => Family::Number,
         "control" | "boolean" | "list" => Family::Logic,
         "file" | "pdf" => Family::File,
+        _ if id == "script.python" => Family::Logic,
         _ if id == "system.log" => Family::Text,
         _ => Family::Neutral,
     }

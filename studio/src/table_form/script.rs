@@ -1473,7 +1473,7 @@ impl Studio {
                         .items_center()
                         .gap_1()
                         .child(div().flex_1().min_w_0().child(list))
-                        .child(parts.caption(say("as", "là")))
+                        .child(parts.caption(say("as", "với tên")))
                         .child(div().w(px(100.)).child(name_line(
                             ("", ""),
                             &one.name,

@@ -254,9 +254,13 @@ impl Studio {
             .px_4()
             .py_4()
             .when(beside, |side| {
-                side.border_r_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.canvas))
+                side.border_r_1().border_color(rgb(theme.border)).bg(rgb(
+                    if form.script().is_some_and(|s| !s.is_javascript()) {
+                        theme.panel
+                    } else {
+                        theme.canvas
+                    },
+                ))
             })
             .relative()
             .children(self.waiting_line(form, theme, cx))
@@ -926,11 +930,10 @@ impl Studio {
                 .gap_1()
                 .aria_expanded(open)
                 .aria_value(words.clone())
-                .child(file_form::field_anatomy::held(
-                    words,
-                    script.input_kind(key),
-                    parts.theme,
-                ))
+                .child(
+                    file_form::field_anatomy::held(words, script.input_kind(key), parts.theme)
+                        .flex_initial(),
+                )
                 .child(Icon::Expanded.glyph(parts.theme.muted))
         } else if python.is_some() && matches!(choices.place, Open::Rule(_, Part::Reading)) {
             parts
@@ -1074,6 +1077,9 @@ impl Studio {
                 .children(self.discard_button(picker, theme, cx))
                 .child(
                     ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                        .when(form.script().is_some_and(|s| !s.is_javascript()), |b| {
+                            b.border_0()
+                        })
                         .debug_selector(move || {
                             if pending {
                                 "form-keep"

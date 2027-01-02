@@ -635,7 +635,8 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
             Group::Data,
         ),
         Entry {
-            title: Msg::Source("Python script", "Mã Python"),
+            title: Msg::Source("Run Python", "Chạy Python"),
+            terms: &["Python script", "Mã Python"],
             ..pure::version(
                 lensweft_catalog::SCRIPT_PYTHON_ID,
                 lensweft_catalog::SCRIPT_PYTHON_AUTHORING_VERSION,
