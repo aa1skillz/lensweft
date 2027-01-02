@@ -836,14 +836,9 @@ impl Studio {
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
-                "{}, {caption}, {}{}",
+                "{}, {caption}, {}",
                 variable.name,
-                say(self.locale, "saved in the workflow", "lưu trong quy trình"),
-                if before {
-                    self.about_the_last_run(&id)
-                } else {
-                    String::new()
-                }
+                say(self.locale, "saved in the workflow", "lưu trong quy trình")
             ),
             None if before => format!(
                 "{}, {caption}{}",

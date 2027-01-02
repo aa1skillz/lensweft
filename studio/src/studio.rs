@@ -62,8 +62,6 @@ mod check;
 mod commands;
 #[path = "data_page.rs"]
 mod data_page;
-#[path = "private_values.rs"]
-mod private_values;
 #[path = "date_parse_properties.rs"]
 mod date_parse_properties;
 #[path = "debugger.rs"]
@@ -92,6 +90,8 @@ mod home;
 mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
+#[path = "private_values.rs"]
+mod private_values;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "python_run_test.rs"]
 mod python_run_test;

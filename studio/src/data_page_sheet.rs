@@ -489,7 +489,7 @@ impl Studio {
                                 .id(*name)
                                 .role(Role::Label)
                                 .aria_label(format!("{label} ({name}) {text}"))
-                                .tooltip(commands::tip(theme, *name))
+                                .tooltip(commands::tip(theme, name))
                                 .child(text)
                                 .into_any_element(),
                             1,
