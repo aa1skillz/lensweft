@@ -1,7 +1,7 @@
 //! Bounded, display-only previews. Never write these back to the workflow.
 use serde_json::Value;
 
-use crate::catalog::{Locale, fold_search};
+use crate::catalog::Locale;
 const MAX_PARSE: usize = 8192;
 
 fn hidden(locale: Locale) -> &'static str {
@@ -17,47 +17,79 @@ fn oversized(locale: Locale) -> &'static str {
     }
 }
 
-pub(in crate::studio) fn is_secret(name: &str) -> bool {
-    let folded = fold_search(name);
-    let words = folded
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>();
-    let plain = words.concat();
-    if matches!(
-        plain.as_str(),
-        "totaltokens" | "tokensused" | "tokencount" | "tokens" | "secretary" | "author"
-    ) {
-        return false;
+/// Split before lower-to-upper transitions, the last capital in an acronym
+/// followed by lowercase, and on both sides of digits and punctuation.
+/// Keep accents intact so that “mặt mã” cannot match “mật mã”.
+fn words(name: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut word = String::new();
+    let mut chars = name.chars().peekable();
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        if !word.is_empty()
+            && (!c.is_alphanumeric()
+                || prev.is_numeric() != c.is_numeric()
+                || c.is_uppercase()
+                    && (prev.is_lowercase()
+                        || prev.is_uppercase() && chars.peek().is_some_and(|n| n.is_lowercase())))
+        {
+            parts.push(std::mem::take(&mut word));
+        }
+        if c.is_alphanumeric() {
+            word.extend(c.to_lowercase());
+        }
+        prev = c;
     }
-    words
+    if !word.is_empty() {
+        parts.push(word);
+    }
+    parts
+}
+
+pub(in crate::studio) fn is_secret(name: &str) -> bool {
+    private_words(&words(name), name.is_ascii())
+}
+
+/// Whole credentials and adjacent phrases count, except token usage metrics.
+/// Only unaccented names admit the unaccented Vietnamese alternatives.
+fn private_words(parts: &[String], ascii: bool) -> bool {
+    let count = |s: &String| {
+        matches!(
+            s.as_str(),
+            "total" | "used" | "max" | "prompt" | "completion" | "input" | "output" | "count"
+        )
+    };
+    for (i, word) in parts.iter().enumerate() {
+        match word.as_str() {
+            "tokens" if (i > 0 && count(&parts[i - 1])) || parts.get(i + 1).is_some_and(count) => {
+                continue;
+            }
+            "password" | "passwd" | "pwd" | "passphrase" | "passcode" | "secret" | "secrets"
+            | "token" | "tokens" | "bearer" | "authorization" | "cookie" | "cookies"
+            | "credential" | "credentials" | "pin" | "otp" | "apikey" | "privatekey"
+            | "accesskey" | "clientsecret" | "secretkey" | "refreshtoken" | "authtoken" => {
+                return true;
+            }
+            "matkhau" | "matma" | "khoabimat" if ascii => return true,
+            _ => {}
+        }
+    }
+    let joined = parts.concat();
+    ["password", "passwd", "apikey", "accesstoken"]
         .iter()
-        .any(|word| matches!(*word, "pin" | "otp" | "pwd" | "secret" | "token" | "matma"))
-        || words.windows(2).any(|pair| pair == ["mat", "ma"])
-        || [
-            "authorization",
-            "cookie",
-            "khoabimat",
-            "apikey",
-            "password",
-            "passwd",
-            "passcode",
-            "passphrase",
-            "bearer",
-            "privatekey",
-            "accesskey",
-            "credential",
-            "matkhau",
-            "accesstoken",
-            "refreshtoken",
-            "authtoken",
-            "clientsecret",
-            "secretkey",
-        ]
-        .iter()
-        .any(|word| plain.contains(word))
-        || plain.ends_with("token")
-        || plain.ends_with("secret")
+        .any(|key| joined.contains(key))
+        || parts.windows(2).any(|p| {
+            p == ["private", "key"]
+                || p == ["access", "key"]
+                || p == ["mật", "khẩu"]
+                || p == ["mật", "mã"]
+                || ascii && (p == ["mat", "khau"] || p == ["mat", "ma"])
+        })
+        || parts.windows(3).any(|p| {
+            p == ["khoá", "bí", "mật"]
+                || p == ["khóa", "bí", "mật"]
+                || ascii && p == ["khoa", "bi", "mat"]
+        })
 }
 
 // Only inspect key positions in unstructured text. Resolve escaped key letters
@@ -87,21 +119,30 @@ fn private_assignment(text: &str) -> bool {
         next.push_str(rest);
         decoded = next;
     }
-    let mut previous: &str = "";
-    for part in decoded.split([':', '=']) {
-        if is_secret(previous)
-            || (["name", "key", "header"].iter().any(|n| {
-                previous
-                    .trim_matches(|c: char| c.is_whitespace() || c == '"')
-                    .eq_ignore_ascii_case(n)
-            }) && is_secret(part.split(',').next().unwrap_or_default()))
+    // Only the final three words before the first separator in each
+    // segment form a key. A named header protects its following value.
+    let trim = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`');
+    let mut named = false;
+    for segment in decoded.split(['\n', '\r', '?', '&', ';', ',', '{', '}', '[', ']']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = segment.split_once([':', '=']) else {
+            named = false;
+            continue;
+        };
+        let key = key.strip_prefix("- ").unwrap_or(key).trim_matches(trim);
+        let parts = words(key);
+        if private_words(&parts[parts.len().saturating_sub(3)..], key.is_ascii())
+            || named && key.eq_ignore_ascii_case("value")
         {
             return true;
         }
-        previous = part
-            .rsplit(['{', '[', ',', ';', '&'])
-            .next()
-            .unwrap_or_default();
+        named = ["name", "key", "header"]
+            .iter()
+            .any(|n| key.eq_ignore_ascii_case(n))
+            && is_secret(value.trim_matches(trim));
     }
     false
 }
@@ -286,42 +327,77 @@ mod tests {
         }
     }
     #[test]
-    fn names_respect_boundaries() {
-        for name in [
-            "khoá bí mật",
-            "khóa bí mật",
-            "passphrase",
-            "bearer",
-            "otp",
-            "PIN code",
-            "apiKey",
-            "access_token",
-        ] {
-            assert!(is_secret(name), "{name}");
+    fn private_names_and_assignment_text_follow_the_same_word_rule() {
+        use Expect::*;
+        use Source::*;
+        #[derive(Debug, PartialEq)]
+        enum Expect {
+            Shown,
+            Hidden,
         }
-        for name in [
-            "Format match",
-            "total_tokens",
-            "tokens used",
-            "Secretary",
-            "Author",
-            "shipping",
-            "hotpot",
-        ] {
-            assert!(!is_secret(name), "{name}");
+        #[derive(Debug)]
+        enum Source {
+            Name(&'static str),
+            Text(&'static str),
         }
-    }
-    #[test]
-    fn pasted_text_uses_key_syntax() {
-        for text in ["[URGENT] Order 1001", r"C:\Data\a.csv", "secret words"] {
-            assert_eq!(safe_json_text(text, 200, Locale::En), text);
-        }
-        for text in [
-            "access_token=CANARY",
-            r#"HTTP 200 {\"access_token\":\"CANARY\"}"#,
-            r"p\u0077d=CANARY",
+        for (input, expected) in [
+            (Name("userPwd"), Hidden),
+            (Name("tokenValue"), Hidden),
+            (Name("secretAnswer"), Hidden),
+            (Name("secrets.db"), Hidden),
+            (Name("api_tokens"), Hidden),
+            (Name("token2"), Hidden),
+            (Name("pinCode"), Hidden),
+            (Name("otpCode"), Hidden),
+            (Name("APIToken"), Hidden),
+            (Text("access_token=x"), Hidden),
+            (Text(r#"HTTP 200 {"access_token":"x"}"#), Hidden),
+            (
+                Text("[{'name': 'Authorization', 'value': 'Bearer X'}]"),
+                Hidden,
+            ),
+            (Text("- name: Authorization\n  value: Bearer X"), Hidden),
+            (Text("Mật khẩu: x"), Hidden),
+            (Text("mat khau: x"), Hidden),
+            (Text("khoá bí mật: x"), Hidden),
+            (Text("khóa bí mật: x"), Hidden),
+            (Text("PIN code: 1"), Hidden),
+            (
+                Text(r#"[{"name":"Authorization","value":"Bearer X"}]"#),
+                Hidden,
+            ),
+            (Text(r#"HTTP 200 {\"access_token\":\"CANARY\"}"#), Hidden),
+            (Text(r"p\u0077d=CANARY"), Hidden),
+            (Text("Your token expired at 10:30"), Shown),
+            (Text("https://erp/reset-password?user=5"), Shown),
+            (Text("See the cookie policy at https://a.vn"), Shown),
+            (Text("Bề mặt mã SP: A12"), Shown),
+            (Text("Password reset\nOrder: 5"), Shown),
+            (Name("total_tokens"), Shown),
+            (Name("max_tokens"), Shown),
+            (Name("tokens used"), Shown),
+            (Name("Secretary"), Shown),
+            (Name("Author"), Shown),
+            (Name("Format match"), Shown),
+            (Name("shipping"), Shown),
+            (Name("hotpot"), Shown),
+            (Text("[URGENT] Order 1001"), Shown),
+            (Text(r"C:\Data\a.csv"), Shown),
+            (Text("Order 1001: paid"), Shown),
         ] {
-            assert!(!safe_json_text(text, 200, Locale::En).contains("CANARY"));
+            let masked = match input {
+                Name(name) => is_secret(name),
+                Text(text) => {
+                    let display = safe_json_text(text, 512, Locale::En);
+                    if expected == Shown {
+                        assert_eq!(display, text);
+                    }
+                    display.contains("Hidden")
+                        && !display.contains("Bearer X")
+                        && !display.contains("CANARY")
+                }
+            };
+            assert_eq!(if masked { Hidden } else { Shown }, expected, "{input:?}");
         }
     }
     #[test]
