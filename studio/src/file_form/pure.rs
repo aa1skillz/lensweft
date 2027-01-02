@@ -40,7 +40,7 @@ pub(super) fn prior<'a>(
         FieldType::Any if (id, v) == ("var.set", 2) => {
             return saved_scalar_sources(draft, target, field).unwrap_or_default();
         }
-        FieldType::List | FieldType::JSON => {
+        FieldType::List | FieldType::JSON | FieldType::DataTable => {
             editor.prior_produced_structured_sources(target, id, v, field, None)
         }
         FieldType::Date => editor.prior_produced_date_sources(target, id, v, field, None),

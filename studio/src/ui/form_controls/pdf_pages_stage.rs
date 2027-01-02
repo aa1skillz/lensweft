@@ -344,6 +344,10 @@ pub(super) fn mount_file<'a>(
                 .expect("the completed run filled Orders");
             assert_eq!((table.rows().len(), table.columns().len()), (6, 4));
         });
+        studio.update(cx, |s, c| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("read_orders").unwrap());
+            c.notify();
+        });
     }
     if !cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
         cx.simulate_keystrokes("ctrl-k");

@@ -315,7 +315,7 @@ fn csv_write_case(app: &mut TestAppContext, locale: Locale) {
                     row.choices
                         .iter()
                         .position(|(id, _)| id.as_str() == variable)
-                        .unwrap(),
+                        .unwrap_or_else(|| panic!("expected {variable} for {key}")),
                 )
             };
             s.stage_binding_choice(
@@ -336,4 +336,32 @@ fn csv_write_case(app: &mut TestAppContext, locale: Locale) {
     ));
     cx.update(|w, _| assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains(sample)));
     frame(&studio, cx, "write-csv");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.no_open_form(),
+            "{:?}",
+            s.picker.as_ref().and_then(|picker| picker.error)
+        );
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 1);
+        let [
+            _,
+            Node::Action {
+                action: Action::Catalog(step),
+                ..
+            },
+        ] = draft.document().body()
+        else {
+            panic!("expected Write CSV after Read CSV");
+        };
+        assert_eq!(
+            step.bindings().inputs["table"],
+            Input::Variable(Id::new("orders_table").unwrap())
+        );
+        assert_eq!(
+            step.bindings().outputs["file"],
+            Id::new("export_path").unwrap()
+        );
+    });
 }

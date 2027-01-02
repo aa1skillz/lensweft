@@ -343,13 +343,22 @@ impl ActionPresentation {
         rows: [&Field; 4],
         bindings: Bindings,
         variables: &[Variable],
+        earlier_tables: &[&Id],
     ) -> Option<Action> {
         let [table, path, _, output] =
             Self::ordered_insert_submission(self.csv_write_insert_fields()?, rows)?;
         let Input::Variable(table_id) = bindings.inputs.get(table.key)? else {
             return None;
         };
-        self.selected_declared_reference(table, variables, table_id)?;
+        if earlier_tables.contains(&table_id) {
+            variables.iter().find(|variable| {
+                &variable.id == table_id
+                    && variable.ty == lensweft_editor::Scalar::DataTable
+                    && variable.scope != lensweft_editor::Scope::Input
+            })?;
+        } else {
+            self.selected_declared_reference(table, variables, table_id)?;
+        }
         if let Some(Input::Variable(path_id)) = bindings.inputs.get(path.key) {
             self.selected_declared_reference(path, variables, path_id)?;
         }
@@ -1606,7 +1615,7 @@ Hai  ",
             outputs: [("file".into(), vars[target].id.clone())].into(),
         };
         let action = csv
-            .prepare_csv_write_insertion(rows, args(0, 1, 2), &vars)
+            .prepare_csv_write_insertion(rows, args(0, 1, 2), &vars, &[])
             .unwrap();
         assert_eq!(
             (action.id(), action.version()),
@@ -1616,13 +1625,14 @@ Hai  ",
             csv.prepare_csv_write_insertion(
                 [rows[1], rows[0], rows[2], rows[3]],
                 args(0, 1, 2),
-                &vars
+                &vars,
+                &[]
             )
             .is_none()
         );
         for bindings in [args(3, 1, 2), args(0, 4, 2), args(0, 2, 2), args(0, 1, 5)] {
             assert!(
-                csv.prepare_csv_write_insertion(rows, bindings, &vars)
+                csv.prepare_csv_write_insertion(rows, bindings, &vars, &[])
                     .is_none()
             );
         }

@@ -6,7 +6,7 @@ use crate::ui::parts::{Button, Density, Parts};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton,
     PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, ScrollHandle,
-    SharedString, Window, div, point, prelude::*, px, rgb, rgba,
+    SharedString, Subscription, Window, div, point, prelude::*, px, rgb, rgba,
 };
 
 use std::time::{Duration, Instant};
@@ -37,16 +37,35 @@ fn build(
             focus: cx.focus_handle().tab_stop(true),
         })
         .collect();
-    let prompt = Prompt {
-        question: question.to_owned().into(),
-        detail: detail.map(|detail| detail.to_owned().into()),
-        answers,
-        detail_scroll: ScrollHandle::new(),
-        focus: cx.focus_handle(),
-        presentation: Presentation::Unpainted,
-    };
-    let first = prompt.first().focus.clone();
-    let view = cx.new(|_| prompt);
+    let owner = window.window_handle();
+    let view = cx.new(|cx| {
+        let prompt = cx.weak_entity();
+        // A modal keeps Escape even if a deferred workbench action moves focus.
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == owner
+                && window.has_active_prompt()
+                && event.keystroke.key == "escape"
+            {
+                let _ = prompt.update(cx, |prompt: &mut Prompt, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if let Some(cancel) = prompt.answers.iter().find(|answer| answer.cancels) {
+                        prompt.answer(cancel.index, cx);
+                    }
+                });
+            }
+        });
+        Prompt {
+            question: question.to_owned().into(),
+            detail: detail.map(|detail| detail.to_owned().into()),
+            answers,
+            detail_scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            presentation: Presentation::Unpainted,
+            escape: Some(escape),
+        }
+    });
+    let first = view.read(cx).first().focus.clone();
     let handle = handle.with_view(view, window, cx);
     window.focus(&first, cx);
     handle
@@ -72,6 +91,7 @@ struct Prompt {
     detail_scroll: ScrollHandle,
     focus: FocusHandle,
     presentation: Presentation,
+    escape: Option<Subscription>,
 }
 
 impl Prompt {
@@ -107,6 +127,12 @@ impl Prompt {
             .any(|answer| answer.focus.is_focused(window))
     }
 
+    fn answer(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.escape.take().is_some() {
+            cx.emit(PromptResponse(index));
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = match event.keystroke.key.as_str() {
             // The key that asked may still be down.
@@ -118,15 +144,7 @@ impl Prompt {
                     && !event.is_held
                     && self.can_answer(answer.cancels, cx)
                 {
-                    cx.emit(PromptResponse(answer.index));
-                }
-                return;
-            }
-            "escape" => {
-                cx.stop_propagation();
-                window.prevent_default();
-                if let Some(cancel) = self.answers.iter().find(|answer| answer.cancels) {
-                    cx.emit(PromptResponse(cancel.index));
+                    self.answer(answer.index, cx);
                 }
                 return;
             }
@@ -180,7 +198,10 @@ impl Render for Prompt {
         if !self.has_answer_focus(window) {
             // A deferred focus change in the workbench can arrive after the prompt opens.
             cx.on_next_frame(window, |prompt, window, cx| {
-                if window.has_active_prompt() && !prompt.has_answer_focus(window) {
+                if window.has_active_prompt()
+                    && prompt.escape.is_some()
+                    && !prompt.has_answer_focus(window)
+                {
                     window.focus(&prompt.first().focus, cx);
                 }
             });
@@ -216,7 +237,7 @@ impl Render for Prompt {
                 .on_click(cx.listener(move |prompt, _, _, cx| {
                     cx.stop_propagation();
                     if prompt.can_answer(cancels, cx) {
-                        cx.emit(PromptResponse(index));
+                        prompt.answer(index, cx);
                     }
                 }))
         };

@@ -5778,11 +5778,18 @@ impl BindingForm {
                 version: self.entry.version,
             })
             .map_err(|_| stale)?;
+            let earlier_tables = pure::prior(
+                draft,
+                lensweft_editor::PriorTextTarget::Insert(&target.slot),
+                self.entry,
+                table.field,
+            );
             let action = factory
                 .prepare_csv_write_insertion(
                     [table.field, path.field, collision.field, output.field],
                     bindings,
                     &draft.values(),
+                    &earlier_tables,
                 )
                 .ok_or(stale)?;
             draft.insert_action(target, action)?;
@@ -6927,6 +6934,30 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if entry.csv_write_insert()
+                    && crate::catalog::csv_write_v1_fields()
+                        .is_some_and(|[table, ..]| std::ptr::eq(table, f))
+                {
+                    let target = if current.is_some() {
+                        lensweft_editor::PriorTextTarget::Saved {
+                            workflow: draft.document().id(),
+                            revision: draft.document().revision(),
+                            node: draft.selected.as_ref()?,
+                        }
+                    } else {
+                        lensweft_editor::PriorTextTarget::Insert(&picker.target.slot)
+                    };
+                    for id in pure::prior(draft, target, entry, f) {
+                        if let Some(variable) = vars.iter().find(|variable| &variable.id == id) {
+                            row.choices.push((id.clone(), variable_label(variable, &names)));
+                        }
+                    }
+                    if let Some(Input::Variable(id)) = current.and_then(|b| b.inputs.get(f.key))
+                        && let Some(index) = row.choices.iter().position(|(candidate, _)| candidate == id)
+                    {
+                        row.index = index + 1;
+                    }
+                }
                 if entry.http_get() {
                     let settings = web::RowSettings {
                         draft,
