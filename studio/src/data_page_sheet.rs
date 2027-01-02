@@ -14,6 +14,7 @@ use view::say;
 
 pub(in crate::studio) struct Overview {
     tree: Entity<TreeState>,
+    room: Rc<Cell<Pixels>>,
     _watch: Subscription,
     back: FocusHandle,
     toggle: FocusHandle,
@@ -104,6 +105,8 @@ impl Studio {
             .as_ref()
             .and_then(|p| p.chosen.clone())
             .or_else(|| rows.first().map(|(_, v)| v.id.clone()));
+        let structure = self.data.0.as_ref().map(|p| &p.structure);
+        let vars = draft.document().variables();
         let mut items = Vec::new();
         for part in Part::ORDER {
             let group = match part {
@@ -115,8 +118,30 @@ impl Studio {
             };
             let children: Vec<_> = rows
                 .iter()
-                .filter(|(p, _)| *p == part)
-                .map(|(_, v)| TreeItem::new(v.id.as_str().to_owned(), v.name.clone()))
+                .filter(|(p, v)| {
+                    *p == part && !structure.is_some_and(|shape| shape.parents.contains_key(&v.id))
+                })
+                .map(|(_, v)| {
+                    let item = TreeItem::new(v.id.as_str().to_owned(), v.name.clone());
+                    if let Some(row) = structure.and_then(|shape| shape.loops.get(&v.id)) {
+                        let fields = row
+                            .fields
+                            .iter()
+                            .filter_map(|id| vars.iter().find(|v| v.id == *id))
+                            .map(|field| {
+                                TreeItem::new(field.id.as_str().to_owned(), field.name.clone())
+                            })
+                            .collect::<Vec<_>>();
+                        item.children(fields).expanded(
+                            self.data
+                                .0
+                                .as_ref()
+                                .is_some_and(|page| page.loop_open(&v.id, draft)),
+                        )
+                    } else {
+                        item
+                    }
+                })
                 .collect();
             if !children.is_empty() {
                 items.push(
@@ -141,6 +166,7 @@ impl Studio {
         });
         form.overview = Some(Overview {
             tree: tree.clone(),
+            room: Rc::new(Cell::new(px(0.))),
             _watch: watch,
             back: c.focus_handle().tab_stop(true),
             toggle: c.focus_handle().tab_stop(true),
@@ -329,9 +355,27 @@ impl Studio {
                 &page.rows
             };
             if let Some(grid) = grid {
-                body = body
-                    .child(parts.caption(page.caption.clone()))
-                    .child(div().flex_1().min_h_0().child(grid.view(&v.name, cx)));
+                let room = page.room.clone();
+                let width = f32::from(room.get());
+                let measure = gpui::canvas(
+                    move |bounds, w, _| {
+                        if room.replace(bounds.size.width) != bounds.size.width {
+                            w.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                body = body.child(parts.caption(page.caption.clone())).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(measure)
+                        .child(grid.result_view(&v.name, width, cx)),
+                );
             } else {
                 let mut details = DescriptionList::new().columns(1).item(
                     say(locale, "Type", "Kiểu"),
