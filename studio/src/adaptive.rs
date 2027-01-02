@@ -41,11 +41,6 @@ pub(super) const FORM_CANVAS: i32 = 300;
 impl Studio {
     pub(super) fn presentation(&self) -> State {
         let mut state = self.workbench.clone();
-        // Align the default Workspace dock with the step form. Focus has
-        // its own dock and the saved splitter preference remains untouched.
-        if !state.focus && state.pref(Side::Right).size == Side::Right.range().2 {
-            state.prefs[Side::Right as usize].size = form_place::FIELDS as i32;
-        }
         if self.navigation.held.get().is_some() {
             // Nothing can be added now, so the canvas has the room.
             state.prefs[Side::Left as usize].open = false;

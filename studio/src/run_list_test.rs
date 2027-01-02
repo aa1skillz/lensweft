@@ -325,6 +325,15 @@ fn earlier_runs_stays_usable_after_a_run_in_the_smallest_dock(app: &mut TestAppC
         settle(cx);
         crate::studio::results::tests::choose_entry(cx, "results-tab-earlier");
         look(&studio, cx);
+        assert!(cx.debug_bounds("result-page-2").is_some());
+        for (key, page) in [
+            ("right", results::Page::Results),
+            ("left", results::Page::Earlier),
+        ] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert!(studio.read_with(cx, |s, _| s.results.as_ref().unwrap().page == page));
+        }
         let panel = cx.debug_bounds("results-earlier").unwrap();
         let names = match locale {
             Locale::En => ["All 1, All runs", "Issues 0, Runs with problems"],

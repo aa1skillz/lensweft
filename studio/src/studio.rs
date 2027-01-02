@@ -62,8 +62,6 @@ mod check;
 mod commands;
 #[path = "data_page.rs"]
 mod data_page;
-#[path = "private_values.rs"]
-mod private_values;
 #[path = "date_parse_properties.rs"]
 mod date_parse_properties;
 #[path = "debugger.rs"]
@@ -92,6 +90,8 @@ mod home;
 mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
+#[path = "private_values.rs"]
+mod private_values;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "python_run_test.rs"]
 mod python_run_test;
@@ -777,6 +777,7 @@ pub struct Studio {
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; commands::MENU_ROOM],
     menu_scroll: ScrollHandle,
+    zoom_has_overview: Cell<bool>,
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
@@ -1299,6 +1300,7 @@ impl Studio {
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             menu_scroll: ScrollHandle::new(),
+            zoom_has_overview: Cell::new(false),
             file_trigger: cx.focus_handle().tab_stop(true),
             navigation: Default::default(),
             camera: Camera::default(),
@@ -1801,7 +1803,7 @@ impl Studio {
             .editable()
             .is_some_and(|draft| draft.direction() == Orientation::Horizontal)
         {
-            Camera::Fit
+            Camera::Initial
         } else {
             Camera::default()
         };
@@ -4445,7 +4447,7 @@ impl Studio {
         let (wrap_name, clock) = evidence
             .time
             .as_deref()
-            .map_or((mark.is_some() && detailed_flow, None), |time| {
+            .map_or((detailed_flow, None), |time| {
                 flowchart_run::title_clock(&title, time, room, whole, cx)
             });
         let tooltip_label = match &evidence.time {
@@ -4481,7 +4483,7 @@ impl Studio {
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
                 .mr(px(flow_ordinal
-                    .filter(|_| evidence.time.is_none() && self.choices.numbers && mark.is_none())
+                    .filter(|_| self.choices.numbers && mark.is_none())
                     .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
@@ -4490,7 +4492,7 @@ impl Studio {
                     name.flex_1()
                         .min_w_0()
                         .whitespace_normal()
-                        .line_height(px(14. * zoom.max(0.85)))
+                        .line_height(px(17. * zoom.max(0.85)))
                         .line_clamp(2)
                 })
                 .when(!wrap_name, |name| name.truncate())
@@ -4606,16 +4608,26 @@ impl Studio {
                         .w_full()
                         .flex_none()
                         .flex()
+                        .relative()
                         .items_center()
+                        .min_h(px(if clock.is_some() { 34. } else { 22. } * zoom))
                         .gap(px(7. * zoom))
-                        .when(mark.is_some(), |header| header.pr(px(22. * zoom.max(0.75))))
+                        .when(mark.is_some() || clock.is_some(), |header| {
+                            header.pr(px(if clock.is_some() || self.choices.numbers {
+                                50. * zoom.max(0.85)
+                            } else {
+                                22. * zoom.max(0.75)
+                            }))
+                        })
                         .child(tile)
                         .child(visual_title)
                         .when_some(clock, |header, time| {
                             header.child(
                                 div()
                                     .debug_selector(|| format!("flowchart-time-{}", id.as_str()))
-                                    .ml_auto()
+                                    .absolute()
+                                    .right_0()
+                                    .bottom_0()
                                     .flex_none()
                                     .text_size(px(flowchart_paint::caption_size(11., zoom)))
                                     .text_color(rgb(theme.muted))
@@ -4706,12 +4718,7 @@ impl Studio {
             .children(results)
             .children(rows)
             .when_some(
-                flow_ordinal.filter(|_| {
-                    mark.is_none()
-                        && evidence.time.is_none()
-                        && self.choices.numbers
-                        && flowchart_paint::show_detail(zoom)
-                }),
+                flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)),
                 |card, ordinal| {
                     let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                     // The number names the step in Steps, Properties and run reports.
@@ -4721,7 +4728,11 @@ impl Studio {
                             .debug_selector(move || selector)
                             .absolute()
                             .top(px(5. * zoom))
-                            .right(px(6. * zoom))
+                            .right(px(if mark.is_some() {
+                                26. * zoom
+                            } else {
+                                6. * zoom
+                            }))
                             .px(px(5. * zoom))
                             .rounded(px(metrics::CHIP_RADIUS * zoom))
                             .bg(rgb(theme.hover))
@@ -5057,6 +5068,12 @@ impl Studio {
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
             match item.kind {
+                Kind::Node(..)
+                    if folds.values && !flowchart_paint::show_detail(z) && h > 64. * z =>
+                {
+                    y += (h - 64. * z) / 2.;
+                    h = 64. * z;
+                }
                 Kind::Slot(ref target) => {
                     let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
@@ -5272,9 +5289,8 @@ impl Studio {
                     .when(is_end, |terminal| {
                         terminal.debug_selector(|| "flowchart-end".into())
                     })
-                    .when(leaves || matches!(does, Some((_, None))), |step| {
-                        step.opacity(0.4)
-                    })
+                    .when(leaves, |step| step.opacity(0.4))
+                    .when(matches!(does, Some((_, None))), |step| step.opacity(0.82))
                     .when(ahead, |step| step.opacity(0.55))
                     .children(
                         holds

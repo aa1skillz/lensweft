@@ -156,7 +156,7 @@ impl Studio {
             .tooltip(commands::tip(theme, &tip))
             .size(px(28.))
             .bg(rgb(theme.node))
-            .rounded(px(8.))
+            .rounded(px(crate::style::metrics::CONTROL_RADIUS))
             .p_0()
             .justify_center()
             .child(commands::direction_picture(down, theme.muted, 6.))
@@ -261,9 +261,8 @@ impl Studio {
         } else if !matches!(self.camera, Camera::Manual(_)) {
             // On the first turn, fit the width and leave long branches to pan.
             // A chosen card or an explicit zoom always takes precedence.
-            self.camera = Camera::Manual(
-                (f32::from(view.size.width) / graph.size.0).clamp(READABLE_FIT_MIN, 1.),
-            );
+            self.camera =
+                Camera::Manual((f32::from(view.size.width) / graph.size.0).clamp(INITIAL_MIN, 1.));
         }
         self.scroll.set_offset(offset);
         c.notify();
@@ -595,11 +594,16 @@ mod tests {
         cx.simulate_resize(size(px(1600.), px(900.)));
         cx.run_until_parked();
         let mut press = |command: Cmd| {
-            for id in ["zoom-reset", command.id()] {
-                let at = cx.debug_bounds(id).unwrap().center();
-                cx.simulate_click(at, Default::default());
+            if command == Cmd::Horizontal {
+                cx.simulate_keystrokes("alt-2");
                 cx.run_until_parked();
-                cx.update(|w, c| w.draw(c).clear(c));
+            } else {
+                for id in ["zoom-reset", command.id()] {
+                    let at = cx.debug_bounds(id).unwrap().center();
+                    cx.simulate_click(at, Default::default());
+                    cx.run_until_parked();
+                    cx.update(|w, c| w.draw(c).clear(c));
+                }
             }
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();

@@ -47,6 +47,7 @@ mod canvas_run {
             assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
             studio.read_with(cx, |s, _| {
                 let node = &s.document.editable().unwrap().root().nodes[1];
+                assert_eq!(s.results.as_ref().unwrap().answer(locale), hidden);
                 assert_eq!(
                     s.canvas_evidence(node).unwrap().row.unwrap(),
                     (name.into(), hidden.into())
@@ -54,6 +55,11 @@ mod canvas_run {
             });
             cx.update(|w, _| {
                 let tree: Wire = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(!tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|text| text == "private-canary")
+                }));
                 let label = tree["nodes"]
                     .as_object()
                     .unwrap()
@@ -255,4 +261,75 @@ mod canvas_run {
             assert!(s.canvas_evidence(inner).is_none());
         });
     }
+}
+
+fn lose_file_run(studio: &Entity<Studio>, cx: &mut VisualTestContext, files: usize) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    setup(cx);
+    for n in 0..files {
+        click(
+            cx,
+            if n == 0 {
+                "run-file-confirm-0"
+            } else {
+                "run-file-confirm-1"
+            },
+        );
+    }
+    wait_for_ready_files(studio, cx, files);
+    studio.update_in(cx, |s, w, c| {
+        s.in_memory
+            .as_ref()
+            .unwrap()
+            .hold_terminal_delivery
+            .set(true);
+        s.start_in_memory(w, c);
+        let a = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let (receipt, run) = (a.receipt.clone(), a.identity.run);
+        assert!(!s.apply_in_memory_observation(&receipt, run, (vec![], 0), (None, true), w, c));
+        assert!(s.last_report().is_some());
+    });
+}
+
+#[gpui::test]
+fn lost_run_hides_failed_call(app: &mut TestAppContext) {
+    let dir = folder();
+    let (studio, cx) = run_month_end(app, dir.path(), &month_end(dir.path(), false), Locale::En);
+    let stopped = |s: &Studio, _: &App| s.stopped_inside(&Id::new("calls").unwrap());
+    assert!(studio.read_with(cx, stopped).is_some());
+    lose_file_run(&studio, cx, 2);
+    assert_eq!(studio.read_with(cx, stopped), None);
+}
+
+#[gpui::test]
+fn lost_run_hides_read_and_filter_rows(app: &mut TestAppContext) {
+    let dir = folder();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, ROWS).unwrap();
+    let wire = flow(
+        json!([table("raw", "local"), table("kept", "output")]),
+        json!([read_step("read", literal(&path), "raw")]),
+    );
+    let (studio, cx) = mount(app, &wire, Locale::En, false);
+    declare_order_columns(&studio, cx);
+    offer(cx, "data.filter", "picker-filter-authorized");
+    presses::first_rule(&studio, cx, (0, 1), "South");
+    presses::choose(&studio, cx, table_form::Open::Result(0), 0);
+    assert_eq!(presses::apply(&studio, cx), None);
+    setup(cx);
+    click(cx, "run-file-confirm-0");
+    click(cx, "runtime-v1-submit");
+    assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+    let rows = |s: &Studio, _: &App| {
+        let draft = s.document.editable().unwrap();
+        draft
+            .root()
+            .nodes
+            .iter()
+            .filter(|node| s.card_opens(draft, node, 2., s.theme()).is_some())
+            .count()
+    };
+    assert_eq!(studio.read_with(cx, rows), 2);
+    lose_file_run(&studio, cx, 1);
+    assert_eq!(studio.read_with(cx, rows), 0);
 }

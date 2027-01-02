@@ -412,7 +412,7 @@ pub(super) struct Evidence {
 }
 
 /// The full spoken duration stays in the card label and tooltip. Reserve
-/// the icon and the run mark before deciding whether the clock fits.
+/// the icon and the clock before deciding whether the title needs two lines.
 pub(super) fn title_clock<'a>(
     title: &str,
     time: &'a str,
@@ -454,7 +454,7 @@ pub(super) fn title_clock<'a>(
             FontWeight::NORMAL,
             flowchart_paint::caption_size(11., zoom),
         );
-    (name > available, (total <= available).then_some(clock))
+    (total > available, Some(clock))
 }
 
 #[gpui::test]
@@ -471,11 +471,10 @@ fn card_names_take_priority_over_the_clock(cx: &mut gpui::TestAppContext) {
             ),
         ] {
             for name in words {
-                let (wrap, clock) = title_clock(name, time, 216., 0.85, app);
-                assert!(!wrap || clock.is_none());
-                assert!(clock.is_none_or(|short| short.starts_with("< ")));
+                let (_, clock) = title_clock(name, time, 216., 0.85, app);
+                assert!(clock.is_some_and(|short| short.starts_with("< ")));
             }
-            assert!(title_clock(words[2], time, 216., 0.85, app).1.is_none());
+            assert!(title_clock(words[2], time, 216., 0.85, app).0);
         }
     });
 }

@@ -278,7 +278,10 @@ impl Studio {
     /// The place, from 1, of the step where the last run stopped inside the
     /// subflow that this step runs.
     pub(super) fn stopped_inside(&self, call: &Id) -> Option<usize> {
-        if self.last_failed_step() != Some(call) {
+        if self.canvas_run_active()
+            || self.canvas_loop_step(call)
+            || self.last_failed_step() != Some(call)
+        {
             return None;
         }
         let draft = self.document.editable()?;

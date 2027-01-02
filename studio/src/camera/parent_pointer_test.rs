@@ -123,7 +123,7 @@ fn camera_footer_pointer_can_return_through_both_exact_authored_ancestors(
         let a = cx.debug_bounds("view.flow-parent-if").unwrap();
         let b = cx.debug_bounds("view.flow-branch-return").unwrap();
         // One after the other, each as wide as every other button there.
-        assert!(a.right() <= b.left());
+        assert!(b.right() <= a.left());
         assert!(a.size.width <= budget && b.size.width <= budget);
         click(
             cx,

@@ -137,7 +137,7 @@ mod mounted {
         test.simulate_accessibility_activation();
         let original = studio.read_with(test, |s, _| snapshot(s));
         for (outer, pane_width, indent) in
-            [(1143., 519, 192.), (1144., 520, 192.), (1145., 521, 192.)]
+            [(1123., 519, 192.), (1124., 520, 192.), (1125., 521, 192.)]
         {
             test.simulate_resize(size(px(outer), px(1240.)));
             test.run_until_parked();

@@ -430,6 +430,9 @@ impl Results {
     pub(super) fn output_title(&self, at: usize, locale: Locale) -> String {
         let (id, value) = &self.report.outputs[at];
         let name = self.name(id);
+        if private_values::is_secret(id.as_str()) || private_values::is_secret(&name) {
+            return locale.label(Msg::Source("Hidden", "Đã ẩn")).into();
+        }
         match value {
             Value::Table(_) if self.unmatched_filter(at) => locale
                 .label(Msg::Source("No rows matched", "Không có hàng nào khớp"))
@@ -627,19 +630,24 @@ impl Studio {
                 if let Some(check) = &results.check
                     && results.item == Some(Item::Rows(check.input)) =>
             {
-                let number = locale.quantity(
+                let rows = row_words(
                     results
                         .visible_count(self.plain_comparison, cx)
                         .unwrap_or_default(),
+                    locale,
                 );
                 let title = match (locale, check.group) {
-                    (Locale::En, 2) => format!("{number} {name} left out"),
-                    (Locale::En, 1) => format!("{number} {name} stayed"),
-                    (Locale::Vi, 2) => format!("Đã bỏ {number} {name}"),
-                    (Locale::Vi, 1) => format!("Đã giữ {number} {name}"),
-                    _ => format!("{number} {name}"),
+                    (Locale::En, 2) => format!("{rows} left out"),
+                    (Locale::En, 1) => format!("{rows} stayed"),
+                    (Locale::Vi, 2) => format!("Đã bỏ {rows}"),
+                    (Locale::Vi, 1) => format!("Đã giữ {rows}"),
+                    _ => rows,
                 };
-                vec![words(title).into_any_element()]
+                vec![
+                    words(title).into_any_element(),
+                    crate::ui::form_controls::field::result_tag(theme, name.into())
+                        .into_any_element(),
+                ]
             }
             (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
@@ -729,7 +737,7 @@ impl Studio {
             })
             .map(|check| {
                 let identity = results.identity;
-                let output = results.output_title(check.output, locale);
+                let output = results.name(&results.report.outputs[check.output].0);
                 let back = Parts::new(theme, Density::Compact).button(
                     "return-output",
                     Button::Quiet,
@@ -871,8 +879,20 @@ impl Studio {
                         .aria_selected(active)
                         .aria_label(words)
                         .track_focus(&results.focus.pages[at])
+                        .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, c| {
+                            if e.keystroke.modifiers != Modifiers::default() {
+                                return;
+                            }
+                            let next = match e.keystroke.key.as_str() {
+                                "left" => (at + count - 1) % count,
+                                "right" => (at + 1) % count,
+                                _ => return,
+                            };
+                            c.stop_propagation();
+                            s.choose_results_page(pages[next], w, c);
+                        }))
                         .cursor_pointer()
-                        .rounded(px(4.))
+                        .rounded(px(crate::style::metrics::CHIP_RADIUS))
                         .px_1()
                         .h(px(28.))
                         .flex()
@@ -1011,6 +1031,22 @@ impl Studio {
                     .child(words),
             )
         });
+        let page = page.when(
+            results.page != Page::Earlier
+                && results.status() != ExecutionStatus::Succeeded
+                && !self.canvas_run_active(),
+            |page| {
+                page.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .pl(px(INSET))
+                        .h(px(36.))
+                        .child(self.run_outcome(results, true, width, theme, cx)),
+                )
+            },
+        );
         let body = match results.page {
             Page::Steps => self.run_steps(results, width, theme, cx).into_any_element(),
             Page::Earlier => self.run_list_view(width, theme, cx),
@@ -1460,8 +1496,25 @@ impl Studio {
                             .into_any_element(),
                     }),
                 None => {
-                    let text = results.text.clone();
                     let held = results.held();
+                    let hidden = locale.label(Msg::Source("Hidden", "Đã ẩn"));
+                    let private = held.as_ref().is_some_and(|(report, at)| {
+                        let id = &report.outputs[*at].0;
+                        let names = match item {
+                            Item::Previous(_) => results.previous.as_ref().map(|old| &old.names),
+                            _ => Some(&results.names),
+                        };
+                        private_values::is_secret(id.as_str())
+                            || names
+                                .and_then(|names| names.get(id))
+                                .is_some_and(|name| private_values::is_secret(name))
+                    });
+                    let preview = |text: &str| preview_text(text, locale);
+                    let text = if private {
+                        hidden.to_owned()
+                    } else {
+                        preview(&results.text)
+                    };
                     let value = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
                     let main = self.last_width >= 900
                         && results.status() == ExecutionStatus::Succeeded
@@ -1520,6 +1573,7 @@ impl Studio {
                         .aria_label(text.clone())
                         .whitespace_normal();
                     let content = match value {
+                        _ if private => content.child(text),
                         _ if main => {
                             let Item::Output(at) = item else {
                                 unreachable!()
@@ -1552,9 +1606,13 @@ impl Studio {
                                             .text_color(rgb(theme.muted))
                                             .child((*key).to_string()),
                                     )
-                                    .child(
-                                        div().flex_1().min_w_0().child(shown_text(value, locale)),
-                                    )
+                                    .child(div().flex_1().min_w_0().child(
+                                        if private_values::is_secret(key) {
+                                            hidden.to_owned()
+                                        } else {
+                                            preview(&shown_text(value, locale))
+                                        },
+                                    ))
                             }))
                         }
                         Some(Value::ListText(items)) => {
@@ -1570,7 +1628,7 @@ impl Studio {
                                             .text_color(rgb(theme.muted))
                                             .child(locale.quantity(at + 1)),
                                     )
-                                    .child(run_results::readable(item))
+                                    .child(run_results::readable(&preview(item)))
                             }))
                         }
                         _ => content.child(text),

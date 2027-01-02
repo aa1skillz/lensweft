@@ -49,6 +49,7 @@ pub(super) fn after_designer_layout(
 
 pub(super) const MIN: f32 = 0.4;
 const READABLE_FIT_MIN: f32 = 0.70;
+const INITIAL_MIN: f32 = 0.85;
 pub(super) const MAX: f32 = 2.;
 
 pub(super) const ZOOM: Msg = Msg::Source("Zoom", "Thu phóng");
@@ -75,6 +76,7 @@ pub(super) enum Camera {
     #[default]
     Actual,
     Manual(f32),
+    Initial,
     Fit,
 }
 
@@ -83,6 +85,7 @@ impl Camera {
         match self {
             Self::Actual => 1.,
             Self::Manual(s) => s.clamp(MIN, MAX),
+            Self::Initial => Self::Fit.scale(graph, viewport).max(INITIAL_MIN),
             Self::Fit => (viewport.0 / graph.0)
                 .min(viewport.1 / graph.1)
                 .clamp(READABLE_FIT_MIN, 1.),
@@ -2078,8 +2081,10 @@ impl Studio {
                 || bounds.size.height <= px(0.)
                 || (bounds.origin.x - expected.x).abs() > px(2.)
                 || (bounds.origin.y - expected.y).abs() > px(2.)
-                || (bounds.size.width - px(item.size.0 * zoom)).abs() > px(2.)
-                || (bounds.size.height - px(item.size.1 * zoom)).abs() > px(2.)
+                // GPUI rounds the two inset edges independently. Compare each
+                // edge to its own position, including far-away cards at 70%.
+                || (bounds.right() - (expected.x + px(item.size.0 * zoom))).abs() > px(2.)
+                || (bounds.bottom() - (expected.y + px(item.size.1 * zoom))).abs() > px(2.)
             {
                 return None;
             }
@@ -2600,6 +2605,18 @@ pub(super) fn zoom_choice(
     test: &mut gpui::VisualTestContext,
     id: &'static str,
 ) -> Option<Bounds<Pixels>> {
+    if matches!(id, "view.fit-current-block" | "view.fit-selection") {
+        // Start the palette from the zoom percentage so the same owner
+        // receives the keyboard on return from either local fit.
+        let readout = test.debug_bounds("zoom-reset")?;
+        test.simulate_click(readout.center(), Default::default());
+        test.run_until_parked();
+        test.simulate_keystrokes("escape ctrl-k");
+        test.simulate_input(id);
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        return test.debug_bounds("command-active");
+    }
     let readout = test.debug_bounds("zoom-reset")?;
     test.simulate_click(readout.center(), Default::default());
     test.run_until_parked();
@@ -2833,6 +2850,7 @@ mod tests {
         assert_eq!(edge_speed(px(0.)), px(12.));
         assert_eq!(edge_speed(px(16.)), px(6.));
         assert_eq!(edge_speed(px(50.)), px(0.));
+        assert_eq!(Camera::Initial.scale((1000., 200.), (710., 300.)), 0.85);
         assert_eq!(Camera::Fit.scale((1000., 200.), (710., 300.)), 0.71);
         assert_eq!(
             Camera::Fit.scale((8000., 200.), (600., 300.)),
@@ -3603,7 +3621,7 @@ mod selection_fit_tests {
             });
             draw(cx);
         };
-        let beside = point(bar.left() - px(60.), bar.top() - px(20.));
+        let beside = point(bar.center().x, bar.top() - px(20.));
         let before = world(cx, beside);
         turn(cx, beside);
         let after = world(cx, beside);
@@ -3699,11 +3717,7 @@ mod selection_fit_tests {
                 assert!(!fit);
                 assert_eq!(zoom_choice(cx, "view.fit").is_none(), fit);
                 // Every choice of the menu is in the window and works.
-                for id in [
-                    "view.fit-selection",
-                    "view.fit-current-block",
-                    "view.actual-size",
-                ] {
+                for id in ["view.zoom-in", "view.zoom-out", "view.actual-size"] {
                     let row = match cx.debug_bounds(id) {
                         Some(row) => row,
                         None => zoom_choice(cx, id).unwrap(),
@@ -3846,9 +3860,9 @@ mod selection_fit_tests {
         }
         let first = |at| walk.iter().position(|a| *a == at).unwrap();
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
-        // From percentage, visit plus and the insertion point before the
+        // From percentage, visit plus, direction, history and the gap before the
         // first step, then Properties. The left panel begins with its tabs.
-        assert!(first(At::Step) <= 4, "{walk:?}");
+        assert!(first(At::Step) <= 6, "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Data), "{walk:?}");
         assert!(first(At::Data) < first(At::Action), "{walk:?}");
         assert!(walk.len() - last(At::Action) <= 10, "{walk:?}");
@@ -3913,10 +3927,6 @@ mod selection_fit_tests {
         });
         let button =
             zoom_choice(cx, "view.fit-current-block").expect("actual mounted Camera control");
-        let selection = cx
-            .debug_bounds("view.fit-selection")
-            .expect("existing Fit Selection");
-        assert!(selection.bottom() <= button.top());
         cx.update(|w, _| {
             assert!(button.left() >= px(0.) && button.top() >= px(0.));
             assert!(
@@ -3932,7 +3942,7 @@ mod selection_fit_tests {
         cx.update(|w, _| {
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-                node["aria"]["role"] == "MenuItem" && node["aria"]["label"] == label
+                node["aria"]["role"] == "ListBoxOption" && node["aria"]["label"] == label
             }));
         });
         cx.simulate_click(button.center(), Default::default());
@@ -4236,17 +4246,27 @@ mod selection_fit_tests {
 
             cx.update(|window, app| window.focus(&reset, app));
             draw(cx);
-            // The overview trigger is in the framing group, before the zoom
-            // group and its readout. Deliberately enter the map by keyboard, not click.
-            for _ in 0..8 {
-                cx.simulate_keystrokes("shift-tab");
+            if cx.debug_bounds("flowchart-overview-toggle").is_none() {
+                cx.simulate_keystrokes("enter");
                 draw(cx);
-                if studio.update_in(cx, |s, w, _| s.navigation.overview.toggle_is_focused(w)) {
-                    break;
+                cx.simulate_keystrokes("down down");
+                draw(cx);
+            } else {
+                for _ in 0..8 {
+                    cx.simulate_keystrokes("tab");
+                    draw(cx);
+                    if studio.update_in(cx, |s, w, _| s.navigation.overview.toggle_is_focused(w)) {
+                        break;
+                    }
                 }
             }
             studio.update_in(cx, |s, w, _| {
-                assert!(s.navigation.overview.toggle_is_focused(w));
+                assert!(
+                    s.navigation.overview.toggle_is_focused(w),
+                    "horizontal={horizontal}, menu open={}, grouped={}",
+                    s.menu.is_some(),
+                    s.zoom_has_overview.get()
+                );
             });
             let enter = gpui::Keystroke::parse("enter").unwrap();
             cx.simulate_event(KeyDownEvent {
@@ -4416,7 +4436,7 @@ mod selection_fit_tests {
             assert!(cx.debug_bounds("view.return-from-local-fit").is_none());
             choose_zoom(cx, "view.fit-current-block");
             draw(cx);
-            // The menu gave the keyboard back to the percentage it hangs on.
+            // The palette restored its caller, the zoom percentage.
             let owner = cx.update(|w, c| {
                 let owner = w.focused(c).unwrap();
                 assert!(studio.read(c).navigation.zoom_reset.get() == Some(&owner));
@@ -4762,7 +4782,7 @@ mod selection_fit_tests {
                 "SETUP: Home selected the root If card"
             );
         });
-        assert!(zoom_choice(cx, "view.fit-current-block").is_some());
+        assert!(zoom_choice(cx, "view.fit-current-block").is_none());
         studio.read_with(cx, |s, _| {
             assert!(
                 s.reason(crate::studio::palette::Command::FitBlock)

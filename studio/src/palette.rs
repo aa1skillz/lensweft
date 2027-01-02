@@ -1527,6 +1527,20 @@ mod tests {
         assert_eq!(rank(Appearance, "unknown"), None);
         assert_eq!(rank(Insert, ""), Some(0));
         assert_eq!(Appearance.id(), "view.appearance");
+        for cmd in [
+            Horizontal,
+            FitSelection,
+            FitBlock,
+            RevealSelected,
+            FocusSelected,
+            FocusCameraNavigation,
+            LayoutPreview,
+        ] {
+            assert_eq!(rank(cmd, cmd.id()), Some(0));
+            if !cmd.shortcut().is_empty() {
+                assert_eq!(rank(cmd, cmd.shortcut()), Some(0));
+            }
+        }
     }
 
     #[gpui::test]

@@ -202,8 +202,7 @@ mod run_files_journey {
         });
     }
 
-    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
-        author_read(studio, cx, path);
+    fn declare_order_columns(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         studio.update_in(cx, |s, w, c| s.open_variables(w, c));
         settle(cx);
         click(cx, "define-columns-raw");
@@ -214,6 +213,11 @@ mod run_files_journey {
         }
         click(cx, "schema-apply");
         keys(cx, "escape");
+    }
+
+    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
+        author_read(studio, cx, path);
+        declare_order_columns(studio, cx);
         author_filter_and_sort(studio, cx);
 
         offer(cx, "data.group", "picker-group-authorized");

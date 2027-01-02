@@ -48,7 +48,19 @@ impl Menu {
                 Appearance,
                 Resources,
             ],
-            Self::Layout | Self::Zoom if editable => &[
+            Self::Zoom if editable => &[
+                OneLine,
+                Vertical,
+                Fit,
+                ActualSize,
+                ZoomLarger,
+                ZoomSmaller,
+                StepNumbers,
+                ThreadsOfStep,
+                AllThreads,
+                NoThreads,
+            ],
+            Self::Layout if editable => &[
                 OneLine,
                 Vertical,
                 Fit,
@@ -86,7 +98,7 @@ pub(super) fn direction_picture(down: bool, ink: u32, side: f32) -> Div {
             .size(px(side))
             .border_color(rgb(ink))
             .border_1()
-            .rounded(px(2.))
+            .rounded(px(crate::style::metrics::FOCUS))
     };
     div()
         .flex()
@@ -170,7 +182,11 @@ impl Studio {
         if menu == Menu::Place {
             return self.place_menu_entries();
         }
-        menu.entries(draft.is_some()).to_vec()
+        menu.entries(draft.is_some())
+            .iter()
+            .copied()
+            .filter(|&cmd| menu != Menu::Zoom || draft.is_none() || self.reason(cmd).is_none())
+            .collect()
     }
 
     /// "Run up to" names the step that it means.
@@ -500,7 +516,21 @@ impl Studio {
                 .iter()
                 .position(|focus| focus.is_focused(window))
         {
-            self.menu_scroll.scroll_to_item(row);
+            let mut index = row;
+            if let Some(menu @ (Menu::Zoom | Menu::Layout)) = self.menu {
+                let entries = self.menu_entries(menu);
+                if menu == Menu::Zoom
+                    && let Some(start) = entries.iter().position(|cmd| cmd.threads().is_some())
+                {
+                    index = index.min(start);
+                }
+                if index == 1 {
+                    index = 0;
+                } else if index >= 2 && !self.zoom_has_overview.get() {
+                    index -= 1;
+                }
+            }
+            self.menu_scroll.scroll_to_item(index);
         }
     }
 
@@ -725,6 +755,14 @@ impl Studio {
         let height = metrics::BUTTON.max(shell.line + 4.);
         let at_shapes = matches!(menu, Menu::Layout | Menu::Zoom);
         let zoom = menu == Menu::Zoom;
+        if at_shapes {
+            self.zoom_has_overview.set(overview.is_some());
+        }
+        let segments = if zoom {
+            entries.iter().filter(|cmd| cmd.threads().is_some()).count()
+        } else {
+            0
+        };
         let content = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -780,7 +818,24 @@ impl Studio {
                     .iter()
                     .position(|f| f.is_focused(w))
                     .unwrap_or(0);
-                let next = match e.keystroke.key.as_str() {
+                let key = e.keystroke.key.as_str();
+                if zoom && this.zoom_has_overview.get() && let Some(toggle)=this.menu_toggle(w) {
+                    if toggle.is_focused(w) && matches!(key, "up" | "down") {
+                        c.stop_propagation();
+                        w.focus(&this.menu_items[if key == "up" { 1 } else { 2 % n }],c);
+                        this.reveal_menu_focus(w);
+                        c.notify();
+                        return;
+                    }
+                    if (current == 1 && key == "down") || (current == 2 && key == "up") {
+                        c.stop_propagation();
+                        w.focus(toggle, c);
+                        this.menu_scroll.scroll_to_item(1);
+                        c.notify();
+                        return;
+                    }
+                }
+                let next = match key {
                     "up" => (current + n - 1) % n,
                     "down" => (current + 1) % n,
                     // The shapes stand side by side.
@@ -820,7 +875,7 @@ impl Studio {
                         cmd,
                         Cmd::RevealSelected | Cmd::LayoutPreview | Cmd::ThreadsOfStep
                     ),
-                    Menu::Zoom => matches!(cmd, Cmd::Horizontal|Cmd::LayoutPreview|Cmd::ThreadsOfStep),
+                    Menu::Zoom => cmd==Cmd::StepNumbers,
                     _ => false,
                 };
                 let active = match cmd {
@@ -849,6 +904,7 @@ impl Studio {
                     _ => false,
                 };
                 let shape = at_shapes && i < 2;
+                let segment=zoom && cmd.threads().is_some();
                 // One key goes through the three, so it stands at the next one.
                 let shortcut = match cmd.threads() {
                     Some(threads) if threads == self.choices.threads.next() => "T",
@@ -964,7 +1020,15 @@ impl Studio {
                             .child(div().h(px(26.)).flex().items_center().child(direction_picture(cmd==Cmd::Vertical,if active{theme.ink}else{theme.muted},10.)))
                             .child(div().whitespace_nowrap().child(label.clone()))
                     })
-                    .when(zoom && !shape, |row| {
+                    .when(segment,|d|{
+                        let words = match cmd {
+                            Cmd::ThreadsOfStep=>Msg::Source("Selected","Đã chọn"),
+                            Cmd::AllThreads=>Msg::Source("All","Tất cả"),
+                            _=>Msg::Source("None","Tắt"),
+                        };
+                        d.px_1().justify_center().when(active, |d|d.bg(rgb(theme.selection))).child(self.locale.label(words))
+                    })
+                    .when(zoom && !shape && !segment, |row| {
                         row.child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
                             .when(active, |row| row.child(Icon::Check.glyph(theme.ink)))
                     })
@@ -989,7 +1053,7 @@ impl Studio {
                             ),
                         })
                     })
-                    .when(!shape && !shortcut.is_empty(), |d| {
+                    .when(!shape && !segment && !shortcut.is_empty(), |d| {
                         d.when(reason.is_none(), |d| {
                             d.aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
                         })
@@ -1015,15 +1079,18 @@ impl Studio {
                     .when(starts_group, |row| {
                         row.child(div().h(px(1.)).mx_2().my_1().bg(rgb(theme.border)))
                     })
-                    .when(shape, |place| place.flex_1().min_w_0())
+                    .when(shape || segment, |place| place.flex_1().min_w_0())
                     .child(item)
                 }).collect();
-                if at_shapes {
+                if at_shapes && entries.len() >= 2 {
+                    let lines = entries.split_off(entries.len() - segments);
                     let rest = entries.split_off(2);
                     list.child(div().flex().flex_none().gap_1().children(entries))
                         .children(overview.map(|button| button.w_full().justify_start().px_2().gap_2()
                             .child(self.locale.label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ")))))
                         .children(rest)
+                        .when(segments>0,|d|d.child(div().flex().flex_none().items_center().gap_1().pl_2()
+                            .child(self.locale.label(Msg::Source("Lines","Đường nối"))).children(lines)))
                 } else {
                     list.children(entries)
                 }
@@ -1175,7 +1242,7 @@ mod tests {
             assert!(shell.menu_width < shell.layout.canvas.w as f32);
             w.focus(&s.layout_trigger.clone(), c);
         });
-        cx.simulate_keystrokes("enter down enter");
+        cx.simulate_keystrokes("down home down down down down down down enter");
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.layout_trigger.is_focused(w));
@@ -1187,7 +1254,7 @@ mod tests {
         super::camera::choose_zoom(cx, "view.fit");
         assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Fit)));
         cx.update(|w, c| w.focus(&studio.read(c).layout_trigger.clone(), c));
-        cx.simulate_keystrokes("enter home enter");
+        cx.simulate_keystrokes("down home down enter");
         assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
         cx.simulate_keystrokes("enter home down down down down down down down down enter");

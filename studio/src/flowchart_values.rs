@@ -31,7 +31,7 @@ pub(super) fn heights(draft: &Draft, nodes: &[Node], locale: Locale) -> HashMap<
             let face = Face::new(draft, node, named.as_deref(), "", locale);
             (
                 node.id().clone(),
-                44. + 20. * face.lines.len().max(1) as f32,
+                58. + 20. * face.lines.len().max(1) as f32,
             )
         })
         .collect()

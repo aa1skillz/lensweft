@@ -77,7 +77,7 @@ fn reveal_selected_after_fit_floor_keeps_zoom_and_refuses_retired_selection(
         if locale == Locale::Vi {
             // Existing compact Layout trigger; no new toolbar hit target.
             studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("down home down down down down down down down down down");
             draw(test);
             let target = test.debug_bounds("layout-reveal-selected").unwrap();
             test.update(|w, c| {
@@ -129,7 +129,7 @@ fn reveal_selected_after_fit_floor_keeps_zoom_and_refuses_retired_selection(
         // selection or pan the viewport; positive above proves the route.
         test.simulate_keystrokes("f");
         studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-        test.simulate_keystrokes("enter");
+        test.simulate_keystrokes("down home down down down down down down down down down");
         draw(test);
         let retired = test.debug_bounds("layout-reveal-selected").unwrap();
         assert!(studio.read_with(test, |s, _| s.navigation.layout_reveal.is_some()));

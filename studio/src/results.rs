@@ -951,6 +951,7 @@ impl Results {
                     Value::Table(table) => match self.comparisons.get(&at) {
                         Some(facts) => {
                             results_differences::height_of(table.rows().len(), facts.pairs.len())
+                                - 24.
                         }
                         None => lines(table.rows().len()),
                     },
@@ -1036,6 +1037,11 @@ fn whole_text(value: &Value, locale: Locale) -> String {
         Value::Table(_) | Value::ListText(_) => String::new(),
         value => view::shown_text(value, locale),
     }
+}
+
+/// Only for painted and spoken previews. Copy still reads the original value.
+pub(super) fn preview_text(text: &str, locale: Locale) -> String {
+    private_values::safe_json_text(text, 8192, locale)
 }
 
 /// The whole result where the run has it, or the rows that it kept.
@@ -2019,12 +2025,17 @@ impl Studio {
                     return None;
                 }
                 let name = self.document.editable()?.variable_name(output)?;
-                let text = if in_memory_run::is_secret(name) {
+                let text = if private_values::is_secret(name)
+                    || private_values::is_secret(output.as_str())
+                {
                     say("Hidden", "Đã ẩn")
                 } else if let Value::Text(text) = value
                     && !text.is_empty()
                 {
-                    format!("“{}”", run_results::excerpt(text, false))
+                    format!(
+                        "“{}”",
+                        run_results::excerpt(&preview_text(text, self.locale), false)
+                    )
                 } else {
                     shown_text(value, self.locale)
                 };

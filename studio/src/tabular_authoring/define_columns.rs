@@ -556,7 +556,7 @@ mod native_lease_tests {
                 assert!(s.layout_trigger.is_rendered(w));
                 w.focus(&s.layout_trigger, app);
             });
-            test.simulate_keystrokes("enter down enter");
+            test.simulate_keystrokes("down home down down down down down down enter");
             settle(test);
             let rotated = studio.update_in(test, |s, w, app| {
                 let draft = s.document.editable().unwrap();

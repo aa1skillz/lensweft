@@ -444,6 +444,14 @@ fn overview_continuation_button(
 }
 
 impl Studio {
+    pub(in crate::studio) fn menu_toggle(&self, window: &Window) -> Option<&FocusHandle> {
+        self.navigation
+            .overview
+            .toggle
+            .get()
+            .filter(|toggle| toggle.is_rendered(window))
+    }
+
     fn overview_available(&self, cx: &App) -> bool {
         self.camera_local_fit_available(cx)
             && self.navigation.pinch.is_none()
