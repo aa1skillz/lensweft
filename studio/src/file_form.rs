@@ -1016,7 +1016,12 @@ pub(super) fn binding_notice(
     locale: Locale,
     theme: Theme,
 ) -> Option<Stateful<Div>> {
-    if form.editing() {
+    // A saved single field has its own heading. Keep request consent and
+    // platform requirements visible when editing all fields together.
+    if form.editing()
+        && (form.rows.len() == 1
+            || library::RunSupport::of(form.entry) == library::RunSupport::EditOnly)
+    {
         return None;
     }
     let words = notice(form.entry, locale)?;

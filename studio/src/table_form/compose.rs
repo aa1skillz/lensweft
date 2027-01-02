@@ -528,20 +528,39 @@ impl Studio {
         let problem = form
             .problem
             .as_ref()
-            .filter(|p| matches!(p.at, Spot::Item(_)))
-            .map(|p| p.words)
+            .and_then(|p| match p.at {
+                Spot::Item(at) => Some((at, p.words)),
+                _ => None,
+            })
             .or_else(|| {
-                compose.parts.iter().find_map(|row| {
+                compose.parts.iter().enumerate().find_map(|(at, row)| {
                     // Said before Apply, except for the result, which Apply explains.
-                    let What::Value { variable, .. } = &row.what else {
+                    let What::Value {
+                        variable: Some((id, _)),
+                        ..
+                    } = &row.what
+                    else {
                         return None;
                     };
-                    let (id, _) = variable.as_ref()?;
                     let result = form.result.first().and_then(|one| one.variable.as_ref());
                     let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
-                    (!there).then(|| locale.label(NOT_MADE))
+                    (!there).then(|| (at, locale.label(NOT_MADE)))
                 })
-            });
+            })
+            .map(
+                |(at, words)| match compose.parts.get(at).map(|part| &part.what) {
+                    Some(What::Value {
+                        variable: Some((id, _)),
+                        ..
+                    }) => {
+                        let name = self
+                            .compose_variable_name(id)
+                            .unwrap_or_else(|| format!("{} {}", say("Part", "Phần"), at + 1));
+                        format!("{name} — {words}")
+                    }
+                    _ => words.to_owned(),
+                },
+            );
         let field = div()
             .flex()
             .flex_col()
@@ -660,6 +679,15 @@ impl Studio {
         })
     }
 
+    fn compose_variable_name(&self, id: &Id) -> Option<String> {
+        let variables = self.document.editable()?.document().variables();
+        let one = variables.iter().find(|one| &one.id == id)?;
+        Some(file_form::variable_label(
+            one,
+            &file_form::name_counts(variables),
+        ))
+    }
+
     fn compose_part(
         &self,
         form: &TableForm,
@@ -728,18 +756,12 @@ impl Studio {
                 let id = variable.as_ref().map(|(id, _)| id);
                 let chosen = id.and_then(|id| values.iter().position(|(known, ..)| known == id));
                 // A value that is not offered here keeps its name.
-                let named = || {
-                    let variables = self.document.editable()?.document().variables();
-                    let one = variables.iter().find(|one| Some(&one.id) == id)?;
-                    Some(file_form::variable_label(
-                        one,
-                        &file_form::name_counts(variables),
-                    ))
-                };
                 let words = match (id, chosen) {
                     (None, _) => locale.label(CHOOSE_VALUE).to_owned(),
                     (_, Some(at)) => values[at].2.clone(),
-                    (_, None) => named().unwrap_or_else(|| locale.label(GONE).to_owned()),
+                    (Some(id), None) => self
+                        .compose_variable_name(id)
+                        .unwrap_or_else(|| locale.label(GONE).to_owned()),
                 };
                 width = if matches!(variable, Some((_, Scalar::Date))) {
                     254.
