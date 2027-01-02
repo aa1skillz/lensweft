@@ -388,7 +388,7 @@ impl Studio {
     }
 
     /// The small button at the end of a text that data can take the place of.
-    pub(super) fn data_button(
+    pub(in crate::studio) fn data_button(
         trigger: Stateful<Div>,
         theme: Theme,
         locale: Locale,
@@ -405,6 +405,7 @@ impl Studio {
             .p_0()
             .border_color(gpui::transparent_black())
             .bg(gpui::transparent_black())
-            .child(Icon::Variable.glyph(theme.muted).size(px(16.)))
+            .text_color(rgb(theme.accent))
+            .child("{+}")
     }
 }

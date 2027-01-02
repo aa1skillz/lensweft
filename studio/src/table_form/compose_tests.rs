@@ -104,7 +104,7 @@ fn words_and_values_are_one_step_that_comes_back_as_it_was(app: &mut TestAppCont
     assert_eq!(problem(&studio, cx), Some((Some(1), "Chọn giá trị")));
     // Text, whole number and date; the Boolean is not offered.
     choose(&studio, cx, part(1, Part::Column), 0);
-    presses::press(cx, "compose-add-text");
+    presses::press(cx, "compose-end");
     cx.simulate_input(",");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("hạn ");
@@ -118,7 +118,7 @@ fn words_and_values_are_one_step_that_comes_back_as_it_was(app: &mut TestAppCont
         Piece::Typed(",\nhạn ".into()),
         Piece::Date(id("due"), DateStyle::DayFirst),
     ];
-    assert_eq!(saved(&studio, cx), (expected.clone(), "Văn bản".to_owned()));
+    assert_eq!(saved(&studio, cx), (expected.clone(), "văn bản".to_owned()));
 
     let title = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -187,7 +187,10 @@ fn only_values_that_were_made_before_can_be_chosen(app: &mut TestAppContext) {
     click(cx, "saved-text-edit");
     assert_eq!(offered(cx), ["who", "count", "due", "note"]);
     let before = revision(&studio, cx);
-    for lost in ["never", "later", "maybe"] {
+    cx.simulate_accessibility_activation();
+    presses::press(cx, "compose-add-value");
+    choose(&studio, cx, part(1, Part::Column), 0);
+    for (lost, name) in [("never", "Never"), ("later", "Later"), ("maybe", "Maybe")] {
         studio.update(cx, |s, c| {
             let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
             form.compose_mut().unwrap().show_value(id(lost));
@@ -198,12 +201,27 @@ fn only_values_that_were_made_before_can_be_chosen(app: &mut TestAppContext) {
         click(cx, APPLY);
         let words = "No step before this one always makes this value. Choose another one.";
         assert_eq!(problem(&studio, cx), Some((Some(0), words)));
+        let tree: Value =
+            cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| &n["aria"])
+                .any(|a| a["role"] == "Alert"
+                    && a["label"].as_str().is_some_and(|line| line.contains(name))),
+            "{name}"
+        );
         assert_eq!(revision(&studio, cx), before);
     }
     choose(&studio, cx, part(0, Part::Column), 0);
     assert!(cx.debug_bounds("compose-problem").is_none());
     assert_eq!(presses::apply(&studio, cx), None);
-    assert_eq!(saved(&studio, cx).0, [Piece::Text(id("who"))]);
+    assert_eq!(
+        saved(&studio, cx).0,
+        [Piece::Text(id("who")), Piece::Text(id("who"))]
+    );
 }
 
 fn body_ids(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -272,4 +290,27 @@ fn every_control_of_a_text_is_reached_with_tab(app: &mut TestAppContext) {
             settle(cx);
         }
     }
+}
+
+fn empty_error(app: &mut TestAppContext, locale: Locale, suffix: &str) {
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let (_studio, cx) = opened(app, locale);
+    click(cx, APPLY);
+    let line = cx.debug_bounds("compose-problem").unwrap();
+    assert!(line.size.width >= px(240.), "{line:?}");
+    if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(dir).join(format!("empty-{suffix}.png")))
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn empty_compose_error_en(app: &mut TestAppContext) {
+    empty_error(app, Locale::En, "en");
+}
+#[gpui::test]
+fn empty_compose_error_vi(app: &mut TestAppContext) {
+    empty_error(app, Locale::Vi, "vi");
 }

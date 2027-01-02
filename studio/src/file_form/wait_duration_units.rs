@@ -179,6 +179,21 @@ impl Visit {
         rows: &[Row],
         cx: &mut Context<Studio>,
     ) -> Option<Self> {
+        if one_field::lists()
+            && matches!(mode, FormMode::Insert)
+            && matches!(
+                (entry.id, entry.version),
+                ("system.confirm" | "system.request_input", 2)
+            )
+        {
+            let row = rows.iter().find(|r| r.field.key == "timeout")?;
+            row.input.as_ref()?.display_unit(Profile::RequestSaved)?;
+            return Some(Self {
+                profile: Profile::RequestSaved,
+                field: row.field,
+                focuses: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            });
+        }
         let [row] = rows else {
             return None;
         };
@@ -434,7 +449,7 @@ impl Visit {
             .w(px(if self.profile == Profile::WaitInsert {
                 74.
             } else {
-                124.
+                105.
             }))
             .h(px(metrics::FIELD))
             .px_2()
@@ -455,7 +470,17 @@ impl Visit {
                         )
                 },
                 |el| {
-                    el.child(div().flex_1().child(active.description(locale)))
+                    let one = row
+                        .literal()
+                        .is_some_and(|input| input.read(cx).value() == "1");
+                    let label = match (locale, one, active) {
+                        (Locale::En, true, Unit::Hours) => "hour",
+                        (Locale::En, true, Unit::Minutes) => "minute",
+                        (Locale::En, true, Unit::Seconds) => "second",
+                        (Locale::En, true, Unit::Milliseconds) => "millisecond",
+                        _ => active.description(locale),
+                    };
+                    el.child(div().flex_1().child(label))
                         .child(field_anatomy::value_mark(true, theme))
                 },
             )
@@ -494,10 +519,11 @@ impl Visit {
     }
 
     pub(super) fn field_label(&self, row: &Row, locale: Locale) -> Option<&'static str> {
-        if one_field::lists() {
-            return None;
-        }
         self.controls(row)?;
+        if one_field::lists() {
+            return matches!(self.profile, Profile::RequestSaved)
+                .then(|| locale.label(Msg::Source("Wait up to", "Chờ tối đa")));
+        }
         let unit = row.input.as_ref()?.display_unit(self.profile)?;
         match self.profile {
             Profile::WaitInsert => Some(unit.field_label(locale)),
@@ -514,6 +540,15 @@ impl Visit {
                         .inert_insert_pin
                         .as_ref()
                         .is_some_and(|pin| pin.matches(studio))
+            }
+            Profile::RequestSaved if form.insertion_rows() => {
+                matches!(
+                    (form.entry.id, form.entry.version),
+                    ("system.confirm" | "system.request_input", 2)
+                ) && form
+                    .inert_insert_pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.matches(studio))
             }
             Profile::RequestSaved => {
                 form.editing()
@@ -619,7 +654,15 @@ impl PaintedUnit {
         else {
             return;
         };
-        let (Some(visit), [row]) = (&form.wait_display_units, form.rows.as_slice()) else {
+        let Some(visit) = &form.wait_display_units else {
+            return;
+        };
+        let Some((at, row)) = form
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| std::ptr::eq(visit.field, r.field))
+        else {
             return;
         };
         if !visit.current(studio, form, row)
@@ -662,7 +705,12 @@ impl PaintedUnit {
             next.entity()
                 .update(cx, |input, _| input.set_stage_number(44.));
         }
-        form.rows[0].input = Some(next);
+        if matches!(form.entry.id, "system.confirm" | "system.request_input") && one_field::lists()
+        {
+            next.entity()
+                .update(cx, |input, _| input.set_stage_number(18.));
+        }
+        form.rows[at].input = Some(next);
         form.say_what_to_type(locale, cx);
         *error = None;
         window.focus(&focus, cx);

@@ -67,6 +67,7 @@ pub(super) fn render(
         theme,
     };
     let ui = instrument::Instrument {
+        window,
         studio,
         form,
         locale,
@@ -717,18 +718,33 @@ pub(super) fn segments(
         op.field.key,
     )?;
     let signs = control == Control::Comparison;
+    let logic = form.entry.id.starts_with("boolean.")
+        && op.field.ty == FieldType::Boolean
+        && op.selected().is_none();
     if !matches!(
         control,
         Control::Switch | Control::Segments | Control::Comparison
     ) || !op.field.required
-        || !op.choices.is_empty()
+        || (!logic && !op.choices.is_empty())
         || !(2..=6).contains(&op.fixed_choices())
         || (signs && op.options != lensweft_catalog::NUMBER_COMPARE_OPERATORS)
     {
         return None;
     }
     let titles: Vec<_> = (1..=op.fixed_choices())
-        .map(|i| op.fixed_title(form.entry.id, i, locale))
+        .map(|i| {
+            if logic {
+                locale
+                    .label(if i == 1 {
+                        Msg::Source("Yes", "Có")
+                    } else {
+                        Msg::Source("No", "Không")
+                    })
+                    .into()
+            } else {
+                op.fixed_title(form.entry.id, i, locale)
+            }
+        })
         .collect();
     if !signs
         && titles
@@ -783,7 +799,10 @@ pub(super) fn segments(
     Some(
         div()
             .id(("binding-signs", at))
-            .track_focus(&op.focus)
+            // While the data menu is open its trigger receives the choice.
+            .when(!(logic && form.list_is_open(at)), |d| {
+                d.track_focus(&op.focus)
+            })
             .rounded_md()
             .border_1()
             .border_color(gpui::transparent_black())
@@ -795,6 +814,7 @@ pub(super) fn segments(
                 let focus = op.focus.clone();
                 let current = op.index.saturating_sub(1);
                 let count = titles.len();
+                let has_data = logic && !op.choices.is_empty();
                 move |s, event: &gpui::KeyDownEvent, w, c| {
                     if !focus.contains_focused(w, c)
                         || event.keystroke.modifiers != gpui::Modifiers::default()
@@ -802,6 +822,14 @@ pub(super) fn segments(
                         return;
                     }
                     let index = match event.keystroke.key.as_str() {
+                        "enter" if has_data => {
+                            c.stop_propagation();
+                            w.prevent_default();
+                            if !event.is_held {
+                                s.open_field_list(at, true, w, c);
+                            }
+                            return;
+                        }
                         "left" | "up" => (current + count - 1) % count,
                         "right" | "down" => (current + 1) % count,
                         "space" => current,
@@ -825,24 +853,7 @@ pub(super) fn segments(
     )
 }
 
-fn grouped(n: i64, locale: Locale) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = if n < 0 {
-        String::from("−")
-    } else {
-        String::new()
-    };
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(match locale {
-                Locale::En => ',',
-                Locale::Vi => '.',
-            });
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::input::grouped;
 
 // Picker labels may include scope and decoration. A stage shows the declaration.
 fn stage_label(variables: &[Variable], (id, fallback): &(Id, String)) -> String {
