@@ -242,7 +242,13 @@ impl<'a> Graph<'a> {
             terminal_width,
             Kind::Start,
         );
-        let end = graph.sequence(&root, Self::PAD + terminal_length, center, &mut widths);
+        let (end, _) = graph.sequence(
+            &root,
+            Self::PAD + terminal_length,
+            center,
+            &mut widths,
+            false,
+        );
         let end = graph.last_gap(end, center);
         graph.arrow(end, center);
         graph.push(end, center, terminal_length, terminal_width, Kind::End);
@@ -259,7 +265,8 @@ impl<'a> Graph<'a> {
         mut p: f32,
         c: f32,
         widths: &mut Widths,
-    ) -> f32 {
+        upper_arm: bool,
+    ) -> (f32, f32) {
         let (length, width) = self.node_size();
         let mut open: Option<folds::Open> = None;
         let mut next = 0;
@@ -322,21 +329,23 @@ impl<'a> Graph<'a> {
                 let then_arm = self.enter(sequence.branch(id, first.branch, first.nodes));
                 self.line(fork, then_c, fork, c);
                 self.branch_label(fork, then_c, first.label);
-                let then_end = self.sequence(&then_seq, fork, then_c, widths);
+                let (then_end, then_exit) = self.sequence(&then_seq, fork, then_c, widths, true);
                 let then_source = self.source.replace(node);
                 self.arm = outer;
                 self.enter(sequence.branch(id, second.branch, second.nodes));
                 self.line(fork, c, fork, else_c);
                 self.branch_label(fork, else_c, second.label);
-                let else_end = self.sequence(&else_seq, fork, else_c, widths);
+                let (else_end, _) = self.sequence(&else_seq, fork, else_c, widths, false);
                 let join = then_end.max(else_end) + 8.;
                 self.line(else_end, else_c, join, else_c);
                 self.source = Some(node);
                 self.line(join, c, join, else_c);
                 self.arm = Some(then_arm);
-                self.line(join, then_c, join, c);
+                if then_exit < c {
+                    self.line(join, then_exit, join, c);
+                }
                 self.source = then_source;
-                self.line(then_end, then_c, join, then_c);
+                self.line(then_end, then_exit, join, then_exit);
                 self.arm = outer;
                 self.source = Some(node);
                 self.push(join - 4., c, 8., 8., Kind::Join);
@@ -357,7 +366,7 @@ impl<'a> Graph<'a> {
                 let outer = self.arm;
                 self.enter(sequence.branch(id, Branch::Body, body));
                 self.branch_label(start, c, LOOP_CAPTION);
-                let end = self.sequence(&body_seq, start, c, widths);
+                let (end, _) = self.sequence(&body_seq, start, c, widths, false);
                 let turn = end + 8.;
                 let rail = c - (body_width + Self::PAD) / 2.;
                 self.line(end, c, turn, c);
@@ -378,6 +387,17 @@ impl<'a> Graph<'a> {
                 let outside = c + (body_width + Self::PAD) / 2.;
                 self.line(card, c + node_width / 2., card, outside);
                 self.line(card, outside, exit, outside);
+                // A final loop on the upper arm can go straight to the
+                // join. Keep its insertion target on the same exit rail.
+                if upper_arm
+                    && self.orientation == Orientation::Horizontal
+                    && next == sequence.nodes.len()
+                    && open.is_none()
+                    && !self.folds.ghost_at(&sequence.target(next))
+                {
+                    self.branch_label(exit, outside, LOOP_EXIT_CAPTION);
+                    return (self.gap(sequence.target(next), exit, outside), outside);
+                }
                 self.line(exit, outside, exit, c);
                 self.branch_label(exit, c, LOOP_EXIT_CAPTION);
                 p = exit;
@@ -386,7 +406,7 @@ impl<'a> Graph<'a> {
         if let Some(block) = open {
             p = self.close_block(block, p, c).0;
         }
-        self.gap(sequence.target(sequence.nodes.len()), p, c)
+        (self.gap(sequence.target(sequence.nodes.len()), p, c), c)
     }
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
