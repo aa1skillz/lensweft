@@ -142,7 +142,7 @@ impl Studio {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e, w, c| {
+                cx.listener(move |s, e: &gpui::MouseDownEvent, w, c| {
                     if e.click_count == 2 && s.use_unique_data_field(&double, w, c) {
                         w.prevent_default();
                         c.stop_propagation();
