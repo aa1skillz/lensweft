@@ -491,7 +491,7 @@ impl Studio {
                     .h(px(high))
                     .min_w_0()
                     .children(self.sheet_threads(open, theme))
-                    .child(self.results_head(open, theme, cx))
+                    .child(self.results_head(open, width, theme, cx))
                     .when(drawn, |sheet| {
                         sheet.child(self.results_body(width, theme, cx))
                     }),
@@ -526,7 +526,13 @@ impl Studio {
     }
 
     /// The one line that stays: the answer first, then how the run went.
-    fn results_head(&self, open: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn results_head(
+        &self,
+        open: bool,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let line = div()
@@ -583,8 +589,9 @@ impl Studio {
             // From the list of runs back to what the last one gave.
             use results::results_menu::SheetMenu;
             let line = line.children(
-                { self.results.as_ref().filter(|_| open) }
-                    .and_then(|results| self.sheet_menu(results, SheetMenu::View, theme, cx)),
+                { self.results.as_ref().filter(|_| open) }.and_then(|results| {
+                    self.sheet_menu(results, SheetMenu::View, width, theme, cx)
+                }),
             );
             return if can {
                 self.results_press(line, open, name.into(), theme, cx)
@@ -593,14 +600,18 @@ impl Studio {
             };
         };
         let spoken = format!("{}. {}", results.answer(locale), results.heading(locale));
-        let line = line.child(self.run_outcome(results, open, theme, cx));
+        let line = line.child(self.run_outcome(results, open, width, theme, cx));
         let line = line.when(open, |line| {
             use results::results_menu::SheetMenu;
             let output = results.page == results::Page::Results;
-            let save = output
-                .then(|| self.sheet_menu(results, SheetMenu::Export, theme, cx))
-                .flatten();
-            line.children(self.sheet_menu(results, SheetMenu::View, theme, cx))
+            // An earlier comparison still owns its workbook after a failed run.
+            let save = (output
+                && (results.status() == in_memory_run::ExecutionStatus::Succeeded
+                    || matches!(results.item, Some(results::Item::Previous(_)))
+                    || self.result_export.active.is_some()))
+            .then(|| self.sheet_menu(results, SheetMenu::Export, width, theme, cx))
+            .flatten();
+            line.children(self.sheet_menu(results, SheetMenu::View, width, theme, cx))
                 .children(save)
                 .children(self.full_view_button(results, theme, cx))
         });

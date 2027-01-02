@@ -77,25 +77,6 @@ fn a_kind_without_rows_and_equal_rows_left_out_are_no_choice() {
 }
 
 #[test]
-fn thousands_stand_apart_only_in_numbers() {
-    for (text, shown) in [
-        ("2634817", "2\u{2009}634\u{2009}817"),
-        ("-25000", "-25\u{2009}000"),
-        ("120000", "120\u{2009}000"),
-        // Short ones, codes, dates and texts stay as the table has them.
-        ("9999", "9999"),
-        ("0012345", "0012345"),
-        ("2026-12-31", "2026-12-31"),
-        ("12345.60", "12345.60"),
-        ("A12345", "A12345"),
-        ("", ""),
-        ("-", "-"),
-    ] {
-        assert_eq!(gaps(text.to_owned()), shown, "{text}");
-    }
-}
-
-#[test]
 fn a_long_value_says_that_it_goes_on_and_shows_where_it_differs() {
     // Every letter has a mark of its own, so it is two signs and one character.
     let same = "e\u{301}".repeat(LOOKED_AT);

@@ -447,6 +447,30 @@ fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
         settle(cx);
         cx.update(|w, _| assert!(order[index].is_focused(w), "{key} at {index}"));
     }
+    // Remove a middle row and then the first. Focus follows the next label.
+    for (remove, next) in [("question-remove-1", 2), ("question-remove-0", 1)] {
+        let add = cx.debug_bounds("question-add-1").unwrap().center();
+        cx.simulate_click(add, Default::default());
+        settle(cx);
+        let expected = studio.read_with(cx, |s, c| {
+            let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                panic!()
+            };
+            f.questions.as_ref().unwrap().items[next]
+                .label
+                .focus_handle(c)
+        });
+        let at = cx.debug_bounds(remove).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        settle(cx);
+        cx.update(|w, _| assert!(expected.is_focused(w), "{remove}"));
+    }
+    let first = studio.read_with(cx, |s, c| {
+        let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+            panic!()
+        };
+        f.questions.as_ref().unwrap().items[0].label.focus_handle(c)
+    });
     let at = cx.debug_bounds("question-remove-1").unwrap().center();
     cx.simulate_click(at, Default::default());
     settle(cx);
@@ -455,7 +479,7 @@ fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
             panic!()
         };
         let q = f.questions.as_ref().unwrap();
-        assert_eq!(q.controls(c).len(), 6);
-        assert!(order[0].is_focused(w));
+        assert_eq!(q.controls(c).len(), 5);
+        assert!(first.is_focused(w));
     });
 }
