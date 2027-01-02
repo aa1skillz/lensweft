@@ -1,6 +1,7 @@
 //! Compact file facts shared by file readers and file destinations.
 use crate::style::{Family, Icon, Theme, metrics};
-use gpui::{Div, FontWeight, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{Div, FontWeight, ParentElement, SharedString, Styled, TextOverflow, div, px, rgb};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn shorten(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
@@ -19,11 +20,21 @@ pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
 }
 
 pub(crate) fn filename(name: impl Into<SharedString>) -> Div {
+    let name = name.into();
+    // GPUI's middle ellipsis measures a single line. Its wrapping ellipsis
+    // accepts an affix, so it can keep the filename's ending on the last line.
+    let suffix = name
+        .grapheme_indices(true)
+        .rev()
+        .nth(7)
+        .map_or("…".into(), |(start, _)| {
+            format!("…{}", &name[start..]).into()
+        });
     div()
         .whitespace_normal()
         .line_clamp(2)
-        .text_ellipsis_middle()
-        .child(name.into())
+        .text_overflow(TextOverflow::Truncate(suffix))
+        .child(name)
 }
 
 pub(crate) fn tile_with_icon(path: &str, facts: &str, icon: Icon, theme: Theme) -> Div {
