@@ -219,8 +219,12 @@ impl TextInput {
 
     /// Align the native hit map with a host's leading preview while blurred.
     pub(crate) fn align_start_at_rest(mut self) -> Self {
-        self.align_start_at_rest = true;
+        self.show_start_at_rest();
         self
+    }
+
+    pub(crate) fn show_start_at_rest(&mut self) {
+        self.align_start_at_rest = true;
     }
 
     /// The same field with room at the left, for the picture of a search.

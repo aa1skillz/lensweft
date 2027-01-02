@@ -14,6 +14,7 @@ use lensweft_editor::{
     workflow::{
         OpenedWorkflow,
         column_identity::{SortDirection, authoring_provider::StagedWire, saved::decode_for_run},
+        typed_join::CompareRows,
         typed_table::CellCompare,
         typed_table::EmptyKeys,
     },
@@ -166,7 +167,7 @@ pub(super) struct Preview {
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
     pub(super) duplicate: Option<String>,
-    compare_left_out: Option<[String; 2]>,
+    compare_left_out: Option<matching::Omissions>,
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
@@ -235,7 +236,7 @@ struct Job {
     rules: Vec<(String, CellCompare)>,
     sample_sources: Vec<Id>,
     sort_key: Option<(String, CellCompare)>,
-    pairs: Option<([Id; 2], [String; 2], [String; 2])>,
+    pairs: Option<PairPreview>,
     shape_source: Option<(Id, Vec<String>)>,
     /// The two tables to find the columns in that belong together. The settings
     /// are only there to read the tables then.
@@ -248,11 +249,18 @@ struct Job {
     stop_after_reads: bool,
 }
 
+struct PairPreview {
+    ids: [Id; 2],
+    names: [String; 2],
+    keys: [String; 2],
+    differences_only: bool,
+}
+
 /// The workflows to run, the step and its tables.
 type Wires = (Vec<StagedWire>, Id, Vec<Id>);
 
 struct ComparisonEvidence {
-    left_out: [String; 2],
+    left_out: matching::Omissions,
     too_many: bool,
     advice: Option<matching::Advice>,
 }
@@ -279,7 +287,7 @@ struct Made {
 }
 
 enum Ending {
-    Made(Made),
+    Made(Box<Made>),
     Guessed(Option<pairs::Found>),
     Incomplete(&'static str),
     Tried(script::Tried),
@@ -490,7 +498,12 @@ impl Job {
                 .map(|(at, row)| summary.numeric_differences(at, row.cells()))
                 .collect();
         }
-        if let Some((ids, names, keys)) = self.pairs
+        if let Some(PairPreview {
+            ids,
+            names,
+            keys,
+            differences_only,
+        }) = self.pairs
             && let [Some(left), Some(right)] = ids.each_ref().map(|id| kept.verified_table(id))
             && let Some(cells) = made.cells.first()
         {
@@ -503,6 +516,7 @@ impl Job {
             {
                 [true, false]
                     .into_iter()
+                    .filter(|&different| different || !differences_only)
                     .flat_map(|different| {
                         pairs
                             .iter()
@@ -515,8 +529,13 @@ impl Job {
             } else {
                 Vec::new()
             };
-            made.pairs =
-                paired_rows::Sample::from_pairs([left, right], names, &keys, links.into_iter());
+            made.pairs = paired_rows::Sample::from_pairs(
+                [left, right],
+                names,
+                &keys,
+                links.into_iter(),
+                !differences_only,
+            );
         }
         if let Some((name, compare)) = &self.sort_key
             && let Some(table) = made.tables.first().and_then(|tables| tables.first())
@@ -547,7 +566,7 @@ impl Job {
         if late() {
             return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
         }
-        Ending::Made(made)
+        Ending::Made(Box::new(made))
     }
 }
 
@@ -586,7 +605,7 @@ impl Preview {
         }
     }
 
-    pub(in crate::studio::table_form) fn compare_left_out(&self) -> Option<&[String; 2]> {
+    pub(super) fn compare_left_out(&self) -> Option<&matching::Omissions> {
         // A file picker or hold can be pending before the next preview starts.
         self.compare_left_out
             .as_ref()
@@ -1471,6 +1490,7 @@ impl Studio {
                 compare.columns_accepted = false;
                 compare.too_many = None;
                 form.preview.compare_left_out = None;
+                form.preview.shown = None;
             }
         }
         self.allow_read_file(cx);
@@ -1779,11 +1799,15 @@ impl Studio {
             _ => None,
         };
         let pairs = form.join().and_then(|join| {
-            Some((
-                join.sources().map(Id::clone),
-                join.preview_names(),
-                join.preview_keys()?,
-            ))
+            Some(PairPreview {
+                ids: join.sources().map(Id::clone),
+                names: join.preview_names(),
+                keys: join.preview_keys()?,
+                differences_only: join
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|compare| compare.rows == CompareRows::Different),
+            })
         });
         let guess = form.join().filter(|join| join.guesses());
         let guess = guess.map(|join| join.sources().map(Id::clone));
@@ -2119,7 +2143,8 @@ impl Studio {
                 let words = run_results::compare_column_words(&table, &column, problem, locale);
                 (State::None(words.into()), None)
             }
-            Ending::Made(mut made) => {
+            Ending::Made(made) => {
+                let mut made = *made;
                 if let Kind::Filter(filter) = &mut form.kind {
                     filter.graph_source = Some((preview.selection, made.tables[0][0].clone()));
                 }

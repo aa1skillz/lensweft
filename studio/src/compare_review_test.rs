@@ -434,7 +434,7 @@ fn review_with_the_keyboard_alone(app: &mut TestAppContext) {
         keys(cx, "a");
         cx.simulate_input("Read CSV");
         press(cx, "enter");
-        tab_to(cx, "Browse…");
+        tab_to(cx, "Choose file");
         press(cx, "enter");
         select_comparison_file(cx, &path);
         wait_until(cx, "the rows of the file", |cx| {
@@ -571,7 +571,11 @@ fn review_ten_thousand_rows(app: &mut TestAppContext) {
         dir.path(),
         texts.each_ref().map(String::as_str),
     );
-    let (rows, counts) = answer(["One", "Two"], [&tables[0], &tables[1]], 1);
+    let (rows, _) = answer(["One", "Two"], [&tables[0], &tables[1]], 1);
+    let sample = tables.each_ref().map(|table| {
+        &table[..=lensweft_runtime::runtime_v1::StepPreview::SAMPLE_ROWS]
+    });
+    let (_, counts) = answer(["One", "Two"], sample, 1);
     counted(cx, counts, ["One", "Two"]);
     click(cx, "table-form-apply");
     assert_eq!(run_with(&studio, cx, None), Terminal::Succeeded);

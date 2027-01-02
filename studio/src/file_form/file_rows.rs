@@ -52,7 +52,7 @@ struct PdfRowGhost {
 impl Render for PdfRowGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .rounded_md()
+            .rounded(px(crate::style::metrics::CHIP_RADIUS))
             .px_2()
             .py_1()
             .bg(rgb(self.theme.panel))
@@ -330,10 +330,13 @@ impl Studio {
                         button
                             .tooltip(super::super::super::commands::tip(theme, label))
                             .track_focus(key)
-                            .key_context("ActivateChoice")
-                            .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                                this.edit_file_rows(field, edit, &pressed, None, w, cx);
-                            }))
+                            .when(merge, |button| {
+                                button.key_context("ActivateChoice").on_action(cx.listener(
+                                    move |this, _: &ActivateChoice, w, cx| {
+                                        this.edit_file_rows(field, edit, &pressed, None, w, cx);
+                                    },
+                                ))
+                            })
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.edit_file_rows(field, edit, &painted, None, w, cx);
                             }))

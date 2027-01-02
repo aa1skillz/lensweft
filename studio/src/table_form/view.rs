@@ -285,8 +285,10 @@ impl Studio {
         let compares = form.join().is_some_and(|join| join.comparison.is_some());
         let shown = preview.shown.as_ref().filter(|_| {
             !compares
-                || preview.compare_left_out().is_some()
-                || matches!(preview.state, preview::State::Working)
+                || preview
+                    .files
+                    .as_ref()
+                    .is_some_and(|files| files.all_chosen())
         });
         let body = match (&preview.state, shown) {
             (preview::State::None(words), _) => {
@@ -400,17 +402,16 @@ impl Studio {
                 .flex_wrap()
                 .min_w_0()
                 .gap_x_1()
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(metrics::BODY))
-                .text_color(rgb(theme.ink))
+                .text_color(rgb(theme.muted))
                 .children(rows.counts.iter().enumerate().map(|(at, count)| {
                     div()
                         .max_w_full()
                         .whitespace_normal()
-                        .when(at == 0, |words| {
+                        .when(at == 1, |words| {
                             words
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(rgb(theme.muted))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.ink))
                         })
                         .child(if at == 0 {
                             count.clone()
@@ -478,9 +479,13 @@ impl Studio {
                         rows.view(label, inner_width).into_any_element()
                     })
                     .or_else(|| {
-                        preview
-                            .rows()
-                            .map(|rows| rows.view(name, cx).into_any_element())
+                        preview.rows().map(|rows| {
+                            if effect::preview_kind(&form.kind) {
+                                rows.view_in_preview(name, cx).into_any_element()
+                            } else {
+                                rows.view(name, cx).into_any_element()
+                            }
+                        })
                     })
                     .map(|rows| {
                         div()
@@ -488,6 +493,11 @@ impl Studio {
                             .min_h(px(0.))
                             .map(|frame| match &shown.compare {
                                 Some(rows) => frame.h(rows.height()),
+                                None if effect::preview_kind(&form.kind) => frame
+                                    .h(preview
+                                        .rows()
+                                        .map_or(px(0.), |rows| rows.preview_height(cx)))
+                                    .flex_shrink(1.),
                                 None => frame.flex_1(),
                             })
                             .rounded(px(metrics::CONTROL_RADIUS))
@@ -760,7 +770,7 @@ impl Studio {
         let name = name.into();
         let head = div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(96.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(name.clone());
         let segments = Parts::new(theme, Density::Compact)
@@ -770,6 +780,9 @@ impl Studio {
         div()
             .flex()
             .flex_none()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .child(head)
@@ -910,7 +923,13 @@ impl Studio {
                     choices.id.clone(),
                     Button::Icon,
                     choices.label.clone(),
-                    Some(named.icon),
+                    Some(
+                        if matches!(place, Open::Result(_)) && form.kind.file_table_stage() {
+                            Icon::Expanded
+                        } else {
+                            named.icon
+                        },
+                    ),
                 )
                 .debug_selector(move || selector)
                 .track_focus(&field.focus)
@@ -989,14 +1008,21 @@ impl Studio {
                 choices.place,
                 Open::Rule(..) | Open::Pair(..) | Open::Source(_) | Open::Option(_)
             );
-        let field = if sentence_select
-            || matches!(
-                (&form.kind, choices.place),
-                (Kind::Read(_), Open::Option(_)) | (Kind::Filter(_), Open::Rule(_, Part::Reading))
-            ) {
+        let field = if whole || sentence_select {
+            parts.whole_choice_field(id, label, words, open).when(
+                sentence_select && !whole,
+                |field| {
+                    field
+                        .border_color(gpui::transparent_black())
+                        .bg(gpui::transparent_black())
+                        .px_0()
+                },
+            )
+        } else if matches!(
+            (&form.kind, choices.place),
+            (Kind::Read(_), Open::Option(_)) | (Kind::Filter(_), Open::Rule(_, Part::Reading))
+        ) {
             parts.quiet_choice_field(id, label, words, open)
-        } else if whole {
-            parts.whole_choice_field(id, label, words, open)
         } else {
             parts.choice_field(id, label, words, open)
         };
@@ -1028,8 +1054,8 @@ impl Studio {
                 },
             )
             .when(compact_pair, |field| field.gap_1().px_2())
-            .when(sentence_select, |field| {
-                field.justify_start().gap_1().h(px(metrics::ROW_COMPACT))
+            .when(sentence_select && !whole, |field| {
+                field.justify_start().gap_1()
             })
             // The whole value, where the field is too narrow for it.
             .when(!open, |field| {

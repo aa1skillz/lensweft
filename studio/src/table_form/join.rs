@@ -410,9 +410,11 @@ impl Join {
                     }
                     stops
                 },
-                self.shows_policy(1)
-                    .then(|| self.several_focus.to_vec())
-                    .unwrap_or_default(),
+                if self.shows_policy(1) {
+                    self.several_focus.to_vec()
+                } else {
+                    Vec::new()
+                },
                 self.columns_focus.to_vec(),
             ])
             // Each one alone, so that the keyboard brings it into view.
@@ -1116,11 +1118,15 @@ impl Studio {
                 "join-policy-more",
                 crate::ui::parts::Button::Quiet,
                 policy_caption,
-                None,
+                Some(if join.policy_open {
+                    Icon::Expanded
+                } else {
+                    Icon::Collapsed
+                }),
             )
             .debug_selector(|| "join-policy-more".into())
+            .aria_expanded(join.policy_open)
             .track_focus(&join.policy_focus)
-            .child(policy_caption)
             .on_click(cx.listener(move |studio, _, window, cx| {
                 studio.change_table_form(window, cx, |form, _, _| {
                     if let Some(join) = form.join_mut() {
@@ -1138,6 +1144,7 @@ impl Studio {
             div()
                 .flex()
                 .flex_col()
+                .w_full()
                 .gap_2()
                 .items_start()
                 .child(policy)
@@ -1388,7 +1395,7 @@ impl Studio {
                             }
                         });
                     }));
-                div().flex_1().min_w_0().child(spaces)
+                div().flex_none().child(spaces)
             }
             _ => reading(1),
         };
@@ -1510,20 +1517,20 @@ impl Studio {
                     .child(column(0))
                     .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
                     .child(column(1))
-                    .children(comparing.then(|| {
-                        let words = matching::rule_words(pair.compare, locale);
-                        div()
-                            .id(id("rule"))
-                            .role(Role::Label)
-                            .aria_label(words.clone())
-                            .max_w(px(110.))
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(words)
-                    }))
                     .children(details)
                     .children(remove),
             )
+            .children(comparing.then(|| {
+                let words = matching::rule_words(pair.compare, locale);
+                div()
+                    .id(id("rule"))
+                    .role(Role::Label)
+                    .aria_label(words.clone())
+                    .whitespace_normal()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(words)
+            }))
             .children(reading_open.then(|| {
                 // In a comparison the two take the room below the buttons too, so
                 // that the format of a number or date can be read.
@@ -1531,6 +1538,7 @@ impl Studio {
                     .child(reading(0))
                     .child(div().flex_none().opacity(0.).child("="))
                     .child(second)
+                    .flex_wrap()
                     .children((!comparing).then(gap))
             }))
             .children(
@@ -1539,20 +1547,18 @@ impl Studio {
                     .map(|checks| line().flex_wrap().children(checks)),
             )
             .children(pair.found.as_ref().map(|found| {
-                let [left, right] = found
-                    .names
+                let [left, right] = join
+                    .sides
                     .each_ref()
-                    .map(|name| run_results::readable(name));
+                    .map(|side| run_results::readable(&side.name));
                 let (shared, of) = (locale.quantity(found.shared), locale.quantity(found.of));
                 let words = match locale {
                     Locale::En => {
-                        format!(
-                            "Found in the data: {left} has {shared} of the {of} values of {right}."
-                        )
+                        format!("{shared} of {of} values in {right} are also in {left}.")
                     }
-                    Locale::Vi => format!(
-                        "Tìm thấy trong dữ liệu: {left} có {shared} trên {of} giá trị của {right}."
-                    ),
+                    Locale::Vi => {
+                        format!("{shared} trong {of} giá trị ở {right} cũng có trong {left}.")
+                    }
                 };
                 div()
                     .id(id("found"))

@@ -45,7 +45,7 @@ pub(super) fn graph(
 
 fn headline(words: String, theme: Theme) -> Div {
     div()
-        .text_size(px(22.))
+        .text_size(px(metrics::FORM_EFFECT))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.tone(Family::Table).ink))
         .child(words)

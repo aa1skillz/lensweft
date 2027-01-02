@@ -122,7 +122,7 @@ pub(in crate::studio::table_form) struct CompareForm {
     values: Vec<ValuePair>,
     pub(in crate::studio::table_form) advice: Option<Rc<matching::Advice>>,
     match_focus: [FocusHandle; 3],
-    rows: CompareRows,
+    pub(in crate::studio::table_form) rows: CompareRows,
     names: [Name; 4],
     names_open: bool,
     names_focus: FocusHandle,
@@ -1076,7 +1076,21 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .children(effect::settings(form, theme))
-                .child(self.match_heading(join, compare, locale, parts, cx))
+                .child(
+                    self.match_heading(
+                        join,
+                        compare,
+                        (
+                            locale,
+                            form.preview
+                                .shown
+                                .as_ref()
+                                .is_some_and(|shown| shown.effect.title.is_some()),
+                        ),
+                        parts,
+                        cx,
+                    ),
+                )
                 .into_any_element(),
         ];
         for (at, pair) in join.pairs.iter().enumerate() {
@@ -1149,16 +1163,20 @@ impl Studio {
                 .gap_2()
                 .child(parts.section("compare-values-heading", say("Compare", "So sánh")))
                 .children(form.preview.compare_left_out().map(|left_out| {
-                    let label = say("Left out", "Bỏ qua");
+                    let label = say("Not compared", "Không so sánh");
+                    let names = join.preview_names();
+                    let omitted = left_out.columns.iter().zip(names).flat_map(|(columns, name)| {
+                        columns.iter().map(move |column| format!("{column} ({name})"))
+                    }).collect::<Vec<_>>();
                     div()
                         .id("compare-left-out")
                         .debug_selector(|| "compare-left-out".into())
                         .role(Role::Label)
-                        .aria_label(format!("{label}\n{}", left_out.join("\n")))
+                        .aria_label(format!("{label}\n{}", left_out.detail.join("\n")))
                         .text_size(px(metrics::CAPTION))
                         .line_height(px(metrics::CAPTION_LINE))
                         .text_color(rgb(theme.muted))
-                        .child(format!("{label} · {}", left_out.join(" · ")))
+                        .children((!omitted.is_empty()).then(|| format!("{label}: {}", omitted.join(", "))))
                 }))
                 .children(unaccepted.map(|_| {
                     let words = match locale {

@@ -597,7 +597,7 @@ impl Studio {
         read.look = None;
         let input = read.path.input.clone();
         input.update(cx, |input, cx| input.restore_value(&path, window, cx));
-        window.focus(&read.browse, cx);
+        window.focus(&input.focus_handle(cx), cx);
         self.given_columns.choose_file(path);
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             form.preview.files = None;
@@ -960,32 +960,30 @@ impl Studio {
             .filter(|_| matches!(form.preview.state, preview::State::Shown));
         let focus = read.path.input.focus_handle(cx);
         let editing_path = focus.is_focused(window) || read.path.focus.is_focused(window);
-        let file_tile = read
-            .typed_path(cx)
-            .zip(shown)
-            .filter(|_| !editing_path)
-            .map(|(path, rows)| {
-                let focus_edit = focus.clone();
-                div()
-                    .id("read-file-tile")
-                    .debug_selector(|| "read-file-tile".into())
-                    .flex_1()
-                    .min_w_0()
-                    .role(Role::Button)
-                    .aria_label(format!("{path} · {}", rows.total))
-                    .track_focus(&focus)
-                    .tooltip(commands::tip(theme, &path))
-                    .on_click(move |_, window, cx| {
-                        window.focus(&focus_edit, cx);
-                        window.refresh();
-                    })
-                    .child(crate::ui::form_controls::file_stage::tile(
-                        &path,
-                        &rows.total,
-                        theme,
-                    ))
-                    .into_any_element()
-            });
+        let known_file = read.typed_path(cx).zip(shown);
+        let has_file_tile = known_file.is_some();
+        let file_tile = known_file.filter(|_| !editing_path).map(|(path, rows)| {
+            let focus_edit = focus.clone();
+            div()
+                .id("read-file-tile")
+                .debug_selector(|| "read-file-tile".into())
+                .flex_1()
+                .min_w_0()
+                .role(Role::Button)
+                .aria_label(format!("{path} · {}", rows.total))
+                .track_focus(&focus)
+                .tooltip(commands::tip(theme, &path))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus_edit, cx);
+                    window.refresh();
+                })
+                .child(crate::ui::form_controls::file_stage::tile(
+                    &path,
+                    &rows.total,
+                    theme,
+                ))
+                .into_any_element()
+        });
         let empty = read.path.variable.is_none() && read.path.input.read(cx).value().is_empty();
         let mut recent: Vec<_> = self
             .given_columns
@@ -1035,12 +1033,11 @@ impl Studio {
                             }))
                     }))
             });
-        let has_file_tile = file_tile.is_some();
         let browse = parts
             .button(
                 "read-browse",
                 Button::Quiet,
-                if file_tile.is_some() {
+                if has_file_tile {
                     say("Change", "Đổi")
                 } else if empty {
                     say("Choose file", "Chọn tệp")
@@ -1113,7 +1110,7 @@ impl Studio {
         };
         let compact = Self::compact(window);
         let mut options = div().flex().flex_none().gap_2().when_else(
-            compact,
+            compact && window.viewport_size().width > px(400.),
             |options| options.flex_wrap(),
             |options| options.flex_col(),
         );

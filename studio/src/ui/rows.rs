@@ -844,6 +844,22 @@ impl RowsView {
         self.view_with_border(name, true, cx)
     }
 
+    pub(crate) fn preview_height(&self, cx: &App) -> Pixels {
+        let grid = self.table.read(cx).delegate();
+        let rows = grid.rows.as_ref().map_or(grid.cells.count(), Vec::len);
+        let header = if self.two_lines {
+            TWO_LINES
+        } else {
+            metrics::ROW_COMPACT
+        };
+        let footer = if self.marks { metrics::ROW_COMPACT } else { 0. };
+        px(header + rows as f32 * metrics::ROW_COMPACT + footer + 14.)
+    }
+
+    pub(crate) fn view_in_preview(&self, name: &str, cx: &App) -> Div {
+        self.view_with_border(name, false, cx)
+    }
+
     /// Mark the leading sort column in a result table.
     pub(crate) fn highlight_column(&self, name: &str, cx: &mut App) {
         self.table.update(cx, |table, cx| {

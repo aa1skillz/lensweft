@@ -683,9 +683,18 @@ impl Studio {
                 theme,
             );
             let opened = group.empty_seen == Some(true) || group.empty_open;
-            let label = say("More", "Thêm tùy chọn");
+            let label = say("Empty key settings", "Tùy chọn khóa trống");
             let more = Parts::new(theme, ui::parts::Density::Compact)
-                .button("group-more", ui::parts::Button::Quiet, label, None)
+                .button(
+                    "group-more",
+                    ui::parts::Button::Quiet,
+                    label,
+                    Some(if opened {
+                        Icon::Expanded
+                    } else {
+                        Icon::Collapsed
+                    }),
+                )
                 .aria_expanded(opened)
                 .track_focus(empty_more)
                 .key_context("ActivateChoice")
@@ -698,6 +707,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .items_start()
+                    .w_full()
                     .child(more)
                     .children(opened.then_some(empty))
                     .into_any_element(),
@@ -1055,11 +1065,12 @@ impl Studio {
             .role(Role::Group)
             .aria_label(named(label))
             .flex_1()
-            .min_w_0()
+            .min_w(px(104.))
             .child(row.name.input.clone());
         effect::sentence(format!("work-{key}"), name)
             .child(
                 effect::line()
+                    .flex_wrap()
                     .child(
                         div()
                             .map(|field| match work {
@@ -1069,9 +1080,13 @@ impl Studio {
                             .child(works),
                     )
                     .children(column)
-                    .child(parts.caption(say("as", "thành")).flex_none())
-                    .child(field)
-                    .child(remove),
+                    .child(
+                        effect::line()
+                            .flex_1()
+                            .child(parts.caption(say("as", "thành")).flex_none())
+                            .child(field)
+                            .child(remove),
+                    ),
             )
             .when(reading.is_some() || decimals.is_some(), |card| {
                 card.child(

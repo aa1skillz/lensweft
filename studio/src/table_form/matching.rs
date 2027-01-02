@@ -140,11 +140,16 @@ pub(super) struct Current {
     pub values: Vec<Choice>,
 }
 
+pub(super) struct Omissions {
+    pub(super) detail: [String; 2],
+    pub(super) columns: [Vec<String>; 2],
+}
+
 pub(super) fn preview_omissions(
     tables: [&DataTable; 2],
     current: &Current,
     locale: Locale,
-) -> ([String; 2], bool) {
+) -> (Omissions, bool) {
     let columns = tables.map(|table| {
         table
             .columns()
@@ -168,7 +173,15 @@ pub(super) fn preview_omissions(
         && shared
             .named_pairs()
             .any(|pair| (0..2).all(|side| part[side].omitted.contains(&pair[side])));
-    (omitted_words(columns, &part, locale), too_many)
+    let detail = omitted_words(columns, &part, locale);
+    let columns = std::array::from_fn(|side| {
+        part[side]
+            .omitted
+            .iter()
+            .map(|&at| run_results::readable(columns[side][at]))
+            .collect()
+    });
+    (Omissions { detail, columns }, too_many)
 }
 
 /// Keep raw column names for resolving against the live authoring lease.
@@ -661,7 +674,9 @@ mod tests {
         };
         let comma = read(csv, "csv.read", json!({"delimiter":literal(",")}));
         assert_eq!(
-            preview_omissions([&left, &comma], &current, Locale::En).0,
+            preview_omissions([&left, &comma], &current, Locale::En)
+                .0
+                .detail,
             [
                 "Left out of the first table (2) · ID, Amount",
                 "Left out of the second table (1) · ID;Amount;SeparatorOnly",
@@ -689,7 +704,9 @@ mod tests {
                 "SeparatorOnly",
             ),
         ] {
-            let [first, second] = preview_omissions([&left, &right], &current, Locale::En).0;
+            let [first, second] = preview_omissions([&left, &right], &current, Locale::En)
+                .0
+                .detail;
             assert_eq!(first, "Left out of the first table (0)");
             assert_eq!(
                 second,

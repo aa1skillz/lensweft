@@ -142,7 +142,7 @@ impl Join {
         &mut self,
         advice: &Rc<Advice>,
         edit: Edit,
-        locale: Locale,
+        (locale, completed): (Locale, bool),
         cx: &mut Context<Studio>,
     ) -> Option<FocusHandle> {
         let compare = self.comparison.as_ref()?;
@@ -197,10 +197,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let mut group = div().flex().flex_col().flex_none().child(parts.section(
-            "compare-key-heading",
-            say("Match rows by", "Ghép hàng theo"),
-        ));
+        let heading = say("Match rows by", "Ghép hàng theo");
+        let mut group = div().flex().flex_col().flex_none().when_else(
+            completed,
+            |group| group.role(Role::Group).aria_label(heading),
+            |group| group.child(parts.section("compare-key-heading", heading)),
+        );
         let Some(advice) = &compare.advice else {
             return group;
         };
@@ -222,7 +224,9 @@ impl Studio {
             &advice.line
         };
         group = group
-            .child(label("match-summary", line))
+            .when(!completed || !applied, |group| {
+                group.child(label("match-summary", line))
+            })
             .children(advice.info.as_ref().map(|info| label("match-info", info)));
         let mut actions = div().flex().flex_wrap().items_center().gap_1();
         let offers = join.offers(compare);

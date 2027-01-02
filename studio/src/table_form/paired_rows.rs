@@ -32,18 +32,24 @@ impl Sample {
         names: [String; 2],
         keys: &[String; 2],
         links: impl Iterator<Item = [usize; 2]>,
+        fill: bool,
     ) -> Option<Self> {
         if tables.iter().all(|table| table.rows().is_empty()) {
             return None;
         }
         let raw: Vec<_> = links.take(MAX_ROWS).collect();
+        if raw.is_empty() && !fill {
+            return None;
+        }
         let order = [0, 1].map(|side| {
             let mut rows = Vec::new();
-            for at in raw
-                .iter()
-                .map(|pair| pair[side])
-                .chain(0..MAX_ROWS.min(tables[side].rows().len()))
-            {
+            for at in raw.iter().map(|pair| pair[side]).chain(
+                0..if fill {
+                    MAX_ROWS.min(tables[side].rows().len())
+                } else {
+                    0
+                },
+            ) {
                 if !rows.contains(&at) && at < tables[side].rows().len() {
                     rows.push(at);
                     if rows.len() == MAX_ROWS {
@@ -184,7 +190,7 @@ impl RenderOnce for Picture {
                 )
                 .child(
                     div()
-                        .rounded_md()
+                        .rounded(px(metrics::CHIP_RADIUS))
                         .overflow_hidden()
                         .border_1()
                         .border_color(rgb(theme.border))

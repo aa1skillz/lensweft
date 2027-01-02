@@ -85,13 +85,13 @@ impl Bars {
                             .flex_1()
                             .min_w_0()
                             .h(px(6.))
-                            .rounded_md()
+                            .rounded(px(metrics::CHIP_RADIUS))
                             .bg(rgb(theme.panel))
                             .child(
                                 div()
                                     .h_full()
                                     .w(gpui::relative(fraction))
-                                    .rounded_md()
+                                    .rounded(px(metrics::CHIP_RADIUS))
                                     .bg(rgb(theme.tone(crate::style::Family::Table).ink)),
                             ),
                     )
@@ -139,8 +139,8 @@ pub(super) fn title(words: impl Into<SharedString>, theme: Theme) -> Stateful<Di
         .role(Role::Status)
         .aria_label(words.clone())
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(20.))
-        .line_height(px(25.))
+        .text_size(px(metrics::HEADING))
+        .line_height(px(metrics::HEADING_LINE))
         .text_color(rgb(theme.ink))
         .child(words)
 }
@@ -180,7 +180,7 @@ impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .bg(rgb(self.theme.panel))
-            .rounded_md()
+            .rounded(px(metrics::CHIP_RADIUS))
             .px_2()
             .py_1()
             .child(self.name.clone())

@@ -297,6 +297,13 @@ impl Studio {
             }
         });
         let list = self.choice(form, choices, field.focus, parts, pick, cx);
-        div().w(px(164.)).flex_none().child(list)
+        div()
+            .when_else(
+                matches!(form.kind, Kind::Sort(_)),
+                |field| field.w_full(),
+                |field| field.w(px(164.)),
+            )
+            .flex_none()
+            .child(list)
     }
 }

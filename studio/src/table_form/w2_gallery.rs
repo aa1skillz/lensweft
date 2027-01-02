@@ -195,7 +195,7 @@ fn mounted_w2_map_columns(app: &mut TestAppContext) {
         "1.1",
     );
     shape_tests::write_in(&studio, cx, |shape| &shape.items[0].name, "Total");
-    assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,North,1500,1650.0");
+    assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,North,1500,1650");
     capture(&studio, cx, "add-column");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }

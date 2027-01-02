@@ -68,7 +68,9 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     }
     // Text in any case is the second way to read. Spaces do not count already.
     presses::choose(&studio, cx, Open::Pair(0, PairPart::Reading(0)), 1);
-    presses::press(cx, "join-policy-more");
+    if cx.debug_bounds("join-every").is_none() {
+        presses::press(cx, "join-policy-more");
+    }
     presses::press(cx, "join-every");
     presses::press(cx, "join-leave-out");
     // Both files have a Date. The form leaves out the second one by itself.

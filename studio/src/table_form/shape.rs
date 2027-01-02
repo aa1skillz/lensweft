@@ -379,6 +379,9 @@ impl Shape {
         let empty = name.is_some()
             && matches!(&what, What::Text(parts) if !parts.is_empty() && parts.iter().all(blank));
         let name_field = ValueField::named(shown, locale.label(COLUMN_NAME), cx);
+        name_field
+            .input
+            .update(cx, |input, _| input.show_start_at_rest());
         if let What::Cell(piece) = &what
             && let Some(original) = piece.caption(&self.table)
         {
@@ -1004,6 +1007,15 @@ fn line() -> Div {
     div().flex().items_center().gap_2()
 }
 
+fn sample_cell(value: Option<String>, parts: Parts<'_>) -> Div {
+    div()
+        .w(px(78.))
+        .flex_none()
+        .text_right()
+        .truncate()
+        .children(value.map(|value| parts.caption(value)))
+}
+
 fn shown_value_for(form: &TableForm, name: &str, source: bool) -> Option<String> {
     let effect = &form.preview.shown.as_ref()?.effect;
     let values = if source {
@@ -1065,9 +1077,7 @@ impl Studio {
         &self,
         form: &TableForm,
         shape: &Shape,
-        at: usize,
-        position: usize,
-        unlisted: usize,
+        (at, position, unlisted): (usize, usize, usize),
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Div {
@@ -1132,11 +1142,10 @@ impl Studio {
             }));
         let title = parts
             .state(state)
-            .button(
+            .action(
                 SharedString::from(format!("shape-source-name-{at}")),
                 Button::Quiet,
                 name.clone(),
-                None,
             )
             .debug_selector(move || format!("shape-source-name-{at}"))
             .track_focus(name_focus)
@@ -1157,10 +1166,14 @@ impl Studio {
                 cx,
             )
         });
-        line().children(reorder).child(tick).child(title).children(
-            shown_value_for(form, &column.caption, true)
-                .map(|value| parts.caption(value).max_w(px(77.))),
-        )
+        line()
+            .child(div().w(px(26.)).flex_none().children(reorder))
+            .child(tick)
+            .child(title)
+            .child(sample_cell(
+                shown_value_for(form, &column.caption, true),
+                parts,
+            ))
     }
 
     /// Open the form for a step at the place of the popup, or for the saved
@@ -1285,7 +1298,7 @@ impl Studio {
                 .flex_col()
                 .gap_1()
                 .children(unlisted.iter().enumerate().map(|(position, &at)| {
-                    self.shape_source_row(form, shape, at, position, unlisted.len(), parts, cx)
+                    self.shape_source_row(form, shape, (at, position, unlisted.len()), parts, cx)
                 }));
         let mut blocks = vec![source.into_any_element(), source_rows.into_any_element()];
         let items = shape.items.iter().enumerate();
@@ -1392,10 +1405,19 @@ impl Studio {
             say("More column options", "Thêm tùy chọn cột")
         };
         let settings = Parts::new(self.theme(), Density::Compact)
-            .button("shape-more", Button::Quiet, label, None)
+            .button(
+                "shape-more",
+                Button::Quiet,
+                label,
+                Some(if shape.details {
+                    Icon::Expanded
+                } else {
+                    Icon::Collapsed
+                }),
+            )
             .debug_selector(|| "shape-more".into())
+            .aria_expanded(shape.details)
             .track_focus(&shape.details_focus)
-            .child(label)
             .on_click(cx.listener(|studio, _, window, cx| {
                 studio.change_table_form(window, cx, |form, _, _| {
                     if let Some(shape) = form.shape_mut() {
@@ -1507,8 +1529,10 @@ impl Studio {
             What::Cell(piece) if let Some(original) = piece.caption(&shape.table) => {
                 let shown = row.typed_name(cx);
                 let result = if shown.is_empty() { original } else { &shown };
-                let old =
-                    (result != original).then(|| parts.caption(run_results::readable(original)));
+                let old = (result != original).then(|| {
+                    let original = run_results::readable(original);
+                    parts.caption(format!("{} {original}", card.say("was", "trước đây là")))
+                });
                 let grip = self.shape_grip(card, at, key, &row.focus[0], cx);
                 let description = format!("{} {original}", card.say("Keep", "Giữ"));
                 let tick = parts
@@ -1536,13 +1560,19 @@ impl Studio {
                     }));
                 let sample = shown_value_for(form, result, false)
                     .or_else(|| shown_value_for(form, original, true));
-                let sample = sample.map(|text| parts.caption(text).max_w(px(78.)));
+                let sample = sample_cell(sample, parts);
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(line().child(grip).child(tick).child(field).children(sample))
-                    .children(old.map(|old| old.pl(px(62.))))
+                    .child(
+                        line()
+                            .child(div().w(px(26.)).flex_none().child(grip))
+                            .child(tick)
+                            .child(field)
+                            .child(sample),
+                    )
+                    .children(old.map(|old| old.pl(px(78.))))
                     .children(shape.details.then_some(lines).into_iter().flatten())
             }
             _ => {
@@ -1552,8 +1582,7 @@ impl Studio {
                     label
                 };
                 let name = row.typed_name(cx);
-                let sample = shown_value_for(form, &name, false)
-                    .map(|text| parts.caption(text).max_w(px(78.)));
+                let sample = sample_cell(shown_value_for(form, &name, false), parts);
                 let empty = form
                     .preview
                     .shown
@@ -1583,7 +1612,7 @@ impl Studio {
                         line()
                             .child(div().flex_none().text_color(rgb(theme.muted)).child(label))
                             .child(field)
-                            .children(sample),
+                            .child(sample),
                     )
                     .children(empty)
             }
