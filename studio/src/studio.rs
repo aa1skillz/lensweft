@@ -6248,7 +6248,7 @@ impl Studio {
                                 .pl_3()
                                 .border_l_2()
                                 .border_color(rgb(theme.border))
-                                .text_size(px(17.))
+                                .text_size(px(metrics::TITLE))
                                 .child(self.log_insert_controls(form, theme, cx)),
                         ),
                 )

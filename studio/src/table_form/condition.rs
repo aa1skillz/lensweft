@@ -646,7 +646,7 @@ impl Studio {
             .gap_1()
             .when(!finished, |words| words.text_color(rgb(theme.muted)))
             .when(finished, |d| {
-                d.text_size(px(21.))
+                d.text_size(px(metrics::HEADING))
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
             })
