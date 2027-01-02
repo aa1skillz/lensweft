@@ -1704,7 +1704,9 @@ impl Studio {
                         .gap_1()
                         .child(
                             div()
-                                .w(px(54.))
+                                .w(px(62.))
+                                .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
                                 .child(words),

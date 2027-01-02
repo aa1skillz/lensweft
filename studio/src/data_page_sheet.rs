@@ -339,7 +339,7 @@ impl Studio {
             .flex()
             .flex_col()
             .p_2()
-            .bg(rgb(theme.panel))
+            .bg(rgb(theme.workspace))
             .child(div().flex().items_center().child(in_memory_run::pressed(
                 back,
                 cx,
@@ -352,7 +352,7 @@ impl Studio {
             .flex_col()
             .gap_3()
             .p_4()
-            .bg(rgb(theme.panel));
+            .bg(rgb(theme.workspace));
         if let Some(v) = vars.iter().find(|v| Some(&v.id) == page.selected.as_ref()) {
             if let Some(draft) = self.document.editable() {
                 let path = format!("{}  ›  {}", draft.authored_name(), locale.label(TITLE));
