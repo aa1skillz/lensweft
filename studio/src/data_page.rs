@@ -1103,6 +1103,15 @@ impl Studio {
         }
     }
     fn hidden_data(&self, id: &Id) -> bool {
+        if self.data.0.as_ref().is_some_and(|page| {
+            page.structure
+                .parents
+                .get(id)
+                .and_then(|parent| page.structure.loops.get(parent))
+                .is_some_and(|row| row.masked.contains(id))
+        }) {
+            return true;
+        }
         self.document
             .editable()
             .and_then(|d| d.document().variables().iter().find(|v| v.id == *id))

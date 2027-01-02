@@ -644,7 +644,7 @@ impl Studio {
             .editable()?
             .document()
             .saved_value(&variable.id)?;
-        Some(if sensitive(&variable.name) {
+        Some(if self.hidden_data(&variable.id) {
             hidden(self.locale)
         } else {
             saved::shown(value, self.locale)
@@ -781,13 +781,7 @@ impl Studio {
             .and_then(|p| page.structure.loops.get(p))
             .and_then(|row| row.samples.get(&id));
         let report = self.last_run();
-        let masked = page
-            .structure
-            .parents
-            .get(&id)
-            .and_then(|parent| page.structure.loops.get(parent))
-            .is_some_and(|r| r.masked.contains(&id));
-        let last = if masked || sensitive(&variable.name) {
+        let last = if self.hidden_data(&id) {
             Some(hidden(self.locale))
         } else {
             match report
@@ -1248,7 +1242,7 @@ impl Studio {
                     .into_any_element(),
             )
         };
-        if sensitive(&variable.name) {
+        if self.hidden_data(&variable.id) {
             return quiet("data-hidden", hidden(locale));
         }
         if let Some((report, _)) = self.last_run()

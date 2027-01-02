@@ -461,7 +461,7 @@ impl Studio {
                             .aria_label(text),
                     );
                 }
-                if sensitive(&v.name) {
+                if self.hidden_data(&v.id) {
                     details = details.item(say(locale, "Value", "Giá trị"), hidden(locale), 1);
                 } else if let Some((_, Value::Record(fields))) = report
                     .as_ref()
