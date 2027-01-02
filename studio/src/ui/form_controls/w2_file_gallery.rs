@@ -184,6 +184,14 @@ fn merge_case(app: &mut TestAppContext, locale: Locale) {
         draw(cx);
     }
     assert!(cx.debug_bounds("merge-file-total-3-11").is_some());
+    studio.read_with(cx, |s, c| {
+        let expected = match locale {
+            Locale::En => "3 files",
+            Locale::Vi => "3 tệp",
+        };
+        let given = s.open_binding_form().unwrap().given_words(locale, c);
+        assert_eq!(given.as_deref(), Some(expected));
+    });
     frame(&studio, cx, "merge-pdf");
     let first = cx.debug_bounds("chosen-file-0").unwrap();
     let last = cx.debug_bounds("chosen-file-2").unwrap();

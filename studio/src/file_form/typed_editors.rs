@@ -326,7 +326,11 @@ pub(super) const PDF_MERGE_FILE_LIST_REQUIRED: Msg = Msg::Source(
 );
 
 /// Parses display notation only. Editor still owns the wire and action validation.
-fn file_paths_from_json(value: &str, minimum: usize, required: Msg) -> Result<FilePathList, Msg> {
+pub(super) fn file_paths_from_json(
+    value: &str,
+    minimum: usize,
+    required: Msg,
+) -> Result<FilePathList, Msg> {
     if value.len() > 65_536 {
         return Err(required);
     }

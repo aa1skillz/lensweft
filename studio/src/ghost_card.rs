@@ -33,7 +33,16 @@ impl Studio {
         };
         let (given, made) = match (&picker.table_form, &picker.phase) {
             (Some(form), _) => (form.given_words(self, cx), form.made_words(cx)),
-            (None, Phase::Bindings(form)) => (form.given_words(cx), form.made_words(cx)),
+            (None, Phase::Bindings(form)) => {
+                let made = form.made_words(cx).or_else(|| {
+                    (form.entry().id == crate::catalog::PDF_MERGE_ID).then(|| {
+                        locale
+                            .label(Msg::Source("merged PDF", "PDF đã gộp"))
+                            .to_owned()
+                    })
+                });
+                (form.given_words(locale, cx), made)
+            }
             (None, Phase::Configure(_, form)) => {
                 (Some(form.input.read(cx).value().to_owned()), None)
             }

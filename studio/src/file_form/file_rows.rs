@@ -30,7 +30,13 @@ impl Drop for Inspection {
     }
 }
 
-fn counted(locale: Locale, count: usize, singular: &str, plural: &str, vi: &str) -> String {
+pub(super) fn counted(
+    locale: Locale,
+    count: usize,
+    singular: &str,
+    plural: &str,
+    vi: &str,
+) -> String {
     let unit = match locale {
         Locale::En if count == 1 => singular,
         Locale::En => plural,
@@ -242,7 +248,7 @@ impl Studio {
             } else {
                 &path
             };
-            let name: SharedString = caption.replace(['\n', '\r', '\t'], " ").into();
+            let name = caption.replace(['\n', '\r', '\t'], " ");
             let mut row = div()
                 .id(("chosen-file", index))
                 .debug_selector(move || format!("chosen-file-{index}"))
@@ -288,16 +294,18 @@ impl Studio {
                             }
                         }))
                 })
-                .child(
-                    div()
+                .child({
+                    let filename = if merge {
+                        file_stage::filename(name)
+                    } else {
+                        div().truncate().child(name)
+                    };
+                    filename
                         .id(("chosen-file-name", index))
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .when(merge, Styled::text_ellipsis_middle)
                         .tooltip(super::super::super::commands::tip(theme, &path))
-                        .child(name),
-                )
+                })
                 .children(files.pages.get(&path).map(|pages| {
                     div()
                         .flex_none()

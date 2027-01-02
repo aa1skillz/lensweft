@@ -38,12 +38,12 @@ pub(in crate::studio) fn file_name(path: &str) -> &str {
 
 impl BindingForm {
     /// The first thing that is filled in, for the card of the new step.
-    pub(in crate::studio) fn given_words(&self, cx: &App) -> Option<String> {
+    pub(in crate::studio) fn given_words(&self, locale: Locale, cx: &App) -> Option<String> {
         let given = self
             .rows
             .iter()
             .filter(|row| row.field.role != FieldRole::Output);
-        given.filter_map(|row| row.words(cx)).next()
+        given.filter_map(|row| row.words(locale, cx)).next()
     }
 
     /// Where the first result goes.
@@ -62,14 +62,30 @@ impl BindingForm {
 }
 
 impl Row {
-    fn words(&self, cx: &App) -> Option<String> {
+    fn words(&self, locale: Locale, cx: &App) -> Option<String> {
         if let Some((_, name)) = self.selected() {
             return Some(name.clone());
         }
         let input = self.input.as_ref()?.entity().read(cx);
         let text = input.value().trim();
+        if text.is_empty() {
+            return None;
+        }
+        if file_collection_field_action(self.field, 0).is_some() {
+            let files =
+                typed_editors::file_paths_from_json(text, 1, typed_editors::ZIP_FILE_LIST_REQUIRED)
+                    .ok()?;
+            return Some(file_rows::counted(
+                locale,
+                files.paths().len(),
+                "file",
+                "files",
+                "tệp",
+            ));
+        }
         let text = match self.field.ty {
             FieldType::FilePath | FieldType::FolderPath => file_name(text),
+            FieldType::JSON => locale.label(Msg::Source("Structured data", "Dữ liệu có cấu trúc")),
             _ => text,
         };
         (!text.is_empty()).then(|| text.to_owned())

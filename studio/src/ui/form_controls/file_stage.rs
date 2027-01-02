@@ -1,6 +1,6 @@
 //! Compact file facts shared by file readers and file destinations.
 use crate::style::{Family, Icon, Theme, metrics};
-use gpui::{Div, FontWeight, ParentElement, Styled, div, px, rgb};
+use gpui::{Div, FontWeight, ParentElement, SharedString, Styled, div, px, rgb};
 
 pub(crate) fn shorten(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
@@ -16,6 +16,14 @@ pub(crate) fn shorten(value: &str, limit: usize) -> String {
 /// These are labels only. A displayed path never grants access or probes a file.
 pub(crate) fn tile(path: &str, facts: &str, theme: Theme) -> Div {
     tile_with_icon(path, facts, Icon::File, theme)
+}
+
+pub(crate) fn filename(name: impl Into<SharedString>) -> Div {
+    div()
+        .whitespace_normal()
+        .line_clamp(2)
+        .text_ellipsis_middle()
+        .child(name.into())
 }
 
 pub(crate) fn tile_with_icon(path: &str, facts: &str, icon: Icon, theme: Theme) -> Div {
@@ -44,13 +52,10 @@ pub(crate) fn tile_with_icon(path: &str, facts: &str, icon: Icon, theme: Theme) 
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
-                        .truncate()
-                        .text_ellipsis_middle()
-                        .text_size(px(19.))
-                        .line_height(px(metrics::TITLE_LINE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.replace(['\r', '\n', '\t'], " ")),
+                    filename(name.replace(['\r', '\n', '\t'], " "))
+                        .text_size(px(15.))
+                        .line_height(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
                     div()
