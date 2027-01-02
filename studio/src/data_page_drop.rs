@@ -29,6 +29,7 @@ impl Render for Preview {
             .items_center()
             .gap_2()
             .ml(self.3)
+            .mt(px(-22.))
             .px_2()
             .py_1()
             .rounded(px(metrics::CHIP_RADIUS))

@@ -298,8 +298,18 @@ impl Studio {
             Port::Output => "data-add-output",
         };
         let label = port.title(self.locale);
+        let first = matches!(port, Port::Input)
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.document().variables().is_empty());
         let button = Parts::new(theme, Density::Compact)
-            .button(id, Button::Icon, label, Some(Icon::Plus))
+            .button(
+                id,
+                if first { Button::Primary } else { Button::Icon },
+                label,
+                Some(Icon::Plus),
+            )
             .aria_label(label)
             .aria_description(port.purpose(self.locale))
             .tooltip(rail::status_tip(
@@ -1047,7 +1057,7 @@ impl Studio {
                 });
             })
             .when_some(form.kind_picker.as_ref(), |field, picker| {
-                let grid = form.scroll.bounds().size.height >= px(480.);
+                let grid = width >= 420. && form.scroll.bounds().size.height >= px(480.);
                 let compact = width < 420. && !grid;
                 let row_height = px(if compact { metrics::SPACE_24 } else { 36. });
                 let row_inset = px(if compact {

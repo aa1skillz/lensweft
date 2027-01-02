@@ -476,7 +476,10 @@ impl Studio {
                     .justify_between()
                     .gap_2()
                     .min_h(px(metrics::ROW_COMPACT))
-                    .child(label)
+                    .when(
+                        group != Part::Asked || !draft.document().variables().is_empty(),
+                        |row| row.child(label),
+                    )
                     .when(group == Part::Variables, |row| {
                         row.child(self.new_data_button(page, theme, cx))
                     })
