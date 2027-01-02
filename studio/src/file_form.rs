@@ -3785,6 +3785,7 @@ impl BindingForm {
     fn check_row(&self, row: &Row, locale: Locale, cx: &App) -> Result<Change, &'static str> {
         if one_field::lists()
             && browser_target::page_form(self.entry)
+            && row.field.role == FieldRole::VariableInput
             && row.field.ty == FieldType::BrowserSession
             && row.selected().is_none()
         {
@@ -9910,6 +9911,7 @@ impl Studio {
             }
             if page
                 && !form.editing()
+                && row.field.role == FieldRole::VariableInput
                 && row.field.ty == FieldType::BrowserSession
                 && !offered.is_empty()
             {

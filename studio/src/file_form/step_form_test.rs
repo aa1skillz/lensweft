@@ -378,7 +378,19 @@ fn an_http_request_is_added_with_its_own_result(app: &mut TestAppContext) {
     adding(&studio, cx, ("http.request", 2));
     into_text(&studio, cx, 0);
     cx.simulate_keystrokes("ctrl-a backspace");
-    cx.simulate_input("https://api.example.com/orders");
+    // The order sample supplies Text variables, so Path is a separate
+    // binding that can take one of them instead of a literal.
+    assert!(!form(&studio, cx, |form, _| form.one_address()));
+    cx.simulate_input("api.example.com");
+    let path = form(&studio, cx, |form, _| {
+        form.rows
+            .iter()
+            .position(|r| r.field.key == "path")
+            .unwrap()
+    });
+    into_text(&studio, cx, path);
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("/orders");
     frame(cx);
     let add = cx.debug_bounds("commit-insert").unwrap();
     cx.simulate_click(add.center(), gpui::Modifiers::default());

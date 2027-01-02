@@ -242,3 +242,91 @@ fn mounted_web_missing_words(app: &mut TestAppContext) {
     capture(&studio, cx, "place-menu");
     assert!(studio.read_with(cx, |s, _| target(s).role_open.get()));
 }
+
+#[gpui::test]
+fn browser_lists_add_each_step_and_explain_a_missing_window(app: &mut TestAppContext) {
+    crate::studio::step_shown::one_field_at_a_time::turn_off();
+    assert!(one_field::lists());
+    let (studio, cx) = panel(app, browser::NAVIGATE_ID);
+    for action in [
+        browser::LAUNCH_ID,
+        browser::NAVIGATE_ID,
+        browser::WAIT_ID,
+        browser::GET_TEXT_ID,
+        browser::EXTRACT_TABLE_ID,
+        browser::CLOSE_ID,
+    ] {
+        let launch = action == browser::LAUNCH_ID;
+        for ready in [false, true] {
+            if launch && ready {
+                continue;
+            }
+            studio.update_in(cx, |s, w, c| {
+                let draft = if ready {
+                    orders(true)
+                } else {
+                    Draft::new(WorkflowDraft::new(
+                        "Empty",
+                        EditorSession::new(WorkflowDocument::new(id("empty"), 0, vec![]).unwrap()),
+                    ))
+                };
+                s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+                let at = s.document.editable().unwrap().target_after_selection();
+                s.stage_entry(
+                    crate::catalog::registered_entry(action, 1).unwrap(),
+                    at,
+                    w,
+                    c,
+                );
+            });
+            draw(cx);
+            if !ready && !launch {
+                assert!(cx.debug_bounds("needed-first-0").is_some(), "{action}");
+                assert_eq!(state(&studio, cx).1, 0);
+                continue;
+            }
+            studio.update_in(cx, |s, w, c| {
+                if ready {
+                    let handle = form(s).rows[0].focus.clone();
+                    s.stage_binding_choice(
+                        0,
+                        &handle,
+                        BindingChoiceIntent::Pick(one_field::Picked::Data(0)),
+                        w,
+                        c,
+                    );
+                }
+                for row in &form(s).rows {
+                    let text = match row.field.key {
+                        "profile" => "Synthetic",
+                        "headless" => "true",
+                        "url" => ADDRESS,
+                        "timeout" => "1000",
+                        _ => "",
+                    };
+                    if !text.is_empty()
+                        && let Some(input) = row.literal()
+                    {
+                        input.update(c, |i, c| i.restore_value(text, w, c));
+                    }
+                    if let Some(place) = &row.browser_target {
+                        place.name.update(c, |i, c| i.restore_value("Orders", w, c));
+                    }
+                }
+                c.notify();
+            });
+            draw(cx);
+            click(cx, "commit-insert");
+            draw(cx);
+            studio.read_with(cx,|s,_|{
+                let draft=s.document.editable().unwrap();
+                assert_eq!(draft.editor().undo_depth(),1,"{action}: {:?}",s.picker.as_ref().and_then(|p|p.error));
+                assert!(matches!(draft.selected_node(),Some(Node::Action { action: added,.. }) if added.id()==action),"{action}");
+            });
+            studio.update_in(cx, |s, _, _| {
+                s.document.editable_mut().unwrap().undo().unwrap()
+            });
+            assert_eq!(state(&studio, cx).1, 0);
+        }
+    }
+}
