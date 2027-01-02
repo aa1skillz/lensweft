@@ -23209,7 +23209,13 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
                 library::RunSupport::of(form.entry).sentence(),
                 expected_notice
             );
-            assert_eq!(notice(form.entry, locale), None);
+            assert_eq!(
+                notice(form.entry, locale),
+                Some(match locale {
+                    Locale::En => "This step can’t run yet.",
+                    Locale::Vi => "Bước này chưa chạy được.",
+                })
+            );
             let [row] = form.rows.as_slice() else {
                 panic!("one directed Text destination");
             };
@@ -26579,6 +26585,13 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
             }
             cx.run_until_parked();
             says_only_that_it_cannot_run(&studio, cx);
+            let fields = cx.debug_bounds("r4-config-fields-aperture").unwrap();
+            let line = cx.debug_bounds("r4-config-support-notice").unwrap();
+            let commit = cx.debug_bounds("commit-insert").unwrap();
+            assert!(
+                fields.bottom() <= line.top() && line.bottom() <= commit.top(),
+                "availability between fields and buttons: {fields:?}, {line:?}, {commit:?}"
+            );
             studio.read_with(cx, |s, _| {
                 let form = binding_form(s);
                 assert_eq!((form.entry.id, form.entry.version), (FILE_UNZIP_ID, 1));
@@ -26591,7 +26604,13 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
                     library::RunSupport::of(form.entry),
                     library::RunSupport::EditOnly
                 );
-                assert_eq!(notice(form.entry, locale), None);
+                assert_eq!(
+                    notice(form.entry, locale),
+                    Some(match locale {
+                        Locale::En => "This step can’t run yet.",
+                        Locale::Vi => "Bước này chưa chạy được.",
+                    })
+                );
                 assert_eq!(
                     directed(&form.rows.iter().map(|row| row.field).collect::<Vec<_>>()),
                     [
