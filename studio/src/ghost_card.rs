@@ -16,6 +16,9 @@ struct Words {
 impl Studio {
     /// Where the new step goes, while its form is open.
     pub(super) fn ghost_place(&self) -> Option<&InsertionSlot> {
+        if let Some(landing) = &self.landing {
+            return Some(&landing.target.slot);
+        }
         let picker = self.picker.as_ref().filter(|_| self.form_is_open())?;
         picker.adds().then_some(&picker.target.slot)
     }

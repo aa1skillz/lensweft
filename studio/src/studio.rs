@@ -804,6 +804,7 @@ pub struct Studio {
     typed_json_path_focus: FocusHandle,
     scroll: ScrollHandle,
     library_pressed: bool,
+    landing: Option<library::landing::Landing>,
     reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     step_box: Option<step_box::StepBox>,
@@ -1319,6 +1320,7 @@ impl Studio {
             typed_json_path_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             library_pressed: false,
+            landing: None,
             reorder: None,
             canvas_controls: RefCell::default(),
             copied_steps: None,
@@ -5193,7 +5195,9 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
-                Kind::Ghost => self.ghost_card(z, theme, cx),
+                Kind::Ghost => self
+                    .landing_card(theme, cx)
+                    .unwrap_or_else(|| self.ghost_card(z, theme, cx)),
                 // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
                     if (label == crate::graph::LOOP_CAPTION
@@ -5905,6 +5909,7 @@ impl Studio {
             .h(px(scroll_height + under))
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .map(|scroll| self.watch_library_drag(scroll, cx))
             .map(|scroll| self.file_drop_zone(scroll, None, false, cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::step_box_start))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
@@ -5950,6 +5955,7 @@ impl Studio {
                     )
                 }))
                 .child(scroll)
+                .children(self.landing_gap(theme, cx))
                 .child(self.sideways_bar(cx))
                 .into_any_element()
         } else {
@@ -6437,6 +6443,9 @@ impl Render for Studio {
 impl Studio {
     /// Everything in the window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.landing = None;
+        }
         self.note_who_moved_the_focus(window, cx);
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);

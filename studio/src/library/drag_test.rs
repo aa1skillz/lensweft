@@ -187,7 +187,10 @@ fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
         cx.simulate_mouse_up(end, button, Default::default());
         cx.update(|_, app| {
             let state = studio.read(app);
-            assert!(!app.has_active_drag() && state.no_open_form(), "{cancel}");
+            assert!(
+                !app.has_active_drag() && state.no_open_form() && state.landing.is_none(),
+                "{cancel}"
+            );
             assert!(!state.document.editable().unwrap().is_dirty());
         });
     }
@@ -246,5 +249,37 @@ fn control_leaf_library_drag_checks_the_drop_slot_and_inserts_stop_once(cx: &mut
         let next = draft.target_after_selection();
         assert_eq!(next.slot.left, draft.selected);
         assert!(next.key().starts_with("insert/intake_valid/else/stop_"));
+    });
+}
+
+#[gpui::test]
+fn drag_preview_opens_a_card_between_steps_and_accepts_the_same_gap(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let key = "insert/intake";
+    let distance = |cx: &VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let a = controls["node-intake"].bounds.get().center();
+            let b = controls["node-intake_valid"].bounds.get().center();
+            (b.x - a.x).abs() + (b.y - a.y).abs()
+        })
+    };
+    let before = distance(cx);
+    let at = drag(&studio, cx, "system.log", key);
+    cx.run_until_parked();
+    cx.update(|w, c| w.draw(c).clear(c));
+    let card = cx.debug_bounds("action-landing").expect("a reserved card");
+    assert!(distance(cx) > before + px(20.));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.landing.as_ref().unwrap().target.key(), key);
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
+    });
+    cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(card.center(), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(card.center(), MouseButton::Left, Default::default());
+    studio.read_with(cx, |s, _| {
+        assert!(s.landing.is_none());
+        assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
+        assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
 }

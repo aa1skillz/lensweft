@@ -615,6 +615,9 @@ impl Studio {
                 return;
             }
             s.library_pressed = false;
+            if s.landing.take().is_some() {
+                c.notify();
+            }
             if e.button != MouseButton::Left {
                 s.cancel_sources(w, c);
             } else if s.reorder.is_some() {
@@ -653,6 +656,9 @@ impl Studio {
 
     fn cancel_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.library_pressed = false;
+        if self.landing.take().is_some() {
+            cx.notify();
+        }
         self.reorder = None;
         cx.stop_active_drag(w);
     }
