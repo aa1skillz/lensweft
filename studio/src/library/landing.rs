@@ -56,7 +56,11 @@ impl Studio {
                 .then(|| Landing {
                     target: target.clone(),
                     entry: drag.entry,
-                    gap,
+                    // Bridge the five world units from the edge of the
+                    // 28-unit target to the end of its 38-unit wire.
+                    gap: gap
+                        .dilate(px(5. * self.flow_zoom() + 1.))
+                        .intersect(&self.clear_view()),
                     card: Rc::default(),
                 })
             })

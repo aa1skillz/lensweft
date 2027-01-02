@@ -275,7 +275,20 @@ fn drag_preview_opens_a_card_between_steps_and_accepts_the_same_gap(cx: &mut Tes
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
     cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(card.center(), MouseButton::Left, Default::default());
+    for i in 1..=24 {
+        let mouse = at + (card.center() - at) * (i as f32 / 24.);
+        cx.simulate_mouse_move(mouse, MouseButton::Left, Default::default());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.landing
+                    .as_ref()
+                    .expect("continuous drop area")
+                    .target
+                    .key(),
+                key
+            );
+        });
+    }
     cx.simulate_mouse_up(card.center(), MouseButton::Left, Default::default());
     studio.read_with(cx, |s, _| {
         assert!(s.landing.is_none());
