@@ -1569,6 +1569,7 @@ impl Studio {
                     let content = div()
                         .id("result-value")
                         .debug_selector(|| "result-value".into())
+                        .flex_none()
                         .role(Role::Label)
                         .aria_label(text.clone())
                         .whitespace_normal();
