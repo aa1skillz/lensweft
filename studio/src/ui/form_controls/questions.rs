@@ -7,6 +7,7 @@ pub(in crate::studio::file_form) struct Questions {
     schema: Entity<TextInput>,
     last: RefCell<String>,
     items: Vec<Question>,
+    add_focus: FocusHandle,
     theme: Theme,
     locale: Locale,
 }
@@ -15,6 +16,9 @@ struct Question {
     key: Entity<TextInput>,
     kind: FocusHandle,
     open: bool,
+    required_focus: FocusHandle,
+    more_focus: FocusHandle,
+    remove_focus: FocusHandle,
     boolean: bool,
     required: bool,
     more: bool,
@@ -64,6 +68,7 @@ impl Questions {
             schema,
             last: RefCell::new(String::new()),
             items: vec![],
+            add_focus: cx.focus_handle().tab_stop(true),
             theme: t,
             locale,
         };
@@ -100,6 +105,9 @@ impl Questions {
             key,
             kind: cx.focus_handle().tab_stop(true),
             open: false,
+            required_focus: cx.focus_handle().tab_stop(true),
+            more_focus: cx.focus_handle().tab_stop(true),
+            remove_focus: cx.focus_handle().tab_stop(true),
             boolean: false,
             required: true,
             more: false,
@@ -113,6 +121,29 @@ impl Questions {
         self.items
             .iter()
             .flat_map(|q| std::iter::once(&q.label).chain(q.more.then_some(&q.key)))
+    }
+    // The form cycles its own handles. Keep this in visual order and leave
+    // collapsed keys and unavailable actions out of both directions.
+    pub(in crate::studio::file_form) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        for q in &self.items {
+            stops.extend([
+                q.label.focus_handle(cx),
+                q.kind.clone(),
+                q.required_focus.clone(),
+                q.more_focus.clone(),
+            ]);
+            if self.items.len() > 1 {
+                stops.push(q.remove_focus.clone());
+            }
+            if q.more {
+                stops.push(q.key.focus_handle(cx));
+            }
+        }
+        if self.items.len() < 16 {
+            stops.push(self.add_focus.clone());
+        }
+        stops
     }
     fn sync(&self, w: &mut Window, c: &mut Context<Studio>) {
         if !self.active(c) || self.inputs().any(|i| i.read(c).is_composing()) {
@@ -157,7 +188,14 @@ impl Questions {
         let mut body = column().debug_selector(|| "ask-stage".into());
         for (i, q) in self.items.iter().enumerate() {
             let action = |id: &'static str, label: &'static str| {
+                let focus = match id {
+                    "question-required" => &q.required_focus,
+                    "question-more" => &q.more_focus,
+                    "question-remove" => &q.remove_focus,
+                    _ => &self.add_focus,
+                };
                 button_base(ui.t, (id, i))
+                    .track_focus(focus)
                     .aria_label(label)
                     .debug_selector(move || format!("{id}-{i}"))
                     .border_0()
@@ -179,6 +217,8 @@ impl Questions {
                             "question-more" => q.more = !q.more,
                             "question-remove" if list.items.len() > 1 => {
                                 list.items.remove(i);
+                                let next = &list.items[i.min(list.items.len() - 1)];
+                                w.focus(&next.label.focus_handle(c), c);
                             }
                             "question-add" if list.items.len() < 16 => {
                                 list.add(w, c);
@@ -316,4 +356,106 @@ fn wave_keys_are_bounded() {
     assert_eq!(default_key("Gift wrap?", 1), "gift_wrap_2");
     assert_eq!(default_key("?", 0), "answer_1");
     assert!(default_key(&"a".repeat(200), 15).len() <= 64);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn ask_values_tab_order(app: &mut gpui::TestAppContext) {
+    use crate::ui::form_controls::field::gallery::draw as settle;
+    use gpui::size;
+    let id = "system.request_input";
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_scale_factor_change(1.);
+    cx.simulate_resize(size(px(1366.), px(720.)));
+    let mut data: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../fixtures/order-check.lwflow")).unwrap();
+    data["variables"][0]["name"] = "Customer name from the previous delivery".into();
+    data["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id":"answers","name":"Answers","scope":"local","type":"Record"}));
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&data).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.home = None;
+        s.locale = Locale::En;
+        s.apply_theme(false, c);
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        s.workbench.prefs[Side::Right as usize].open = true;
+        s.workbench.prefs[Side::Right as usize].size = 340;
+        w.activate_window();
+        w.focus(&s.focus, c);
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new("b").unwrap());
+        let target = draft.target_after_selection();
+        let Some(entry) = [2, 1]
+            .into_iter()
+            .find_map(|v| crate::catalog::registered_entry(id, v))
+        else {
+            panic!("{id}")
+        };
+        s.open_picker(target, w.focused(c), true, w, c);
+        s.choose_entry(entry, w, c);
+        c.notify();
+    });
+
+    settle(cx);
+    for name in ["question-add-0", "question-more-0"] {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        settle(cx);
+    }
+    let order = cx.update(|w, c| {
+        let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
+            panic!()
+        };
+        let q = f.questions.as_ref().unwrap();
+        let [a, b] = q.items.as_slice() else { panic!() };
+        let mut expected = vec![
+            a.label.focus_handle(c),
+            a.kind.clone(),
+            a.required_focus.clone(),
+            a.more_focus.clone(),
+            a.remove_focus.clone(),
+            a.key.focus_handle(c),
+            b.label.focus_handle(c),
+            b.kind.clone(),
+            b.required_focus.clone(),
+            b.more_focus.clone(),
+            b.remove_focus.clone(),
+            q.add_focus.clone(),
+        ];
+        expected.push(f.controls(c)[expected.len()].clone());
+        w.focus(&expected[0], c);
+        expected
+    });
+    settle(cx);
+    for (key, index) in (1..order.len())
+        .map(|i| ("tab", i))
+        .chain((0..order.len() - 1).rev().map(|i| ("shift-tab", i)))
+    {
+        cx.simulate_keystrokes(key);
+        settle(cx);
+        cx.update(|w, _| assert!(order[index].is_focused(w), "{key} at {index}"));
+    }
+    let at = cx.debug_bounds("question-remove-1").unwrap().center();
+    cx.simulate_click(at, Default::default());
+    settle(cx);
+    cx.update(|w, c| {
+        let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
+            panic!()
+        };
+        let q = f.questions.as_ref().unwrap();
+        assert_eq!(q.controls(c).len(), 6);
+        assert!(order[0].is_focused(w));
+    });
 }

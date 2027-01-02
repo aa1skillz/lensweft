@@ -3475,7 +3475,7 @@ impl BindingForm {
             && let Some(q) = &self.questions
             && q.active(cx)
         {
-            return q.inputs().map(|i| i.focus_handle(cx)).collect();
+            return q.controls(cx);
         }
         let mut controls = Vec::new();
         if let Some(stage) = &self.date_stage
