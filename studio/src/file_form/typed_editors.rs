@@ -1239,3 +1239,19 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn confirm_timeout_in_minutes_names_the_limit() {
+    let Err(problem) =
+        LiteralKind::ConfirmTimeout(wait_duration_units::Unit::Minutes).parse("2000")
+    else {
+        panic!()
+    };
+    for (locale, limit) in [(Locale::En, "1,440 minutes"), (Locale::Vi, "1.440 phút")] {
+        assert!(
+            locale.label(problem).contains(limit),
+            "{}",
+            locale.label(problem)
+        );
+    }
+}

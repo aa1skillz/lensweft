@@ -985,7 +985,7 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
     });
     assert_eq!(
         cx.debug_bounds("r4-config-support-notice").is_some(),
-        notice(entry, Locale::En).is_some(),
+        !library::RunSupport::of(entry).runs() || entry.http_get(),
         "{}",
         entry.id
     );

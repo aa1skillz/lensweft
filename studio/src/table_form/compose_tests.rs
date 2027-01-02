@@ -273,3 +273,26 @@ fn every_control_of_a_text_is_reached_with_tab(app: &mut TestAppContext) {
         }
     }
 }
+
+fn empty_error(app: &mut TestAppContext, locale: Locale, suffix: &str) {
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let (_studio, cx) = opened(app, locale);
+    click(cx, APPLY);
+    let line = cx.debug_bounds("compose-problem").unwrap();
+    assert!(line.size.width >= px(240.), "{line:?}");
+    if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(dir).join(format!("empty-{suffix}.png")))
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn empty_compose_error_en(app: &mut TestAppContext) {
+    empty_error(app, Locale::En, "en");
+}
+#[gpui::test]
+fn empty_compose_error_vi(app: &mut TestAppContext) {
+    empty_error(app, Locale::Vi, "vi");
+}

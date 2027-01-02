@@ -201,3 +201,36 @@ fn a_yes_or_no_value_is_the_whole_condition_then_add_to_no(app: &mut TestAppCont
         );
     });
 }
+
+#[gpui::test]
+fn branch_buttons_accept_tab_and_enter(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, Locale::En);
+    add(cx, "if");
+    choose(&studio, cx, part(0, Part::Column), 3);
+    let stops = form(&studio, cx, |form, c| form.kind.blocks(c).pop().unwrap());
+    assert_eq!(stops.len(), 3);
+    cx.update(|w, c| w.focus(&stops[0], c));
+    settle(cx);
+    for stop in &stops[1..] {
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.update(|w, _| assert!(stop.is_rendered(w) && stop.is_focused(w)));
+    }
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(undo_depth(&studio, cx), 1);
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.picker
+                .as_ref()
+                .unwrap()
+                .target
+                .slot
+                .scope
+                .last()
+                .unwrap()
+                .branch
+                == lensweft_editor::Branch::Else
+        )
+    });
+}
