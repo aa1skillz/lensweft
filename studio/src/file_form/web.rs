@@ -200,9 +200,17 @@ impl BindingForm {
                 .any(|r| r.field.key == "path" && r.choices.is_empty() && r.literal().is_some())
     }
 
-    pub(super) fn prepare_address(&self, locale: Locale, w: &mut Window, cx: &mut Context<Studio>) {
+    pub(super) fn prepare_address(
+        &mut self,
+        locale: Locale,
+        w: &mut Window,
+        cx: &mut Context<Studio>,
+    ) {
         if !self.entry.http_get() {
             return;
+        }
+        for projection in self.rows.iter_mut().filter_map(|r| r.projection.as_mut()) {
+            projection.track_sample(w, cx);
         }
         let path = self
             .rows

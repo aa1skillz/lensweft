@@ -1480,7 +1480,7 @@ impl Studio {
                             format!("script-{key}-name"),
                             theme,
                         )))
-                        .child(remove),
+                        .child(remove.mr(px(-8.))),
                 )
                 .children(problem.map(|words| problem_line("script-problem", words, theme)))
                 .into_any_element();
@@ -1620,7 +1620,7 @@ impl Studio {
                         .child(div().w(px(120.)).child(kind))
                         .child(Icon::Right.glyph(theme.muted))
                         .child(div().flex_1().min_w_0().child(to))
-                        .child(remove),
+                        .child(remove.mr(px(-8.))),
                 )
                 .children(problem.map(|one| problem_line("script-problem", one.words, theme)))
                 .into_any_element();

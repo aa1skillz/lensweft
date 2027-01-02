@@ -249,7 +249,7 @@ const TITLES: &[(&str, Msg)] = &[
     ("system.session", Msg::Source("Check Windows session", "Kiểm tra phiên Windows")),
     ("browser.navigate", Msg::Source("Open a web page", "Mở trang web")),
     ("browser.wait", Msg::Source("Wait for the page", "Chờ trang web")),
-    ("browser.get_text", Msg::Source("Read text from the page", "Đọc chữ từ trang web")),
+    ("browser.get_text", Msg::Source("Read page text", "Đọc chữ từ trang web")),
     ("browser.extract_table", Msg::Source("Read a table on a page", "Đọc bảng trên trang web")),
     ("excel.create", Msg::Source("New Excel workbook", "Tạo sổ Excel")),
     ("text.sanitize_filename", Msg::Source("Make a valid file name", "Tạo tên tệp hợp lệ")),

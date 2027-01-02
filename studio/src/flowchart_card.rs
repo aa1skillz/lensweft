@@ -168,7 +168,10 @@ pub(super) fn tip(
     [title, detail]
         .into_iter()
         .chain(refused.map(|support| locale.label(support.short())))
-        .chain(mark)
+        .chain(mark.filter(|word| {
+            *word != detail
+                && !refused.is_some_and(|support| locale.label(support.short()) == *word)
+        }))
         .collect::<Vec<_>>()
         .join("\n")
 }

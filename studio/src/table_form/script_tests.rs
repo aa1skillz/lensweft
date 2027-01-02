@@ -696,6 +696,17 @@ fn mounted_wave_python(app: &mut TestAppContext) {
             "date = input[\"startDay\"].strip()\nyear, month, day = date.split(\"-\")\n\noutput = {\"result\": int(day)}\n",
         );
         assert!(cx.debug_bounds("script-code").is_some());
+        crate::ui::form_controls::field::gallery::draw(cx);
+        let edge = cx.debug_bounds("table-form-apply").unwrap().right();
+        for id in [
+            "script-add-input",
+            "script-add-result",
+            "script-0-remove",
+            "script-1-remove",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert_eq!(bounds.center().x + px(6.), edge, "{id}");
+        }
         crate::studio::capture_wave_three(&studio, cx, "python", locale);
         assert_eq!(revision(&studio, cx), before);
     }

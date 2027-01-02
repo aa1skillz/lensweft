@@ -64,6 +64,10 @@ pub(super) struct Finding {
 }
 
 impl Finding {
+    fn unavailable(&self) -> bool {
+        matches!(self.what, What::Refused(Failure::UnsupportedAction))
+    }
+
     /// The run cannot begin with it.
     fn stops(&self) -> bool {
         !matches!(
@@ -508,7 +512,7 @@ fn order_findings(draft: &Draft, found: &mut [Finding]) {
         let step = one.step.as_ref();
         step.and_then(|id| Studio::step_number(draft, id))
     };
-    found.sort_by_key(|one| (!one.stops(), place(one)));
+    found.sort_by_key(|one| (!one.stops(), one.unavailable(), place(one)));
 }
 
 pub(super) struct Check {
@@ -544,7 +548,10 @@ impl Check {
     }
 
     fn stops(&self) -> usize {
-        self.found.iter().filter(|one| one.stops()).count()
+        self.found
+            .iter()
+            .filter(|one| one.stops() && !one.unavailable())
+            .count()
     }
 }
 
@@ -691,7 +698,15 @@ impl Studio {
         }
         let of_step = |one: &&Finding| one.step.as_ref().is_some_and(|id| steps.contains(&id));
         let mut own = self.check.found.iter().filter(of_step);
-        let stops = own.clone().any(Finding::stops);
+        let stops = own.clone().any(|one| one.stops() && !one.unavailable());
+        if !stops && own.clone().any(Finding::unavailable) {
+            return Some(flowchart_card::RunMark {
+                kind: "check",
+                label: self.locale.label(library::RunSupport::EditOnly.short()),
+                glyph: (Icon::Info, self.theme().muted),
+                ended: false,
+            });
+        }
         if !stops && !(open && own.next().is_some()) {
             return None;
         }
@@ -1015,7 +1030,9 @@ impl Studio {
                 Locale::Vi => format!("Bước {number} · {name}"),
             }
         });
-        let tone = if finding.stops() {
+        let tone = if finding.unavailable() {
+            theme.muted
+        } else if finding.stops() {
             theme.danger
         } else {
             theme.warning

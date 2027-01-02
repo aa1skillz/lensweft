@@ -6,57 +6,83 @@ use lensweft_editor::{
 };
 use serde_json::{Value, json};
 
-// The local sample is display data, never the saved HTTP binding.
-fn secret_key(key: &str) -> bool {
-    let folded: String = key
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    [
-        "authorization",
-        "token",
-        "password",
-        "apikey",
-        "secret",
-        "cookie",
-        "passwd",
-    ]
-    .iter()
-    .any(|k| folded.contains(k))
+use crate::studio::private_values::{is_secret, safe_json};
+use std::cell::{Cell, RefCell};
+
+// Partial sensitive edits live only in this guard. The input, accessibility
+// tree and first-row examples see the display copy exclusively.
+#[derive(Default)]
+struct Sample {
+    partial: Option<String>,
+    rows: Option<Value>,
 }
 
-fn safe_sample(text: &str) -> Option<String> {
-    fn redact(value: &mut Value) {
-        match value {
-            Value::Object(fields) => {
-                for (key, child) in fields {
-                    if secret_key(key) {
-                        *child = Value::String("Hidden".into());
-                    } else {
-                        redact(child);
-                    }
+impl Sample {
+    fn edit(
+        &mut self,
+        shown: &str,
+        range: std::ops::Range<usize>,
+        insert: &str,
+        locale: Locale,
+    ) -> Option<(String, usize)> {
+        let original = self.partial.as_deref().unwrap_or(shown);
+        let offset = |at| {
+            if self.partial.is_none() {
+                return at;
+            }
+            original
+                .char_indices()
+                .nth(shown[..at].chars().count())
+                .map_or(original.len(), |(i, _)| i)
+        };
+        let start = offset(range.start);
+        let end = offset(range.end);
+        if original.len() - (end - start) + insert.len() > JsonValue::MAX_WEB_PAGE_BYTES {
+            return None;
+        }
+        let raw = [&original[..start], insert, &original[end..]].concat();
+        let caret = start + insert.len();
+        if let Ok(parsed) = JsonValue::parse_web_page(&raw) {
+            let safe = safe_json(parsed.as_value(), JsonValue::MAX_WEB_PAGE_BYTES * 6, locale);
+            let rows: Value = serde_json::from_str(&safe).ok()?;
+            let unchanged = parsed.as_value() == &rows;
+            self.rows = Some(rows);
+            self.partial = None;
+            return Some(if unchanged {
+                (raw, caret)
+            } else {
+                let end = safe.len();
+                (safe, end)
+            });
+        }
+        self.rows = None;
+        if raw.contains('\\') || raw.split('"').any(is_secret) || is_secret(&raw) {
+            let mut display = String::new();
+            let mut position = 0;
+            for (at, ch) in raw.char_indices() {
+                display.push(match ch {
+                    '[' | ']' | '{' | '}' | ':' | ',' | '"' | '\n' | ' ' => ch,
+                    _ => '•',
+                });
+                if at < caret {
+                    position = display.len();
                 }
             }
-            Value::Array(items) => {
-                for child in items {
-                    redact(child);
-                }
-            }
-            _ => {}
+            self.partial = Some(raw);
+            Some((display, position))
+        } else {
+            self.partial = None;
+            Some((raw, caret))
         }
     }
-    if text.len() > 1024 * 1024 {
-        return None;
+}
+
+fn same_column(line: &str, other: &str) -> bool {
+    fn path(line: &str) -> Option<&str> {
+        let path = line.splitn(3, '|').nth(2)?;
+        Some(path.strip_prefix(' ').unwrap_or(path))
     }
-    if !secret_key(text) && !text.contains("\\u") {
-        return Some(text.to_owned());
-    }
-    // Invalid fragments containing a potentially private key must not reveal
-    // its value. Parse escaped and duplicate keys before any text is shown.
-    let mut value = serde_json::from_str::<Value>(text).ok()?;
-    redact(&mut value);
-    serde_json::to_string(&value).ok()
+    path(line).is_some_and(|p| Some(p) == path(other))
 }
 
 const SAMPLE_CHOICES: usize = 12;
@@ -92,6 +118,8 @@ const SETTINGS: [(&str, &str, &str, &str); 7] = [
 
 pub(in crate::studio::file_form) struct Form {
     sample: Entity<TextInput>,
+    cache: Rc<RefCell<Sample>>,
+    editing: Rc<Cell<bool>>,
     sample_open: Rc<std::cell::Cell<bool>>,
     sample_focus: FocusHandle,
     pages_open: Rc<std::cell::Cell<bool>>,
@@ -129,9 +157,13 @@ impl Form {
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let sample_label = say("Answer sample", "Mẫu phản hồi");
+        let cache = Rc::new(RefCell::new(Sample::default()));
+        let edits = cache.clone();
         let sample = cx.new(|c| {
             TextInput::multiline(theme, "", r#"[{"id": 42, "name": "Ann"}]"#, sample_label, c)
-                .guarded(safe_sample)
+                .guarded(Box::new(move |shown, range, insert| {
+                    edits.borrow_mut().edit(shown, range, insert, locale)
+                }))
         });
         let list_label = say(
             "Where the rows are, empty for the whole answer",
@@ -200,6 +232,8 @@ impl Form {
             .collect();
         Self {
             sample,
+            cache,
+            editing: Rc::default(),
             sample_open: Rc::default(),
             sample_focus: cx.focus_handle().tab_stop(true),
             pages_open: Rc::new(std::cell::Cell::new(value.is_some())),
@@ -217,15 +251,35 @@ impl Form {
         }
     }
 
+    pub(super) fn track_sample(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
+        let focus = self.sample.focus_handle(cx);
+        let enter = self.editing.clone();
+        let leave = self.editing.clone();
+        self._watch.push(cx.on_focus_in(&focus, w, move |_, _, cx| {
+            enter.set(true);
+            cx.notify();
+        }));
+        self._watch
+            .push(cx.on_focus_out(&focus, w, move |_, _, _, cx| {
+                leave.set(false);
+                cx.notify();
+            }));
+    }
+
+    fn expanded(&self) -> bool {
+        self.sample_open.get() || self.editing.get()
+    }
+
     fn options(&self, cx: &App) -> Options {
         let mut options = Options {
             lists: Vec::new(),
             columns: Vec::new(),
         };
-        let Ok(sample) = JsonValue::parse(self.sample.read(cx).value()) else {
+        let sample = self.cache.borrow();
+        let Some(raw) = &sample.rows else {
             return options;
         };
-        let raw = sample.as_value();
+
         if !raw.is_array() || !self.list.read(cx).value().is_empty() {
             candidates(raw, "", 0, &mut options.lists);
         }
@@ -266,7 +320,7 @@ impl Form {
         if populated {
             stops.push(self.sample_focus.clone());
         }
-        if !populated || self.sample_open.get() {
+        if !populated || self.expanded() {
             stops.push(self.sample.focus_handle(cx));
         }
         stops.push(self.pages_focus.clone());
@@ -352,11 +406,12 @@ impl Form {
                 "Dán phản hồi JSON đầy đủ, tối đa 1 MB.",
             )));
         }
-        let parsed = JsonValue::parse(self.sample.read(cx).value()).ok();
+        let sample_cache = self.cache.borrow();
+        let parsed = &sample_cache.rows;
         let first = parsed.as_ref().and_then(|raw| {
             JsonPointer::parse(self.list.read(cx).value())
                 .ok()?
-                .resolve(raw.as_value())
+                .resolve(raw)
                 .ok()?
                 .as_array()?
                 .first()
@@ -413,7 +468,7 @@ impl Form {
                 .read(cx)
                 .value()
                 .lines()
-                .any(|line| line == config);
+                .any(|line| same_column(line, &config));
             let caption = if path.matches('/').count() > 1 {
                 path.clone()
             } else {
@@ -431,7 +486,7 @@ impl Form {
         }
         if cols > 0 {
             let label = say("Answer sample", "Mẫu phản hồi");
-            let open = self.sample_open.get();
+            let open = self.expanded();
             let sample = self.sample_open.clone();
             let toggle = move |c: &mut Context<Studio>| {
                 sample.set(!open);
@@ -475,7 +530,7 @@ impl Form {
                 ),
                 &self.sample,
             ));
-        } else if self.sample_open.get() {
+        } else if self.expanded() {
             ui = ui.child(
                 div()
                     .debug_selector(|| "web-sample".into())
@@ -565,11 +620,11 @@ fn choice(
     let input = input.clone();
     let apply = move |w: &mut Window, cx: &mut App| {
         input.update(cx, |input, cx| {
-            let value = if append && input.value().lines().any(|line| line == value) {
+            let value = if append && input.value().lines().any(|line| same_column(line, &value)) {
                 input
                     .value()
                     .lines()
-                    .filter(|line| *line != value)
+                    .filter(|line| !same_column(line, &value))
                     .collect::<Vec<_>>()
                     .join("\n")
             } else if append && !input.value().is_empty() {
@@ -720,7 +775,7 @@ mod tests {
                     if let Some(p) = &row.projection {
                         p.sample.update(c, |i, c| {
                             i.restore_value(r#"[{"record":{"access_token":"hidden"}}]"#, w, c);
-                            assert_eq!(i.value(), r#"[{"record":{"access_token":"Hidden"}}]"#);
+                            assert!(!i.value().contains("hidden"));
                         });
                         assert_eq!(p.options(c).columns[0].0, "/record/access_token");
                         p.sample.update(c, |i, c| {
@@ -750,10 +805,25 @@ mod tests {
         }
     }
 
+    fn safe_sample(raw: &str) -> Option<String> {
+        Sample::default()
+            .edit("", 0..0, raw, Locale::En)
+            .map(|v| v.0)
+    }
+
+    #[test]
+    fn keep_tracks_paths_even_after_renaming_and_changing_type() {
+        assert!(same_column("integer | Renamed | /a|b", "text | a | /a|b"));
+        assert!(!same_column("text | a | /a ", "text | a | /a"));
+    }
+
     #[test]
     fn sample_masks_only_sensitive_values_at_any_depth() {
         for raw in [
             r#"{"Authorization":"x"}"#,
+            r#"{"pwd":"x","access_key":"x","mật khẩu":"x"}"#,
+            r#"{"body":"{\"password\":\"x\"}"}"#,
+            r#""{\"password\":\"x\"}""#,
             r#"[{"items":[{"aCcEsS_token":"x"}]}]"#,
             r#"{"sub":{"pass\u0077ord":"x"}}"#,
             r#"{"headers":{"x-api-key":"x"}}"#,
@@ -845,6 +915,65 @@ mod tests {
             focus("host", "", cx);
             cx.simulate_input("https://orders.example.invalid/api/index.php/orders?limit=100");
             focus("projection", "sample", cx);
+            let protected = json!([{"pwd":"private-example", "access_key":"private-example", "mật khẩu":"private-example", "body":json!({"password":"private-example"}).to_string()}]).to_string();
+            let quoted = json!(protected).to_string();
+            for piece in [
+                r#"[{"pwd":"private-example""#,
+                "}]",
+                " ",
+                &protected,
+                &quoted,
+            ] {
+                if piece == protected || piece == quoted {
+                    cx.simulate_keystrokes("ctrl-a");
+                }
+                cx.simulate_input(piece);
+                crate::ui::form_controls::field::gallery::draw(cx);
+                studio.update_in(cx, |s, w, c| {
+                    let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                        panic!()
+                    };
+                    let p = form
+                        .rows
+                        .iter()
+                        .find_map(|r| r.projection.as_ref())
+                        .unwrap();
+                    assert!(p.sample.focus_handle(c).is_focused(w));
+                    assert!(!p.sample.read(c).value().contains("private-example"));
+                    assert!(
+                        !w.debug_a11y_tree_json()
+                            .unwrap()
+                            .contains("private-example")
+                    );
+                    if piece == protected || piece == quoted {
+                        assert_eq!(p.options(c).columns.len(), 4);
+                        let cache = p.cache.borrow();
+                        let first = &cache.rows.as_ref().unwrap()[0];
+                        let hidden = if locale == Locale::En {
+                            "Hidden"
+                        } else {
+                            "Đã ẩn"
+                        };
+                        for key in ["pwd", "access_key", "mật khẩu"] {
+                            assert_eq!(first[key], hidden);
+                        }
+                        assert_eq!(first["body"]["password"], hidden);
+                    }
+                    if piece == " " {
+                        assert_eq!(p.options(c).columns[0].0, "/pwd");
+                        assert!(
+                            !p.cache
+                                .borrow()
+                                .rows
+                                .as_ref()
+                                .unwrap()
+                                .to_string()
+                                .contains("private-example")
+                        );
+                    }
+                });
+            }
+            cx.simulate_keystrokes("ctrl-a");
             cx.simulate_input(
                 r#"{"list":[{"epoch":"1700000000","lines":[{"name":"sample only"}]}]}"#,
             );

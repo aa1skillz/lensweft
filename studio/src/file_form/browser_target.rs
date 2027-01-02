@@ -81,12 +81,14 @@ pub(super) struct BrowserTargetDraft {
     place_first: bool,
     role_choice: FocusHandle,
     role_open: Cell<bool>,
+    custom_role: Cell<bool>,
     website_only: Cell<bool>,
     suggestion: RefCell<(String, String)>,
     _watches: Vec<gpui::Subscription>,
 }
 
 pub(super) struct BrowserTargetHeld {
+    custom_role: bool,
     kind: LocatorKind,
     values: [String; 7],
 }
@@ -118,7 +120,11 @@ impl BrowserTargetHeld {
         } else {
             LocatorKind::TestId
         };
-        Self { kind, values }
+        Self {
+            custom_role: place::custom_role(&values[5]),
+            kind,
+            values,
+        }
     }
 }
 
@@ -134,6 +140,7 @@ impl BrowserTargetDraft {
             _ => None,
         };
         let BrowserTargetHeld {
+            custom_role,
             kind,
             values: [origin, tab, frame, text, value, role, name],
         } = BrowserTargetHeld::from_target(target);
@@ -184,6 +191,7 @@ impl BrowserTargetDraft {
             place_first: false,
             role_choice: cx.focus_handle().tab_stop(true),
             role_open: Cell::new(false),
+            custom_role: Cell::new(custom_role),
             website_only: Cell::new(false),
             suggestion: RefCell::default(),
             _watches: Vec::new(),
@@ -234,6 +242,7 @@ impl BrowserTargetDraft {
 
     pub(super) fn held(&self, cx: &App) -> BrowserTargetHeld {
         BrowserTargetHeld {
+            custom_role: self.custom_role.get(),
             kind: self.kind.get(),
             values: self
                 .all_inputs()
@@ -255,6 +264,7 @@ impl BrowserTargetDraft {
             input.update(cx, |input, cx| input.restore_value(text, w, cx));
         }
         self.kind.set(held.kind);
+        self.custom_role.set(held.custom_role);
         self.close_strategy(w, cx);
         if let Some(reuse) = &self.reuse {
             reuse.reset(w, cx);
@@ -305,7 +315,7 @@ impl BrowserTargetDraft {
                 self.match_inputs()
                     .into_iter()
                     .filter(|(input, _, _)| {
-                        !self.place_first || *input != &self.role || self.custom(cx)
+                        !self.place_first || *input != &self.role || self.custom_role.get()
                     })
                     .map(|(input, _, _)| input.focus_handle(cx)),
             )
@@ -1084,6 +1094,7 @@ pub(super) fn prepare(
             target.place_first = true;
             if insert {
                 target.kind.set(LocatorKind::RoleName);
+                target.custom_role.set(false);
                 target.role.update(cx, |i, c| {
                     i.restore_value(
                         match form.entry.id {

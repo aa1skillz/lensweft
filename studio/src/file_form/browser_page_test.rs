@@ -247,7 +247,11 @@ fn mounted_web_missing_words(app: &mut TestAppContext) {
 fn browser_lists_add_each_step_and_explain_a_missing_window(app: &mut TestAppContext) {
     crate::studio::step_shown::one_field_at_a_time::turn_off();
     assert!(one_field::lists());
-    let (studio, cx) = panel(app, browser::NAVIGATE_ID);
+    app.update(|cx| {
+        ui::init_studio_kit(cx);
+        bind_keys(cx);
+        crate::input::bind_keys(cx);
+    });
     for action in [
         browser::LAUNCH_ID,
         browser::NAVIGATE_ID,
@@ -261,7 +265,11 @@ fn browser_lists_add_each_step_and_explain_a_missing_window(app: &mut TestAppCon
             if launch && ready {
                 continue;
             }
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(1366.), px(720.)));
             studio.update_in(cx, |s, w, c| {
+                s.home = None;
+                w.activate_window();
                 let draft = if ready {
                     orders(true)
                 } else {
@@ -280,6 +288,7 @@ fn browser_lists_add_each_step_and_explain_a_missing_window(app: &mut TestAppCon
                 );
             });
             draw(cx);
+            assert_eq!(studio.read_with(cx, |s, _| form(s).entry.id), action);
             if !ready && !launch {
                 assert!(cx.debug_bounds("needed-first-0").is_some(), "{action}");
                 assert_eq!(state(&studio, cx).1, 0);
@@ -318,15 +327,40 @@ fn browser_lists_add_each_step_and_explain_a_missing_window(app: &mut TestAppCon
             draw(cx);
             click(cx, "commit-insert");
             draw(cx);
-            studio.read_with(cx,|s,_|{
-                let draft=s.document.editable().unwrap();
-                assert_eq!(draft.editor().undo_depth(),1,"{action}: {:?}",s.picker.as_ref().and_then(|p|p.error));
-                assert!(matches!(draft.selected_node(),Some(Node::Action { action: added,.. }) if added.id()==action),"{action}");
+            studio.read_with(cx, |s, _| {
+                if launch {
+                    assert!(s.check_words().is_none());
+                    let node = s.document.editable().unwrap().selected_node().unwrap();
+                    let mark = s.check_mark(node,false).expect("unavailable browser");
+                    assert!(!mark.ended);
+                }
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().undo_depth(), 1, "{action}: {:?}", s.picker.as_ref().and_then(|p| p.error));
+                assert!(matches!(draft.selected_node(), Some(Node::Action { action: added, .. }) if added.id() == action), "{action}");
             });
             studio.update_in(cx, |s, _, _| {
                 s.document.editable_mut().unwrap().undo().unwrap()
             });
             assert_eq!(state(&studio, cx).1, 0);
         }
+    }
+}
+
+#[gpui::test]
+fn browser_other_role_stays_open_through_listbox(app: &mut TestAppContext) {
+    let (studio, cx) = panel(app, browser::GET_TEXT_ID);
+    click(cx, "web-role-menu");
+    draw(cx);
+    keys(cx, "end enter");
+    draw(cx);
+    for text in ["list", "box"] {
+        cx.simulate_input(text);
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            let place = target(s);
+            assert!(place.custom_role.get());
+            assert!(place.role.focus_handle(c).is_focused(w));
+            assert!(place.role.read(c).value().ends_with(text));
+        });
     }
 }

@@ -90,7 +90,7 @@ impl RunSupport {
     pub(in crate::studio) const fn short(self) -> Msg {
         match self {
             Self::Runs => self.sentence(),
-            Self::EditOnly => Msg::Source("Edit only", "Chỉ sửa"),
+            Self::EditOnly => Msg::Source("Cannot run yet", "Chưa chạy được"),
             Self::WindowsOnly | Self::WebWindowsOnly => {
                 Msg::Source("Windows only", "Chỉ trên Windows")
             }

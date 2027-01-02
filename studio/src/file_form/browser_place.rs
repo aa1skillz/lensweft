@@ -22,6 +22,10 @@ const ROLES: &[(&str, Msg, Icon)] = &[
     ("", Msg::Source("Other", "Khác"), Icon::More),
 ];
 
+pub(super) fn custom_role(current: &str) -> bool {
+    current.is_empty() || !ROLES.iter().any(|(key, _, _)| *key == current)
+}
+
 impl BrowserTargetDraft {
     pub(in crate::studio::file_form) fn use_window(
         &self,
@@ -94,11 +98,6 @@ impl BrowserTargetDraft {
             .set(self.origin.read(c).value().is_empty());
     }
 
-    pub(super) fn custom(&self, cx: &App) -> bool {
-        let current = self.role.read(cx).value();
-        current.is_empty() || !ROLES.iter().any(|(key, _, _)| *key == current)
-    }
-
     pub(super) fn role_card(
         &self,
         index: usize,
@@ -106,7 +105,11 @@ impl BrowserTargetDraft {
         t: Theme,
         cx: &Context<Studio>,
     ) -> Div {
-        let current = self.role.read(cx).value();
+        let current = if self.custom_role.get() {
+            ""
+        } else {
+            self.role.read(cx).value()
+        };
         let chosen = ROLES
             .iter()
             .position(|(key, _, _)| *key == current)
@@ -166,7 +169,11 @@ impl BrowserTargetDraft {
                         && ROLES.iter().any(|(role, _, _)| *role == key)
                     {
                         target.role_open.set(false);
+                        target.custom_role.set(key.is_empty());
                         target.role.update(c, |i, c| i.restore_value(key, w, c));
+                        if key.is_empty() {
+                            w.focus(&target.role.focus_handle(c), c);
+                        }
                         c.notify();
                     }
                 });
@@ -191,7 +198,7 @@ impl BrowserTargetDraft {
                     .flex_col()
                     .key_context(crate::ui::KIT_SURFACE)
                     .child(menu)
-                    .when(self.custom(cx), |el| el.child(self.role.clone()))
+                    .when(self.custom_role.get(), |el| el.child(self.role.clone()))
                     .child(
                         div()
                             .debug_selector(|| "browser-target-name".into())

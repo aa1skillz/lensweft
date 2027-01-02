@@ -773,23 +773,20 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Div {
         let state = full.map_or(State::Rest, State::Disabled);
+        let python = id.starts_with("script-add-")
+            && self
+                .table_form()
+                .and_then(TableForm::script)
+                .is_some_and(|s| !s.is_javascript());
         let button = Parts::new(self.theme(), Density::Compact)
             .state(state)
             .button(
                 id,
-                if id.starts_with("script-add-")
-                    && self
-                        .table_form()
-                        .and_then(TableForm::script)
-                        .is_some_and(|s| !s.is_javascript())
-                {
-                    Button::Icon
-                } else {
-                    Button::Quiet
-                },
+                if python { Button::Icon } else { Button::Quiet },
                 words,
                 Some(Icon::Plus),
             )
+            .when(python, |button| button.size(px(REMOVE)).p_0().mr(px(-8.)))
             .debug_selector(move || id.into())
             .track_focus(focus)
             .when(full.is_none(), |button| {

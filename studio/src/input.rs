@@ -119,6 +119,8 @@ impl StageInk {
     }
 }
 
+type EditGuard = Box<dyn FnMut(&str, Range<usize>, &str) -> Option<(String, usize)>>;
+
 pub struct TextInput {
     theme: Theme,
     focus_handle: FocusHandle,
@@ -130,7 +132,7 @@ pub struct TextInput {
     path_focus: Option<[gpui::Subscription; 2]>,
     /// A file: its name stands first while nobody types here.
     names_file: bool,
-    accept_edit: Option<fn(&str) -> Option<String>>,
+    accept_edit: Option<EditGuard>,
     refused_edit: bool,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
@@ -255,8 +257,8 @@ impl TextInput {
         self.for_a_form(12.)
     }
 
-    /// Start with a value beside a placeholder that says how to type one.
-    pub(crate) fn guarded(mut self, check: fn(&str) -> Option<String>) -> Self {
+    /// Filter a proposed edit before it can be displayed or read aloud.
+    pub(crate) fn guarded(mut self, check: EditGuard) -> Self {
         self.accept_edit = Some(check);
         self
     }
@@ -272,7 +274,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(check) = self.accept_edit else {
+        let Some(check) = &mut self.accept_edit else {
             return true;
         };
         let next = [
@@ -281,9 +283,9 @@ impl TextInput {
             &self.content[range.end..],
         ]
         .concat();
-        let safe = check(&next);
+        let safe = check(&self.content, range, text);
         self.refused_edit = safe.is_none();
-        let Some(safe) = safe else {
+        let Some((safe, caret)) = safe else {
             cx.notify();
             return false;
         };
@@ -293,7 +295,7 @@ impl TextInput {
         // Install only the sanitized document. The proposed bytes never
         // reach the rendered text, selection, history or accessibility tree.
         self.remember_stage_edit();
-        self.selected_range = safe.len()..safe.len();
+        self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
         self.content = safe.into();
@@ -414,6 +416,9 @@ impl TextInput {
     }
 
     fn visible_lines(&self) -> usize {
+        if self.accept_edit.is_some() {
+            return 5;
+        }
         if self.path_focus.is_some() {
             return 1;
         }
@@ -1301,12 +1306,12 @@ impl Element for TextElement {
                 col += cells;
             }
             let active = starts.partition_point(|&p| p <= cursor).saturating_sub(1);
-            let first = active.saturating_sub(4);
+            let first = active.saturating_sub(input.visible_lines() - 1);
             let lines = starts
                 .iter()
                 .enumerate()
                 .skip(first)
-                .take(5)
+                .take(input.visible_lines())
                 .map(|(n, &at)| {
                     let end = starts.get(n + 1).copied().unwrap_or(content.len());
                     (
@@ -1455,8 +1460,15 @@ impl Element for TextElement {
                 )
             });
             let caret = (active && input.selected_range.is_empty()).then(|| {
+                let gap = if content.is_empty()
+                    && matches!(input.stage, Some(StageInk::WebAddress | StageInk::PageName))
+                {
+                    px(4.)
+                } else {
+                    px(0.)
+                };
                 fill(
-                    Bounds::new(point(x + cursor_pos, top), size(px(2.), height)),
+                    Bounds::new(point(x + cursor_pos - gap, top), size(px(2.), height)),
                     rgb(input.theme.accent),
                 )
             });
@@ -1548,9 +1560,11 @@ impl Render for TextInput {
         if (self.names_file || web) && self.path_focus.is_none() {
             self.names_file(window, cx);
         }
-        let address = (web && !self.focus_handle.is_focused(window) && !self.is_composing())
-            .then(|| address_parts(&self.content))
-            .flatten();
+        let address = web.then(|| address_parts(&self.content)).flatten();
+        // Keep the footer stationary between pointer down (blur) and click.
+        let has_address = address.is_some();
+        let address =
+            address.filter(|_| !self.focus_handle.is_focused(window) && !self.is_composing());
         let show_address = address.is_some();
         let summary = (self.names_file
             && self.path_focus.is_some()
@@ -1666,7 +1680,6 @@ impl Render for TextInput {
                         "DejaVu Sans Mono"
                     })
                     .text_size(px(metrics::CAPTION))
-                    .line_height(px(18.))
                     .h(px(112.))
                     .bg(rgb(theme.panel))
                     .border_color(gpui::transparent_black())
@@ -1707,7 +1720,7 @@ impl Render for TextInput {
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })
-            .line_height(px(20.))
+            .line_height(px(if self.accept_edit.is_some() { 18. } else { 20. }))
             .when_some(self.stage_number, |el, size| {
                 let digits = self.content.chars().count().max(1) as f32;
                 let font = (130. / digits).clamp(15., size);
@@ -1724,27 +1737,32 @@ impl Render for TextInput {
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })
+            .when(has_address, |input| input.h(px(68.)))
             .when_some(address, |input, (host, path)| {
-                input
-                    .h(px(68.))
-                    .debug_selector(|| "web-address-summary".into())
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().truncate().text_color(rgb(theme.muted)).child(host))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(metrics::HEADING))
-                                    .line_height(px(26.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(path),
-                            ),
-                    )
+                input.debug_selector(|| "web-address-summary".into()).child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_color(rgb(theme.muted))
+                                .child(host),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_size(px(metrics::HEADING))
+                                .line_height(px(26.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(path),
+                        ),
+                )
             })
             .when_else(
                 summary.is_some(),

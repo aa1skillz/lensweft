@@ -288,7 +288,7 @@ impl Studio {
                 .text_color(rgb(tone.ink))
                 .child(icon.glyph(tone.ink))
                 .child(div().min_w_0().truncate().child(value.clone()))
-                .child("⌄");
+                .child(Icon::Expanded.glyph(tone.ink));
             return Some(
                 field_anatomy::row()
                     .mt(px(10.))
@@ -428,7 +428,7 @@ impl Studio {
                 .p_0()
                 .border_0()
                 .bg(gpui::transparent_black())
-                .child("⌄");
+                .child(Icon::Expanded.glyph(theme.muted));
             let owner = cx.entity().downgrade();
             let change = owner.clone();
             return Some(

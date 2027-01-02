@@ -375,15 +375,15 @@ fn the_tip_says_when_a_step_with_a_result_does_not_run() {
     use library::RunSupport::{EditOnly, Runs, ValueRefused};
     let of = |named, mark| tip("Send mail", "Reply", named, mark, Locale::En);
     assert_eq!(of(Some(Runs), None), "Send mail\nReply");
-    assert_eq!(of(Some(EditOnly), None), "Send mail\nReply\nEdit only");
+    assert_eq!(of(Some(EditOnly), None), "Send mail\nReply\nCannot run yet");
     assert_eq!(
         of(Some(ValueRefused), Some("Refused")),
         "Send mail\nReply\nCannot run as set\nRefused"
     );
     // Without a result the second line is that word already.
     assert_eq!(
-        tip("Send mail", "Edit only", None, None, Locale::En),
-        "Send mail\nEdit only"
+        tip("Send mail", "Cannot run yet", None, None, Locale::En),
+        "Send mail\nCannot run yet"
     );
 }
 
@@ -437,7 +437,7 @@ fn a_card_with_a_result_that_does_not_run_says_so_in_its_tip(cx: &mut TestAppCon
             .collect();
         assert!(
             tips.iter().any(|tip| tip.contains("Found order")
-                && tip.ends_with("Edit only\nTo fix before it can run")),
+                && tip.ends_with("Cannot run yet\nTo fix before it can run")),
             "{tips:?}"
         );
     });
