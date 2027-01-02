@@ -1078,7 +1078,13 @@ impl Studio {
                                             },
                                             |row| row.child(library::check(theme, chosen)),
                                         )
-                                        .child(div().truncate().child(words))
+                                        .child(div().truncate().child(
+                                            if grid && kind == Scalar::Boolean {
+                                                say(self.locale, "Yes / No", "Có / Không")
+                                            } else {
+                                                words
+                                            },
+                                        ))
                                         .role(Role::MenuItemRadio)
                                         .aria_label(words)
                                         .aria_toggled(toggled(chosen))

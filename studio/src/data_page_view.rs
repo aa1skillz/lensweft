@@ -211,7 +211,7 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let words = say(locale, "Manage data…", "Quản lý dữ liệu…");
         let manage = parts
-            .button("data-manage", Button::Quiet, words, Some(Icon::Settings))
+            .button("data-manage", Button::Icon, words, Some(Icon::Settings))
             .debug_selector(|| "data-manage".into())
             .tooltip(commands::tip(theme, words))
             .flex_none()
@@ -693,16 +693,16 @@ impl Studio {
         let root = div()
             .flex()
             .flex_col()
-            .ml(px(38.))
+            .ml(px(26.))
             .border_l_1()
             .border_color(rgb(theme.border))
-            .pl_3();
+            .pl_2();
         let sample = |Sample { name, ty, value }: Sample| {
             let tile = variables::type_tile(ty);
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .h(px(30.))
                 .pr_2()
                 .child(tile.icon.glyph(theme.tone(tile.family).ink).size(px(15.)))
@@ -711,7 +711,6 @@ impl Studio {
                     row.child(
                         div()
                             .min_w_0()
-                            .w(px(80.))
                             .max_w(relative(0.48))
                             .text_right()
                             .truncate()
@@ -777,6 +776,12 @@ impl Studio {
                 })
             }
             Some((_, Value::Record(_) | Value::Table(_))) => None,
+            _ if variable.ty == Scalar::FilePath => self.data_last_value(&id).map(|path| {
+                path.rsplit(['/', '\\'])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&path)
+                    .to_owned()
+            }),
             _ => self.data_last_value(&id),
         };
         // The rows are of a run from before a change.
@@ -882,7 +887,17 @@ impl Studio {
                         name.debug_selector(|| "data-title".into())
                             .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .child(variable.name.clone()),
+                    .child(if !opened && variable.name.chars().count() > 27 {
+                        let head: String = variable.name.chars().take(10).collect();
+                        let tail: String = variable
+                            .name
+                            .chars()
+                            .skip(variable.name.chars().count() - 7)
+                            .collect();
+                        format!("{head}…{tail}")
+                    } else {
+                        variable.name.clone()
+                    }),
             )
             .when(before, |line| {
                 line.child(
