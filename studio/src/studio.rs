@@ -4876,7 +4876,7 @@ impl Studio {
                 between_rows: false,
             }
         };
-        let connectors = Self::graph_paths(graph, orientation, z, ink, &far);
+        let connectors = Self::graph_paths(graph, orientation, z, ink, far);
         let folds = graph.folds.clone();
         let frames = graph
             .frames

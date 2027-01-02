@@ -71,6 +71,7 @@ impl Studio {
             let source = layout.borrow_owner();
             let folds = &layout.borrow_dependent().folds;
             if source.pin.matches_draft(&self.document_session, draft)
+                && source.snapshot.document().id() == draft.document().id()
                 && source.locale == self.locale
                 && source.rows == rows
                 && source.lane == lane
@@ -365,24 +366,9 @@ impl Studio {
             let from = self.scroll.offset();
             let x = (from.x + delta.y).clamp(-most.x, px(0.));
             self.scroll.set_offset(point(x, from.y));
-        } else if !event.modifiers.modified()
-            && delta.x == px(0.)
-            && most.y > px(0.)
-            && self
-                .document
-                .editable()
-                .is_some_and(|draft| draft.view == View::Flowchart)
-        {
-            // Use the same camera notification as horizontal motion. A native
-            // scroll confined to the nested view can replay stale card bounds.
-            let from = self.scroll.offset();
-            let y = (from.y + delta.y).clamp(-most.y, px(0.));
-            self.scroll.set_offset(point(from.x, y));
-        } else {
-            return;
+            cx.stop_propagation();
+            cx.notify();
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     pub(in super::super) fn sideways_bar(&self, cx: &Context<Self>) -> gpui::Div {
@@ -568,7 +554,10 @@ mod tests {
     #[gpui::test]
     fn the_plain_wheel_still_goes_down_a_tall_flowchart(cx: &mut TestAppContext) {
         let (studio, cx) = open(cx, false);
-        let before = studio.read_with(cx, |s, _| s.scroll.offset());
+        let before = studio.read_with(cx, |s, _| {
+            assert!(s.scroll.max_offset().y > px(1000.), "tall graph mounted");
+            s.scroll.offset()
+        });
         wheel(&studio, cx, Modifiers::default());
         let after = studio.read_with(cx, |s, _| s.scroll.offset());
         assert_eq!(after.x, before.x);
