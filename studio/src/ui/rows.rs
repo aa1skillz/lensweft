@@ -8,8 +8,8 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable,
-    table::{Column, DataTable as KitTable, TableDelegate, TableState},
+    ActiveTheme, FocusableExt as _, Sizable,
+    table::{Column, ColumnSort, DataTable as KitTable, TableDelegate, TableState},
 };
 use lensweft_runtime::{
     csv::DataTable,
@@ -33,6 +33,7 @@ const MARK: f32 = 7.;
 const TWO_LINES: f32 = 46.;
 
 /// Where the cells are. A large table is never copied for the screen.
+#[derive(Clone)]
 pub enum Cells {
     Table(Arc<DataTable>),
     /// The table at this place in the results of a run.
@@ -70,8 +71,22 @@ impl Cells {
     fn whole_numbers(&self) -> Vec<bool> {
         let columns = self.table().into_iter().flat_map(DataTable::columns);
         columns
-            .map(|column| column.ty == lensweft_editor::Scalar::Integer)
+            .enumerate()
+            .map(|(at, column)| {
+                column.ty == lensweft_editor::Scalar::Integer && self.whole_column(at)
+            })
             .collect()
+    }
+
+    // A decimal point can be the grouping mark in the reader's language.
+    // Never mix grouped integers and verbatim decimals in the same column.
+    fn whole_column(&self, at: usize) -> bool {
+        (0..self.count()).all(|row| {
+            self.row(row).get(at).is_some_and(|cell| {
+                let digits = cell.strip_prefix('-').unwrap_or(cell);
+                !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+            })
+        })
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -93,10 +108,16 @@ impl Cells {
 }
 
 struct Grid {
+    // Only the current final output has a reader. Preview cells never enter clipboard code.
+    reader: Option<Arc<dyn crate::studio::table_view::Source>>,
+    sorting: Option<Task<()>>,
     cells: Cells,
     /// Places in the table, or every row of it.
     rows: Option<Vec<usize>>,
     widths: Vec<f32>,
+    fitted: Option<i32>,
+    measure: Option<(usize, f32)>,
+    natural: Vec<f32>,
     names: Vec<SharedString>,
     /// Columns with nothing but numbers.
     numbers: Vec<bool>,
@@ -259,6 +280,9 @@ impl Grid {
             *longest += *longest / 3;
         }
         Self {
+            fitted: None,
+            measure: None,
+            natural: longest.iter().copied().map(width).collect(),
             widths: longest.into_iter().map(width).collect(),
             numbers: number_columns(names.len(), measured)
                 .into_iter()
@@ -266,6 +290,8 @@ impl Grid {
                 .map(|(at, looks)| looks || counts.get(at) == Some(&true))
                 .collect(),
             counts,
+            reader: None,
+            sorting: None,
             origins: Vec::new(),
             names,
             cells,
@@ -332,11 +358,53 @@ impl TableDelegate for Grid {
         };
         let column = Column::new(format!("column-{at}"), self.names[at].clone());
         let column = column.width(px(self.widths[at]));
+        let column = if self.reader.is_some() {
+            column.sortable()
+        } else {
+            column
+        };
         if self.numbers[at] {
             column.text_right()
         } else {
             column
         }
+    }
+
+    fn perform_sort(
+        &mut self,
+        column: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        use crate::studio::table_view::{Order, ordered_indices};
+        let (Some(source), Some(col)) = (self.reader.clone(), column.checked_sub(1)) else {
+            return;
+        };
+        // Dropping the task detaches the obsolete answer from this grid.
+        self.sorting = None;
+        if sort == ColumnSort::Default {
+            self.rows = None;
+            cx.notify();
+            return;
+        }
+        let order = Order {
+            col,
+            descending: sort == ColumnSort::Descending,
+        };
+        let indices = cx.background_spawn(async move {
+            ordered_indices(source.as_ref(), order, &Default::default())
+        });
+        self.sorting = Some(cx.spawn(async move |this, cx| {
+            let rows = indices.await;
+            let _ = this.update(cx, |table, cx| {
+                table.clear_selection(cx);
+                let grid = table.delegate_mut();
+                grid.rows = Some(rows);
+                grid.sorting = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn render_header(
@@ -363,7 +431,16 @@ impl TableDelegate for Grid {
             .w_full()
             .min_w_0()
             .when(number, Styled::text_right)
-            .child(div().truncate().child(name))
+            .child(
+                div()
+                    .truncate()
+                    .child(if column > 0 && self.fitted.is_some() {
+                        let mark = if number { "#" } else { "Aa" };
+                        format!("{mark}  {name}")
+                    } else {
+                        name.to_string()
+                    }),
+            )
             .children(origin.map(|origin| {
                 div()
                     .truncate()
@@ -395,7 +472,29 @@ impl TableDelegate for Grid {
     ) -> impl IntoElement {
         let cell = match column.checked_sub(1) {
             None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
-            Some(at) => cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning),
+            Some(at) => {
+                let value = cell_text(&self.shown(row, at), self.numbers[at], cx.theme().warning);
+                if let Some((_, max)) = self.measure.filter(|(i, _)| *i == at) {
+                    let ratio = self.raw(row, at).parse::<f32>().unwrap_or_default() / max;
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .h_full()
+                                .w(relative(ratio))
+                                .bg(rgb(super::shown_theme(cx)
+                                    .unwrap_or(crate::style::Theme::LIGHT)
+                                    .tone(crate::style::Family::Table)
+                                    .fill)),
+                        )
+                        .child(value)
+                } else {
+                    value
+                }
+            }
         };
         #[cfg(test)]
         let cell = cell.debug_selector(move || format!("result-row-cell-{row}-{column}"));
@@ -422,14 +521,40 @@ pub struct RowsView {
 
 #[derive(IntoElement)]
 struct ResultGrid {
+    room: f32,
     table: Entity<TableState<Grid>>,
     view: Div,
 }
 
 impl RenderOnce for ResultGrid {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.table
-            .update(cx, |table, _| table.col_selectable = true);
+        self.table.update(cx, |table, cx| {
+            table.col_selectable = true;
+            let grid = table.delegate_mut();
+            let room = self.room.floor() as i32;
+            if grid.fitted != Some(room) {
+                grid.fitted = Some(room);
+                let minimum = grid
+                    .natural
+                    .iter()
+                    .zip(&grid.names)
+                    .map(|(w, n)| w.max(n.chars().count() as f32 * 8. + 66.))
+                    .collect::<Vec<_>>();
+                let minimum = if minimum.iter().sum::<f32>() + NUMBER > self.room
+                    && grid.natural.iter().sum::<f32>() + NUMBER <= self.room
+                {
+                    &grid.natural
+                } else {
+                    &minimum
+                };
+                let extra = ((self.room - NUMBER - 12. - minimum.iter().sum::<f32>())
+                    / minimum.len().max(1) as f32)
+                    .max(0.)
+                    .floor();
+                grid.widths = minimum.iter().map(|w| w + extra).collect();
+                table.refresh(cx);
+            }
+        });
         self.view
     }
 }
@@ -467,6 +592,72 @@ impl RowsView {
             two_lines: false,
             locale,
         }
+    }
+
+    pub(crate) fn enable_result(
+        &self,
+        source: Arc<dyn crate::studio::table_view::Source>,
+        measure: Option<usize>,
+        cx: &mut App,
+    ) {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            grid.reader = Some(source);
+            // This comes only from a verified, complete filter preview.
+            if let Some(at) = measure
+                && grid.cells.whole_column(at)
+            {
+                grid.counts.resize(grid.names.len(), false);
+                grid.counts[at] = true;
+            }
+            grid.measure = measure.and_then(|at| {
+                let mut max = 0f32;
+                for row in 0..grid.cells.count() {
+                    let n = grid.raw(row, at).parse::<f32>().ok()?;
+                    if !n.is_finite() || n < 0. {
+                        return None;
+                    }
+                    max = max.max(n);
+                }
+                (max > 0.).then_some((at, max))
+            });
+            table.sortable = true;
+            table.cell_selectable = true;
+            table.row_header = false;
+            table.refresh(cx);
+        });
+    }
+
+    /// Kit owns the selection. Only the existing bounded writer can publish its text.
+    pub(crate) fn copy_range(&self, cx: &App) -> Option<std::io::Result<(String, usize)>> {
+        use crate::studio::table_view::{Index, RangeSelection, copy_selection};
+        let table = self.table.read(cx);
+        let grid = table.delegate();
+        let source = grid.reader.as_ref().filter(|reader| reader.allows_copy())?;
+        let (rows, cols) = table.selected_cells()?;
+        let start = cols.start.max(1);
+        if rows.is_empty()
+            || start >= cols.end
+            || rows.end > source.row_count()
+            || cols.end > source.column_count() + 1
+        {
+            return None;
+        }
+        let selection = RangeSelection {
+            anchor: Index {
+                row: rows.start,
+                col: start - 1,
+            },
+            active: Index {
+                row: rows.end - 1,
+                col: cols.end - 2,
+            },
+        };
+        Some(copy_selection(
+            source.as_ref(),
+            grid.rows.as_deref().unwrap_or_default(),
+            selection,
+        ))
     }
 
     /// Says under the name of each column which table it is from.
@@ -524,6 +715,43 @@ impl RowsView {
     }
 
     /// The head of a list, which has one column and no name of its own.
+    pub(crate) fn replace_check(&self, cells: Cells, cx: &mut App) {
+        self.table.update(cx, |table, cx| {
+            let grid = table.delegate_mut();
+            grid.names = cells
+                .names()
+                .into_iter()
+                .map(|n| one_line(n).into())
+                .collect();
+            grid.cells = cells;
+            table.refresh(cx);
+        });
+    }
+
+    pub(crate) fn visible_count(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().rows_count(cx)
+    }
+    pub(crate) fn sorted(&self, cx: &App) -> bool {
+        self.table.read(cx).delegate().rows.is_some()
+    }
+    pub(crate) fn snapshot(
+        &self,
+        cx: &App,
+    ) -> (
+        Vec<String>,
+        impl ExactSizeIterator<Item = Vec<String>> + Send + use<>,
+    ) {
+        let grid = self.table.read(cx).delegate();
+        let cells = grid.cells.clone();
+        let order = grid.rows.clone();
+        let names = cells.names().into_iter().map(str::to_owned).collect();
+        (
+            names,
+            (0..grid.rows_count(cx))
+                .map(move |row| cells.row(order.as_ref().map_or(row, |v| v[row])).to_vec()),
+        )
+    }
+
     pub(crate) fn rename(&self, name: &str, cx: &mut App) {
         self.table.update(cx, |table, cx| {
             let grid = table.delegate_mut();
@@ -550,8 +778,9 @@ impl RowsView {
     }
 
     /// Result readers can use the Kit's column selection keys to reveal offscreen cells.
-    pub(crate) fn result_view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+    pub(crate) fn result_view(&self, name: &str, room: f32, cx: &App) -> impl IntoElement + use<> {
         ResultGrid {
+            room,
             table: self.table.clone(),
             view: self.view_with_border(name, false, cx),
         }
@@ -566,6 +795,7 @@ impl RowsView {
         let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
             .bordered(bordered)
+            .focus_ring(bordered)
             .accessibility_label(name.to_owned())
             .when(self.two_lines, |table| {
                 table.header_row_height(px(TWO_LINES))
@@ -611,7 +841,49 @@ impl RowsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Locale, cell_words, is_number, number_columns, outer_spaces};
+    use super::{Cells, Grid, Locale, cell_words, is_number, number_columns, outer_spaces};
+
+    #[test]
+    fn distinct_plain_numbers_remain_distinct_in_both_languages() {
+        for locale in [Locale::En, Locale::Vi] {
+            for decimals in [false, true] {
+                let rows = (-2000..=2000)
+                    .map(|n: i32| {
+                        let value = if decimals && n % 2 != 0 {
+                            format!("{:.3}", f64::from(n) / 1000.)
+                        } else {
+                            n.to_string()
+                        };
+                        vec![value]
+                    })
+                    .collect();
+                let cells = Cells::Few {
+                    names: vec!["Amount".into()],
+                    rows,
+                };
+                let mut grid = Grid::new(cells, None, locale);
+                grid.counts = vec![grid.cells.whole_column(0)];
+                let distinct: std::collections::HashSet<_> = (0..grid.cells.count())
+                    .map(|row| grid.shown(row, 0))
+                    .collect();
+                assert_eq!(distinct.len(), grid.cells.count());
+            }
+            for other in ["1.250", "1,250", "1251", "code", "-1.250", "1 250"] {
+                let cells = Cells::Few {
+                    names: vec!["Amount".into()],
+                    rows: vec![vec!["1250".into()], vec![other.into()]],
+                };
+                let mut grid = Grid::new(cells, None, locale);
+                grid.measure = Some((0, 1251.));
+                grid.counts = vec![grid.cells.whole_column(0)];
+                assert_ne!(grid.shown(0, 0), grid.shown(1, 0));
+                if other != "1251" {
+                    assert_eq!(grid.shown(0, 0), "1250");
+                    assert_eq!(grid.shown(1, 0), other);
+                }
+            }
+        }
+    }
 
     #[test]
     fn shortened_cells_are_marked_visually_and_for_accessibility() {

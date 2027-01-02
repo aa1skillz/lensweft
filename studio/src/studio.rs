@@ -291,7 +291,7 @@ mod steps_place;
 #[path = "steps_projection.rs"]
 mod steps_projection;
 #[path = "ui/table_view.rs"]
-mod table_view;
+pub(crate) mod table_view;
 #[path = "tabular_authoring.rs"]
 mod tabular_authoring;
 #[path = "typed_json_binding.rs"]
@@ -2667,6 +2667,9 @@ impl Studio {
                 }
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
+            if let Phase::Bindings(form) = &picker.phase {
+                form.navigated(window, cx);
+            }
             if picker.searching() {
                 let results = picker.search_results(cx);
                 if let Some(index) = results
@@ -2851,12 +2854,8 @@ impl Studio {
                             .min_w_0()
                             .min_h_0()
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(match &self.document {
+                                div().flex().flex_1().min_w_0().min_h_0().child(
+                                    match &self.document {
                                         Document::Editable(_) => div()
                                             .relative()
                                             .flex()
@@ -2875,15 +2874,8 @@ impl Studio {
                                                 cx,
                                             )
                                             .into_any_element(),
-                                    })
-                                    .when(right, |body| {
-                                        body.child(TabPlace::Beside.wrap(self.panel_view(
-                                            Panel::Properties,
-                                            shell,
-                                            theme,
-                                            cx,
-                                        )))
-                                    }),
+                                    },
+                                ),
                             )
                             .children(self.results_dock(shell, theme, cx).map(|dock| {
                                 // It ends where the panel above it ends.
@@ -2891,6 +2883,14 @@ impl Studio {
                                 TabPlace::Below.wrap(div().flex_none().mx(edge).child(dock))
                             })),
                     )
+                    .when(right, |body| {
+                        body.child(TabPlace::Beside.wrap(self.panel_view(
+                            Panel::Properties,
+                            shell,
+                            theme,
+                            cx,
+                        )))
+                    })
                     .children(self.closed_panel_toggles(layout, theme, cx))
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
@@ -6011,7 +6011,7 @@ impl Studio {
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, height, locale, theme, cx))
+                    form.child(self.binding_fields(bindings, height, window, locale, theme, cx))
                 }
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
@@ -6039,7 +6039,14 @@ impl Studio {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI))),
                         )
-                        .child(self.log_insert_controls(form, theme, cx)),
+                        .child(
+                            div()
+                                .pl_3()
+                                .border_l_2()
+                                .border_color(rgb(theme.border))
+                                .text_size(px(metrics::TITLE))
+                                .child(self.log_insert_controls(form, theme, cx)),
+                        ),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
@@ -6068,6 +6075,7 @@ impl Studio {
                     .children(self.discard_button(picker, theme, cx))
                     .child(
                         crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                            .when(hosted, |el| el.border_0())
                             .debug_selector(move || {
                                 let id = if asked { "form-keep" } else { "cancel-insert" };
                                 id.into()

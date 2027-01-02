@@ -331,7 +331,7 @@ impl Studio {
         let rows = active.progress.lines.len() + usize::from(active.progress.more > 0);
         let note = panel.execution_status(self)?.detail(self.locale).is_some();
         let height = crate::workbench::m::RESULTS_BAR as f32
-            + rows as f32 * metrics::ROW_COMPACT
+            + rows as f32 * 32.
             + if note { 28. } else { 0. }
             + 8.;
         Some((height as i32).max(120))
@@ -793,11 +793,9 @@ impl Studio {
                 Stage::Done => Icon::Check.glyph(theme.success).into_any_element(),
                 Stage::Now => Icon::Start.glyph(theme.accent).into_any_element(),
                 Stage::Failed => Icon::Warning.glyph(theme.warning).into_any_element(),
-                Stage::Waiting | Stage::NotNeeded | Stage::Unknown => div()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(line.number.to_string())
-                    .into_any_element(),
+                Stage::Waiting => Icon::Clock.glyph(theme.muted).into_any_element(),
+                Stage::NotNeeded => Icon::Branch.glyph(theme.muted).into_any_element(),
+                Stage::Unknown => Icon::Warning.glyph(theme.warning).into_any_element(),
             };
             let said = words.clone().filter(|_| stage != Stage::NotNeeded);
             let mut name = format!("{}. {}. {}", line.number, line.title, stage.label(locale));
@@ -821,7 +819,7 @@ impl Studio {
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .h(px(metrics::ROW_COMPACT))
+                .h(px(32.))
                 .px_2()
                 .pl(px(8. + 12. * depth.min(6) as f32))
                 .rounded(px(metrics::CONTROL_RADIUS))

@@ -42,7 +42,16 @@ impl Studio {
         let form = form.filter(|_| Self::has_the_old_sheet());
         let uses = binding_lens::fields_with_uses(draft).map(Cmd::WhereUsed);
         let about = file_form::describes_action(draft).then_some(Cmd::AboutStep);
-        form.into_iter().chain(uses).chain(about).collect()
+        let edits = (!Self::has_the_old_sheet() && draft.action_target().is_some()).then_some([
+            Cmd::RenameStep,
+            Cmd::Duplicate,
+            Cmd::Delete,
+        ]);
+        form.into_iter()
+            .chain(uses)
+            .chain(about)
+            .chain(edits.into_iter().flatten())
+            .collect()
     }
 
     pub(super) fn step_menu_words(&self, cmd: Cmd) -> Option<SharedString> {
