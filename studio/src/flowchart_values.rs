@@ -266,7 +266,7 @@ impl Face {
                     .text_ellipsis_middle()
                     .when_some(line.chip, |v, family| {
                         let tone = theme.tone(family);
-                        v.rounded(px(5. * zoom))
+                        v.rounded(px(metrics::CHIP_RADIUS * zoom))
                             .px(px(6. * zoom))
                             .bg(rgb(tone.fill))
                             .text_color(rgb(tone.ink))

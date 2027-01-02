@@ -4581,6 +4581,7 @@ impl Studio {
                         .when_some(evidence.time.as_ref(), |header, time| {
                             header.child(
                                 div()
+                                    .debug_selector(|| format!("flowchart-time-{}", id.as_str()))
                                     .ml_auto()
                                     .flex_none()
                                     .text_size(px(flowchart_paint::caption_size(11., zoom)))

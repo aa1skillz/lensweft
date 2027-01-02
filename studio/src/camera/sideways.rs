@@ -158,7 +158,7 @@ impl Studio {
                 .debug_selector(move || key.into())
                 .h(height)
                 .px(px(9.))
-                .text_size(px(13.))
+                .text_size(px(metrics::BODY))
                 .on_click(cx.listener(move |s, _, w, c| s.turn_canvas(direction, w, c)))
         })
     }

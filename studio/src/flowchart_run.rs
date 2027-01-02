@@ -102,7 +102,7 @@ impl Studio {
                         .bg(rgb(theme.node))
                         .px(px(8.))
                         .h(px(24.))
-                        .text_size(px(12.))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
                         .child(
                             div()
