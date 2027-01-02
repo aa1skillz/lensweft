@@ -173,11 +173,7 @@ impl Studio {
             && check.group != 0
         {
             let rows = row_words(check.counts()[0], self.locale);
-            let label = format!(
-                "{}, {}",
-                say("Copy whole table", "Sao chép toàn bộ bảng"),
-                rows
-            );
+            let label = format!("{}, {}", say("Copy whole table", "Sao chép cả bảng"), rows);
             entries.push(
                 Entry::new("copy-all-input", label, |s, _, c| {
                     if s.in_memory.is_none()
@@ -198,11 +194,7 @@ impl Studio {
             && let Value::Table(t) = &results.report.outputs[at].1
         {
             let rows = row_words(t.rows().len(), self.locale);
-            let label = format!(
-                "{}, {}",
-                say("Copy whole table", "Sao chép toàn bộ bảng"),
-                rows
-            );
+            let label = format!("{}, {}", say("Copy whole table", "Sao chép cả bảng"), rows);
             entries.push(
                 Entry::new("copy-all-output", label, |s, _, c| s.copy_open_result(c))
                     .icon(Icon::ClipboardWrite),
@@ -236,7 +228,7 @@ impl Studio {
                 csv.push(
                     Entry::new(
                         "run-export-save",
-                        say("Save whole table as CSV…", "Lưu toàn bộ bảng thành CSV…"),
+                        say("Save whole table as CSV…", "Lưu cả bảng (CSV)…"),
                         |s, w, c| s.save_whole_table(w, c),
                     )
                     .icon(Icon::Table)
@@ -250,7 +242,7 @@ impl Studio {
                     "run-export-save"
                 },
                 if both {
-                    say("Save this view as CSV…", "Lưu phần đang xem thành CSV…")
+                    say("Save this view as CSV…", "Lưu phần đang xem (CSV)…")
                 } else {
                     say("Save as CSV…", "Lưu thành CSV…")
                 },
@@ -301,7 +293,7 @@ impl Studio {
             {
                 format!(
                     "{}, {}",
-                    say("Copy whole table", "Sao chép toàn bộ bảng"),
+                    say("Copy whole table", "Sao chép cả bảng"),
                     row_words(t.rows().len(), self.locale)
                 )
             } else {
@@ -477,7 +469,7 @@ impl Studio {
                             .when_some(on, |row, on| row.aria_toggled(toggled(on)))
                             .when_some(more.clone(), |row, more| row.aria_description(more))
                             .track_focus(&self.sheet.entries[at])
-                            .min_h(px(30.))
+                            .min_h(px(if more.is_some() { 46. } else { 30. }))
                             .py(px(4.))
                             .px_2()
                             .gap_2()
@@ -525,7 +517,7 @@ impl Studio {
                 .role(Role::Menu)
                 .aria_label(words)
                 .key_context("SheetMenu")
-                .w(px(272.))
+                .w(px(320.))
                 .p_1()
                 .flex()
                 .flex_col()
