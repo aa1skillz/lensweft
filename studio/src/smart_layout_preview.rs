@@ -2804,8 +2804,11 @@ mod tests {
             c.notify();
         });
         draw(visual);
-        let disabled = preview_row(visual);
-        visual.simulate_click(disabled, Default::default());
+        visual.simulate_keystrokes("ctrl-k");
+        draw(visual);
+        visual.simulate_input("view.layout-preview");
+        draw(visual);
+        assert!(visual.debug_bounds("command-active").is_none());
         draw(visual);
         visual.simulate_keystrokes("enter");
         draw(visual);

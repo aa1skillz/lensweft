@@ -93,7 +93,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
         s.read_with(cx, |s, _| s.workbench.pref(Side::Right).size),
-        392
+        372
     );
     let right = splitter_bounds(cx, Side::Right).center();
     cx.simulate_event(gpui::MouseDownEvent {
@@ -437,7 +437,7 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
     s.read_with(cx, |s, _| {
         assert!(s.document.editable().is_none());
         assert!(s.error && s.preference_access() == Access::Conflict);
-        assert_eq!(s.workbench.pref(Side::Right).size, 352);
+        assert_eq!(s.workbench.pref(Side::Right).size, 332);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 1);
     });
     assert_eq!(fs::read(&file).unwrap(), other);

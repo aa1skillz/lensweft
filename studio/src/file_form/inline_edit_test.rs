@@ -126,7 +126,7 @@ fn control(cx: &mut VisualTestContext, slot: usize) -> gpui::Point<Pixels> {
 fn press_empty_canvas(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     let start = studio.read_with(cx, |s, _| s.scroll.bounds());
     cx.simulate_click(
-        start.bottom_left() + gpui::point(px(300.), px(-90.)),
+        start.bottom_left() + gpui::point(px(32.), px(-110.)),
         Default::default(),
     );
     cx.run_until_parked();

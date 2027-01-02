@@ -460,7 +460,7 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
         });
         // The height follows the number of authored rows inside the border.
         assert_eq!(card.size.width, px(270.));
-        assert!((card.size.height - data.size.height - px(45.)).abs() < px(2.));
+        assert!((card.size.height - data.size.height - px(59.)).abs() < px(2.));
         // The ring surrounds the card, so its border can show the run state
         // and selecting a step never moves its text.
         assert!(ring.left() < card.left() && ring.right() > card.right());

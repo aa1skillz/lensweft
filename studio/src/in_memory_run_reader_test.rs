@@ -47,7 +47,7 @@ fn long_outputs_are_there_in_full_and_scroll_with_the_keyboard(app: &mut TestApp
     let long_text = format!("đầu tiên\n{}cuối cùng", "Đơn hàng số 2026 ".repeat(200));
     let long_json = format!(
         "[{}\"json_tail\"]",
-        (0..70)
+        (0..180)
             .map(|i| format!("{{\"row\":{i}}},"))
             .collect::<String>()
     );
