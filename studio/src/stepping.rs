@@ -28,7 +28,7 @@ const GO_ON: Msg = Msg::Source("Run on", "Chạy tiếp");
 const HIDDEN: Msg = Msg::Source("Hidden", "Đã ẩn");
 
 /// What is called like a secret is never shown, not even how long it is.
-fn is_secret(name: &str) -> bool {
+pub(in crate::studio) fn is_secret(name: &str) -> bool {
     let mut plain = name.to_lowercase();
     plain.retain(char::is_alphanumeric);
     [

@@ -98,7 +98,8 @@ impl Studio {
             && self.live_presentation.is_none()
             && self.test_panel.is_none()
             && self.debugger.is_none()
-            && (self.variables.is_none() || self.variables_over_workbench())
+            && (self.variables.as_ref().is_none_or(|v| v.overview.is_some())
+                || self.variables_over_workbench())
     }
 
     /// Settled before a screen measures itself.

@@ -12,7 +12,7 @@ pub(in crate::studio) struct Lit {
 }
 
 impl Lit {
-    /// "gives Orders" for a step that fills it, "uses Orders" for one that
+    /// "Makes Orders" for a step that fills it, "Uses Orders" for one that
     /// reads it, or none.
     /// A step that is folded speaks for the ones inside it.
     pub(in crate::studio) fn words(
@@ -28,9 +28,9 @@ impl Lit {
         }
         let any = |of| steps.iter().any(|step| within(step, of, folded));
         let verb = match (any(&self.gives), any(&self.uses)) {
-            (true, true) => ["gives and uses", "tạo và dùng"],
-            (true, false) => ["gives", "tạo"],
-            (false, true) => ["uses", "dùng"],
+            (true, true) => ["Makes and uses", "Tạo và dùng"],
+            (true, false) => ["Makes", "Tạo"],
+            (false, true) => ["Uses", "Dùng"],
             _ => return None,
         };
         let verb = locale.label(Msg::Source(verb[0], verb[1]));
@@ -46,8 +46,11 @@ impl Studio {
     /// Only what a person chose in the list lights its steps up, and only when
     /// there is a step to light.
     pub(in crate::studio) fn lit_data(&self, draft: &Draft) -> Option<Lit> {
-        let page = { self.data.0.as_deref() }.filter(|page| page.lit && self.data_shows())?;
-        let chosen = page.chosen.as_ref()?;
+        let page = { self.data.0.as_deref() }.filter(|_| self.data_shows())?;
+        let chosen = page
+            .hovered
+            .as_ref()
+            .or_else(|| page.chosen.as_ref().filter(|_| page.lit))?;
         let mut all = draft.document().variables().iter();
         let variable = all.find(|one| one.id == *chosen)?;
         let uses = uses(draft.document()).remove(chosen)?;

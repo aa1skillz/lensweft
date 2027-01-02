@@ -16,6 +16,11 @@ use lensweft_wait::StopSignal;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[path = "data_page_drop.rs"]
+mod drop_value;
+#[path = "data_page_sheet.rs"]
+mod sheet;
+pub(super) use sheet::Overview;
 #[path = "data_lit.rs"]
 mod lit;
 #[path = "data_name.rs"]
@@ -24,6 +29,9 @@ mod name;
 mod ports;
 #[path = "data_saved.rs"]
 pub(super) mod saved;
+#[path = "data_page_structure.rs"]
+mod structure;
+use structure::Structure;
 #[path = "data_page_view.rs"]
 mod view;
 pub(super) use view::type_words;
@@ -219,7 +227,12 @@ pub(super) fn readings(
     Some(days.map(CellCompare::Date).collect())
 }
 
-fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option<Facts> {
+fn facts(
+    table: &DataTable,
+    column: usize,
+    locale: Locale,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Facts> {
     let of = |compare| column_summary(table, column, compare, stopped).ok();
     let text = of(CellCompare::Text { ignore_case: false });
     // A few cells that do not fit are what the user wants to know about.
@@ -244,7 +257,7 @@ fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option
     let cell = |row: usize| {
         let cell = table.rows()[row].cells().get(column);
         let cell = cell.map_or("", |cell| cell.as_ref());
-        results::with_dots(cell, |cell| run_results::excerpt(cell, false))
+        results::with_dots(&safe_excerpt(cell, locale), str::to_owned)
     };
     Some(Facts {
         reading,
@@ -285,7 +298,17 @@ impl Drop for Look {
     }
 }
 
+const VIRTUAL_AT: usize = 40;
+
 struct Page {
+    visible: std::cell::RefCell<Option<Rc<view::Visible>>>,
+    long_list: gpui::ListState,
+    eligible: std::cell::RefCell<Option<drop_value::Eligible>>,
+    use_menu: bool,
+    use_focus: FocusHandle,
+    dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
+    structure: Structure,
+    folds: HashMap<Id, (Option<Id>, bool)>,
     pin: DraftPin,
     run: Option<RunIdentity>,
     locale: Locale,
@@ -308,6 +331,7 @@ struct Page {
     unused_head: FocusHandle,
     new: FocusHandle,
     manage: FocusHandle,
+    overview: FocusHandle,
     add_ports: [FocusHandle; 2],
     delete_port: FocusHandle,
     port_form: Option<ports::AddPort>,
@@ -324,6 +348,7 @@ struct Page {
     saved: Option<saved::SavedField>,
     /// The steps of the chosen one stand out, because a person chose it.
     lit: bool,
+    hovered: Option<Id>,
 }
 
 #[derive(Default)]
@@ -342,7 +367,6 @@ struct Bookmark {
 /// The parts of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
-    Tables,
     Asked,
     /// Given like the ones above, by the file.
     Config,
@@ -353,8 +377,7 @@ enum Part {
 }
 
 impl Part {
-    const ORDER: [Self; 6] = [
-        Self::Tables,
+    const ORDER: [Self; 5] = [
         Self::Asked,
         Self::Config,
         Self::Variables,
@@ -377,7 +400,6 @@ fn part(document: &WorkflowDocument, uses: &HashMap<&Id, Uses<'_>>, variable: &V
         (Scope::Input, _) => Part::Asked,
         (Scope::Output, _) => Part::Outputs,
         _ if !uses.contains_key(&variable.id) => Part::Unused,
-        (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
     }
 }
@@ -389,7 +411,9 @@ fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
         .into_iter()
         .take_while(|group| *group <= selected)
         .filter(|group| {
-            group.port().is_some() || rows[..=index].iter().any(|(part, _)| part == group)
+            group.port().is_some()
+                || *group == Part::Variables
+                || rows[..=index].iter().any(|(part, _)| part == group)
         })
         .count();
     index + headings
@@ -397,40 +421,72 @@ fn data_list_row(rows: &[Row<'_>], index: usize) -> usize {
 
 type Row<'a> = (Part, &'a Variable);
 
-/// The variables in the order of the list. The table that the steps end in
-/// leads: it is what most people come for.
+/// Locals follow their first writer, including nested steps. Ties keep declaration order.
 fn listed(draft: &Draft) -> Vec<Row<'_>> {
     let document = draft.document();
     let uses = uses(document);
-    let variables = document.variables();
-    let is_table = |id: &Id| {
-        variables
-            .iter()
-            .any(|one| one.id == *id && one.ty == Scalar::DataTable)
-    };
-    // The steps that make a table out of another one.
-    let makers: HashSet<&Id> = { uses.iter() }
-        .filter(|(id, _)| is_table(id))
-        .flat_map(|(_, uses)| uses.writers.iter().map(|node| node.id()))
-        .collect();
-    let goes_on = |variable: &Variable| {
-        uses.get(&variable.id).is_none_or(|uses| {
-            uses.writers.is_empty() || uses.readers.iter().any(|node| makers.contains(node.id()))
-        })
-    };
-    let mut all: Vec<_> = { variables.iter() }
+    let mut pending: Vec<_> = document.body().iter().rev().collect();
+    let mut ranks = HashMap::new();
+    while let Some(node) = pending.pop() {
+        ranks.insert(node.id(), ranks.len());
+        let arms: Vec<_> = node.arms().collect();
+        pending.extend(
+            arms.into_iter()
+                .rev()
+                .flat_map(|(_, nodes)| nodes.iter().rev()),
+        );
+    }
+    let mut all: Vec<_> = document
+        .variables()
+        .iter()
         .map(|variable| (part(document, &uses, variable), variable))
         .collect();
-    all.sort_by_key(|(part, variable)| (*part, *part == Part::Tables && goes_on(variable)));
+    all.sort_by_key(|(part, variable)| {
+        let rank = (*part == Part::Variables)
+            .then(|| {
+                uses.get(&variable.id)?
+                    .writers
+                    .first()
+                    .and_then(|n| ranks.get(n.id()).copied())
+            })
+            .flatten();
+        // A terminal table leads the tables that feed it, in writer order.
+        let terminal = variable.ty == Scalar::DataTable
+            && uses
+                .get(&variable.id)
+                .is_some_and(|refs| !refs.writers.is_empty() && refs.readers.is_empty());
+        (*part, *part == Part::Variables && !terminal, rank)
+    });
     all
 }
 
-/// The ones whose name has what is typed in the search field.
-fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<Row<'a>> {
-    let asked = find.read(cx).value().trim().to_lowercase();
-    let mut all = listed(draft);
-    all.retain(|(_, one)| asked.is_empty() || one.name.to_lowercase().contains(&asked));
-    all
+/// Search retained column names as well as declarations, without reopening source files.
+fn found<'a>(draft: &'a Draft, page: &Page, cx: &App) -> Vec<Row<'a>> {
+    let asked = page.find.read(cx).value().trim().to_lowercase();
+    let vars = draft.document().variables();
+    page.structure
+        .order
+        .iter()
+        .filter_map(|&(part, i)| {
+            let one = vars.get(i)?;
+            let visible = if asked.is_empty() {
+                page.structure
+                    .parents
+                    .get(&one.id)
+                    .is_none_or(|parent| page.loop_open(parent, draft))
+            } else {
+                one.name.to_lowercase().contains(&asked)
+                    || page.column_hit(&one.id, &asked)
+                    || page.structure.loops.get(&one.id).is_some_and(|row| {
+                        row.fields.iter().any(|field| {
+                            vars.iter()
+                                .any(|v| &v.id == field && v.name.to_lowercase().contains(&asked))
+                        })
+                    })
+            };
+            visible.then_some((part, one))
+        })
+        .collect()
 }
 
 impl Page {
@@ -441,7 +497,7 @@ impl Page {
 
     /// The rows that stand in the list now.
     fn rows_in_sight<'a>(&self, draft: &'a Draft, cx: &App) -> Vec<Row<'a>> {
-        let mut rows = found(draft, &self.find, cx);
+        let mut rows = found(draft, self, cx);
         if !self.shows_unused(cx) {
             rows.retain(|(part, _)| *part != Part::Unused);
         }
@@ -452,9 +508,19 @@ impl Page {
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
     let label = locale.label(Msg::Source("Find data", "Tìm dữ liệu"));
     let field = cx.new(|cx| {
-        TextInput::single_line(theme, "", label, cx)
-            .with_value(text)
-            .for_a_search(36.)
+        let mut field = TextInput::single_line(
+            Theme {
+                panel: theme.hover,
+                ..theme
+            },
+            "",
+            label,
+            cx,
+        )
+        .with_value(text)
+        .for_a_search(36.);
+        field.stage_ink(crate::input::StageInk::Plain);
+        field
     });
     let watch = cx.observe(&field, |_, _, cx| cx.notify());
     (field, watch)
@@ -473,7 +539,13 @@ impl Look {
         }
     }
 
-    fn of(report: Arc<RunReport>, at: usize, names: Vec<String>, cx: &mut Context<Studio>) -> Self {
+    fn of(
+        report: Arc<RunReport>,
+        at: usize,
+        names: Vec<String>,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let mut look = Self::none(names);
         let stop = look.stop.clone();
         let count = look.facts.len();
@@ -484,7 +556,14 @@ impl Look {
                     let Some((_, Value::Table(table))) = report.outputs.get(at) else {
                         return None;
                     };
-                    facts(table, column, &|| control.check().is_err())
+                    if table
+                        .columns()
+                        .nth(column)
+                        .is_some_and(|c| sensitive(c.name))
+                    {
+                        return None;
+                    }
+                    facts(table, column, locale, &|| control.check().is_err())
                 });
                 let found = found.await;
                 let told = studio.update(cx, |s, cx| {
@@ -555,10 +634,18 @@ impl Studio {
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
+            eligible: Default::default(),
+            use_menu: false,
+            use_focus: stop(),
+            dragged: None,
+            visible: Default::default(),
+            long_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.)),
             pin,
             run: None,
             locale: self.locale,
             items: Vec::new(),
+            structure: Structure::default(),
+            folds: HashMap::new(),
             chosen: bookmark.as_ref().and_then(|b| b.chosen.clone()),
             _find: watch,
             find,
@@ -572,6 +659,7 @@ impl Studio {
             unused_head: stop(),
             new: stop(),
             manage: stop(),
+            overview: stop(),
             add_ports: [stop(), stop()],
             delete_port: stop(),
             port_form: bookmark.as_mut().and_then(|b| b.port_form.take()),
@@ -583,6 +671,7 @@ impl Studio {
             naming: bookmark.and_then(|b| b.naming),
             saved: None,
             lit: false,
+            hovered: None,
         }));
         self.bring_left(window);
         self.fill_data(window, cx);
@@ -672,17 +761,23 @@ impl Studio {
     fn fill_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let run = self.last_run().map(|(_, identity)| identity);
         let pin = DraftPin::current(self);
+        let report = self.last_run().map(|(r, _)| r);
         let (Some(draft), Some(pin), Some(page)) =
             (self.document.editable(), pin, self.data.0.as_mut())
         else {
             return;
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
-        let items = listed(draft).into_iter().map(|(_, variable)| {
+        page.visible.get_mut().take();
+        page.use_menu = false;
+        page.structure = Structure::new(draft, report.as_deref(), self.locale);
+        let items = page.structure.order.iter().map(|&(_, i)| {
+            let variable = &draft.document().variables()[i];
             let focus = old.remove(&variable.id);
             let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
             (variable.id.clone(), focus)
         });
+        page.eligible.get_mut().take();
         page.items = items.collect();
         (page.pin, page.run) = (pin, run);
         let there = |id: &Id| page.items.iter().any(|(item, _)| item == id);
@@ -692,7 +787,7 @@ impl Studio {
         }
         // The last table of a run is what most people come for.
         if page.chosen.is_none() {
-            let visible = found(draft, &page.find, cx);
+            let visible = found(draft, page, cx);
             page.chosen = self
                 .results
                 .as_ref()
@@ -721,7 +816,10 @@ impl Studio {
             }
             return;
         };
-        let (cells, whole) = match self.kept_table(&chosen) {
+        let (cells, whole) = match self
+            .kept_table(&chosen)
+            .filter(|_| !self.hidden_data(&chosen))
+        {
             Some((report, Some(at))) => (
                 Some(Cells::Result(Arc::clone(&report), at)),
                 Some((report, at)),
@@ -740,7 +838,7 @@ impl Studio {
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect();
         let look = match whole {
-            Some((report, at)) => Look::of(report, at, names, cx),
+            Some((report, at)) => Look::of(report, at, names, self.locale, cx),
             None => Look::none(names),
         };
         if let Some(page) = &mut self.data.0 {
@@ -785,7 +883,18 @@ impl Studio {
         }
         let there = page.rows_in_sight(draft, cx);
         if let Some(at) = there.iter().position(|(_, one)| one.id == *id) {
-            page.scroll.scroll_to_item(data_list_row(&there, at));
+            let row = data_list_row(&there, at);
+            if page.long_list.item_count() > row {
+                if page.long_list.bounds_for_item(row).is_none() {
+                    page.long_list.scroll_to(gpui::ListOffset {
+                        item_ix: row,
+                        offset_in_item: px(0.),
+                    });
+                } else {
+                    page.long_list.scroll_to_reveal_item(row);
+                }
+            }
+            page.scroll.scroll_to_item(row);
         }
     }
 
@@ -823,12 +932,18 @@ impl Studio {
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         // What was asked for is never behind a closed heading.
         if let (Some(page), Some(draft)) = (&mut self.data.0, self.document.editable()) {
+            if let Some(parent) = page.structure.parents.get(id) {
+                page.visible.get_mut().take();
+                page.folds
+                    .insert(parent.clone(), (draft.selected.clone(), true));
+            }
             page.unused |= { listed(draft).into_iter() }
                 .any(|(part, one)| part == Part::Unused && one.id == *id);
         }
         self.focus_data_item(id, window, cx);
         self.sheet.follow[lower_panel::Tab::Data as usize] = false;
         if let Some(page) = &mut self.data.0 {
+            page.use_menu = false;
             page.lit = true;
         }
         self.show_data(id, window, cx);
@@ -878,12 +993,22 @@ impl Studio {
         let Some(at) = page.column_at.take() else {
             return;
         };
-        let (seen, offset) = (page.scroll.bounds(), page.scroll.offset());
+        let virtualized = page.long_list.item_count() > 0;
+        let seen = if virtualized {
+            page.long_list.viewport_bounds()
+        } else {
+            page.scroll.bounds()
+        };
+        let offset = page.scroll.offset();
         let over = at.bottom() - seen.bottom();
         // Its name comes before what is said about it.
         let up = over.min(at.top() - seen.top());
         if up > px(0.) || at.top() < seen.top() {
-            page.scroll.set_offset(point(offset.x, offset.y - up));
+            if virtualized {
+                page.long_list.scroll_by(up);
+            } else {
+                page.scroll.set_offset(point(offset.x, offset.y - up));
+            }
         }
         if again > 0 {
             cx.on_next_frame(window, move |s, w, cx| s.reveal_column(again - 1, w, cx));
@@ -899,7 +1024,7 @@ impl Studio {
             && let (Some(page), Some(draft)) = (&self.data.0, self.document.editable())
             && let Some(chosen) = &page.chosen
             && !page.find.read(cx).value().is_empty()
-            && !found(draft, &page.find, cx)
+            && !found(draft, page, cx)
                 .iter()
                 .any(|(_, row)| row.id == *chosen)
         {
@@ -941,3 +1066,89 @@ impl Studio {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "data_page_test.rs"]
 mod tests;
+
+fn sensitive(name: &str) -> bool {
+    private_values::is_secret(name)
+}
+
+fn hidden(locale: Locale) -> String {
+    view::say(locale, "Hidden", "Đã ẩn").to_owned()
+}
+
+fn safe_excerpt(text: &str, locale: Locale) -> String {
+    run_results::excerpt(&private_values::safe_json_text(text, 512, locale), false)
+}
+
+fn preview_text(text: &str, locale: Locale) -> String {
+    results::shown_text(&Value::Text(safe_excerpt(text, locale)), locale)
+}
+
+fn preview_value(name: &str, value: &Value, locale: Locale) -> String {
+    if sensitive(name) {
+        return hidden(locale);
+    }
+    match value {
+        Value::Json(json) => private_values::safe_json(json.as_value(), 512, locale),
+        Value::Text(text) => preview_text(text, locale),
+        Value::FilePath(text) | Value::FolderPath(text) => safe_excerpt(text, locale),
+        Value::ListText(items) => format!(
+            "{} {}",
+            locale.quantity(items.len()),
+            view::say(locale, "items", "mục")
+        ),
+        Value::Record(_) => view::say(locale, "Record", "Bản ghi").into(),
+        _ => results::shown_text(value, locale),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum DataRun {
+    Current,
+    Changed,
+    Incomplete,
+    Unknown,
+}
+impl Studio {
+    fn data_run(&self) -> DataRun {
+        if self.run_left.is_some() && self.run_left == self.run_ended() {
+            DataRun::Unknown
+        } else if self.last_run_is_old() {
+            DataRun::Changed
+        } else if self
+            .last_run()
+            .is_some_and(|(r, _)| r.terminal != Terminal::Succeeded)
+        {
+            DataRun::Incomplete
+        } else {
+            DataRun::Current
+        }
+    }
+    fn data_kind(&self, variable: &Variable) -> Scalar {
+        if self
+            .data
+            .0
+            .as_ref()
+            .is_some_and(|p| p.structure.loops.contains_key(&variable.id))
+        {
+            Scalar::Record
+        } else {
+            variable.ty
+        }
+    }
+
+    fn hidden_data(&self, id: &Id) -> bool {
+        if self.data.0.as_ref().is_some_and(|page| {
+            page.structure
+                .parents
+                .get(id)
+                .and_then(|parent| page.structure.loops.get(parent))
+                .is_some_and(|row| row.masked.contains(id))
+        }) {
+            return true;
+        }
+        self.document
+            .editable()
+            .and_then(|d| d.document().variables().iter().find(|v| v.id == *id))
+            .is_none_or(|v| sensitive(&v.name))
+    }
+}

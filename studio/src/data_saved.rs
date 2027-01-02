@@ -12,6 +12,7 @@ pub(super) struct SavedField {
     ty: Scalar,
     /// What the file has now.
     was: Option<SavedValue>,
+    masked: bool,
     locale: Locale,
     input: Entity<TextInput>,
     /// What was wrong with exactly this text.
@@ -27,6 +28,9 @@ impl SavedField {
     }
 
     pub(super) fn pending(&self, cx: &App) -> bool {
+        if self.masked {
+            return false;
+        }
         let raw = self.input.read(cx).value();
         match self.was.as_ref() {
             Some(SavedValue::Text(text)) => raw != text.as_str(),
@@ -52,6 +56,9 @@ impl SavedField {
 
     /// What brings the keyboard to it.
     pub(super) fn first(&self, cx: &App) -> FocusHandle {
+        if self.masked {
+            return self.ask.clone();
+        }
         match self.ty {
             Scalar::Boolean => self.choice[0].clone(),
             _ => self.input.focus_handle(cx),
@@ -85,9 +92,17 @@ pub(in crate::studio) fn shown(value: &SavedValue, locale: Locale) -> String {
     match value {
         SavedValue::Boolean(true) => say(locale, "Yes", "Có").into(),
         SavedValue::Boolean(false) => say(locale, "No", "Không").into(),
-        SavedValue::Text(text) if text.trim().is_empty() => say(locale, "Empty", "Trống").into(),
+        SavedValue::Text(text)
+            if text.chars().take(LONGEST).all(char::is_whitespace) && text.len() <= LONGEST =>
+        {
+            say(locale, "Empty", "Trống").into()
+        }
         value => {
-            let text = typed(value);
+            let text = if let SavedValue::Text(text) = value {
+                safe_excerpt(text, locale)
+            } else {
+                typed(value)
+            };
             let mut line: String = text
                 .chars()
                 .map(|one| if one.is_control() { ' ' } else { one })
@@ -135,7 +150,10 @@ impl Studio {
         let variable = page.chosen.as_ref().and_then(|id| {
             let mut all = document.variables().iter();
             all.find(|one| {
-                one.id == *id && one.scope == Scope::Input && SavedValue::TYPES.contains(&one.ty)
+                one.id == *id
+                    && (!sensitive(&one.name) || document.saved_value(id).is_some())
+                    && one.scope == Scope::Input
+                    && SavedValue::TYPES.contains(&one.ty)
             })
         });
         let Some(variable) = variable else {
@@ -145,10 +163,12 @@ impl Studio {
             return;
         };
         let was = document.saved_value(&variable.id).cloned();
+        let masked = sensitive(&variable.name)
+            || matches!(&was, Some(SavedValue::Text(text)) if private_values::needs_mask(text));
         let mut old = page.saved.as_mut().filter(|old| old.is_of(&variable.id));
         if let Some(old) = old
             .as_mut()
-            .filter(|old| old.was == was && old.locale == self.locale)
+            .filter(|old| old.masked == masked && old.was == was && old.locale == self.locale)
         {
             if !old.pending(cx) {
                 old.pin = pin;
@@ -171,7 +191,11 @@ impl Studio {
             variable.name,
             say(locale, "Saved value", "Giá trị lưu sẵn")
         );
-        let text = was.as_ref().map(typed).unwrap_or_default();
+        let text = was
+            .as_ref()
+            .filter(|_| !masked)
+            .map(typed)
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             match variable.ty {
                 Scalar::Text => TextInput::new(theme, "", hint, cx),
@@ -191,6 +215,7 @@ impl Studio {
             id: variable.id.clone(),
             ty: variable.ty,
             was,
+            masked,
             locale,
             input,
             refused: None,
@@ -223,8 +248,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         let field = self.data.0.as_ref().and_then(|page| page.saved.as_ref());
-        let Some((input, ty, was)) =
-            field.map(|field| (field.input.clone(), field.ty, field.was.clone()))
+        let Some((input, ty, was)) = field
+            .filter(|field| !field.masked)
+            .map(|field| (field.input.clone(), field.ty, field.was.clone()))
         else {
             return true;
         };
@@ -387,6 +413,44 @@ impl Studio {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let title = say(locale, "Saved value", "Giá trị lưu sẵn");
+        let ask = field.was.is_some().then(|| {
+            let words = say(locale, "Clear saved value", "Xóa giá trị lưu sẵn");
+            let ask = parts
+                .button("data-saved-ask", Button::Quiet, words, None)
+                .debug_selector(|| "data-saved-ask".into())
+                .flex_none()
+                .track_focus(&field.ask);
+            in_memory_run::pressed(ask, cx, |s, w, c| {
+                let id = s
+                    .data
+                    .0
+                    .as_ref()
+                    .and_then(|p| p.saved.as_ref())
+                    .map(|f| f.id.clone());
+                if s.save_value(None, w, c)
+                    && let Some(id) = id
+                {
+                    s.focus_data_item(&id, w, c);
+                }
+            })
+        });
+        if field.masked {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(parts.caption(if sensitive(&variable.name) {
+                        hidden(locale)
+                    } else {
+                        field
+                            .was
+                            .as_ref()
+                            .map(|v| shown(v, locale))
+                            .unwrap_or_default()
+                    }))
+                    .children(ask),
+            );
+        }
         let editor = match field.ty {
             Scalar::Boolean => {
                 let choices = [
@@ -428,23 +492,6 @@ impl Studio {
                 .child(field.input.clone())
                 .into_any_element(),
         };
-        let ask = field.was.is_some().then(|| {
-            let words = say(locale, "Clear saved value", "Xóa giá trị lưu sẵn");
-            let ask = parts
-                .button("data-saved-ask", Button::Quiet, words, None)
-                .debug_selector(|| "data-saved-ask".into())
-                .flex_none()
-                .track_focus(&field.ask);
-            in_memory_run::pressed(ask, cx, |s, w, c| {
-                let first = { s.data.0.as_ref() }
-                    .and_then(|page| page.saved.as_ref())
-                    .map(|field| field.first(c));
-                s.save_value(None, w, c);
-                if let Some(first) = first {
-                    w.focus(&first, c);
-                }
-            })
-        });
         let wrong = field.refusal(cx).map(|words| locale.label(words));
         let note = match field.was {
             _ if field.pending(cx) => say(
