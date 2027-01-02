@@ -110,6 +110,9 @@ impl Cells {
 struct Grid {
     masked: Vec<bool>,
     preview: Option<fn(&str, Locale) -> String>,
+    // Native labels and painted cells share only sanitized text. Key by
+    // source position so changing the sort order cannot mix up two rows.
+    previews: std::cell::RefCell<std::collections::HashMap<(usize, usize), String>>,
     // Only the current final output has a reader. Preview cells never enter clipboard code.
     reader: Option<Arc<dyn crate::studio::table_view::Source>>,
     sorting: Option<Task<()>>,
@@ -306,6 +309,7 @@ impl Grid {
             counts,
             masked,
             preview: None,
+            previews: Default::default(),
             reader: None,
             sorting: None,
             origins: Vec::new(),
@@ -337,7 +341,20 @@ impl Grid {
     fn visible(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
         let cell = self.raw(row, column);
         match self.preview {
-            Some(preview) => preview(cell, self.locale).into(),
+            Some(preview) => {
+                let key = (self.place(row).unwrap_or(usize::MAX), column);
+                let mut cache = self.previews.borrow_mut();
+                if let Some(text) = cache.get(&key) {
+                    return text.clone().into();
+                }
+                // Keep at most a viewport of entries even on a very long table.
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+                let text = preview(cell, self.locale);
+                cache.insert(key, text.clone());
+                text.into()
+            }
             None => cell.into(),
         }
     }
@@ -727,7 +744,9 @@ impl RowsView {
     pub(crate) fn set_locale(&mut self, locale: Locale, cx: &mut App) {
         self.locale = locale;
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().locale = locale;
+            let grid = table.delegate_mut();
+            grid.locale = locale;
+            grid.previews.get_mut().clear();
             table.refresh(cx);
         });
     }
@@ -767,6 +786,7 @@ impl RowsView {
                 .map(|n| one_line(n).into())
                 .collect();
             grid.cells = cells;
+            grid.previews.get_mut().clear();
             table.refresh(cx);
         });
     }
@@ -903,6 +923,28 @@ impl RowsView {
 #[cfg(test)]
 mod tests {
     use super::{Cells, Grid, Locale, cell_words, is_number, number_columns, outer_spaces};
+
+    #[test]
+    fn data_paint_and_label_share_one_scan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SCANS: AtomicUsize = AtomicUsize::new(0);
+        let mut grid = Grid::new(
+            Cells::Few {
+                names: vec!["Info".into()],
+                rows: vec![vec!["x".repeat(8192)]],
+            },
+            None,
+            Locale::En,
+            vec![],
+        );
+        grid.preview = Some(|_, _| {
+            SCANS.fetch_add(1, Ordering::Relaxed);
+            "Hidden".into()
+        });
+        assert_eq!(grid.shown(0, 0), "Hidden");
+        assert_eq!(cell_words(&grid.visible(0, 0), Locale::En), "Hidden");
+        assert_eq!(SCANS.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn distinct_plain_numbers_remain_distinct_in_both_languages() {

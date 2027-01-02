@@ -5,6 +5,15 @@ use crate::style::Family;
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, relative};
 
+pub(super) fn file_caption(path: &str, locale: Locale) -> String {
+    let safe = private_values::safe_json_text(path, 8192, locale);
+    let file = safe
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    run_results::excerpt(file, false)
+}
+
 /// Use compact heading and picker sizing in narrow New value forms.
 const COMPACT_NAME_FORM: f32 = 360.;
 const ITEM: f32 = metrics::BUTTON;
@@ -820,13 +829,7 @@ impl Studio {
                         })
                     })
                     .or_else(|| self.last_answer(&id))
-                    .map(|path| {
-                        safe_excerpt(path, self.locale)
-                            .rsplit(['/', '\\'])
-                            .find(|s| !s.is_empty())
-                            .unwrap_or_default()
-                            .to_owned()
-                    }),
+                    .map(|path| file_caption(path, self.locale)),
                 _ => self.data_last_value(&id),
             }
         };

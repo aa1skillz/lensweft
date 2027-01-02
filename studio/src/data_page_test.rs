@@ -2400,3 +2400,13 @@ fn json_preview_hides_credentials_in_the_panel_and_overview(app: &mut TestAppCon
     click(cx, "data-explore");
     assert!(says(cx, "Paris") && !says(cx, "CANARY028"));
 }
+
+#[test]
+fn data_file_caption_checks_the_path_before_shortening_the_name() {
+    let file = format!("C:/{}orders.csv", "folder/".repeat(40));
+    assert_eq!(view::file_caption(&file, Locale::En), "orders.csv");
+    assert_eq!(
+        view::file_caption("password=secret/orders.csv", Locale::En),
+        "Hidden"
+    );
+}
