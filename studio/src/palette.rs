@@ -92,6 +92,8 @@ pub(super) enum Command {
     FitSelection,
     FitBlock,
     ActualSize,
+    ZoomLarger,
+    ZoomSmaller,
     LayoutPreview,
     Focus,
     Actions,
@@ -264,6 +266,13 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "view.fit-current-block",
         Msg::Source("Fit current block", "Vừa nhánh hiện tại"),
         "zoom branch loop thu phóng nhánh vòng lặp",
+    ),
+    (ZoomLarger, "view.zoom-in", Msg::ZoomIn, "zoom in phóng to"),
+    (
+        ZoomSmaller,
+        "view.zoom-out",
+        Msg::ZoomOut,
+        "zoom out thu nhỏ",
     ),
     (
         ActualSize,
@@ -493,7 +502,7 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         Vertical,
         "view.vertical",
         Msg::Vertical,
-        "vertical layout flowchart dọc sơ đồ alt+1",
+        "down direction vertical layout flowchart hướng dọc sơ đồ alt+1",
     ),
     (
         Horizontal,
@@ -505,7 +514,7 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         OneLine,
         "view.one_line",
         Msg::Source("One line", "Một hàng"),
-        "horizontal long layout flowchart ngang dài sơ đồ",
+        "across direction horizontal long layout flowchart hướng ngang dài sơ đồ",
     ),
     (Focus, "view.focus", Msg::FocusMode, "focus"),
     (
@@ -644,6 +653,8 @@ impl Command {
             TakeApart => "Ctrl+Shift+G",
             Fit => "F",
             ActualSize => "Ctrl+0",
+            ZoomLarger => "Ctrl+=",
+            ZoomSmaller => "Ctrl+-",
             ReturnBranchCaller => "Alt+Right",
             _ => "",
         }
@@ -843,7 +854,9 @@ impl Studio {
                 Home | Open | Focus | Actions | Inspector | Appearance | About | Manager
                 | Templates | Welcome | Resources | ExecutionSettings | LiveExecution
                 | Operations => true,
-                Fit | ActualSize => draft.is_some_and(|d| d.view == View::Flowchart),
+                Fit | ActualSize | ZoomLarger | ZoomSmaller => {
+                    draft.is_some_and(|d| d.view == View::Flowchart)
+                }
                 LayoutPreview => {
                     draft.is_some_and(|d| d.view == View::Flowchart)
                         && self.layout_preview_reason().is_none()
@@ -1128,6 +1141,8 @@ impl Studio {
             }
             Fit => self.change_zoom(None, window, cx),
             ActualSize => self.reset_zoom(window, cx),
+            ZoomLarger => self.change_zoom(Some(0.1), window, cx),
+            ZoomSmaller => self.change_zoom(Some(-0.1), window, cx),
             LayoutPreview => self.open_layout_preview(window, cx),
             FitSelection | FitBlock => {
                 if let Some(paint) = self.fit_selection_paint(cx).map(Rc::new) {

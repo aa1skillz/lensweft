@@ -568,11 +568,11 @@ fn results_compare_keeps_four_numeric_rows_above_the_footer(app: &mut gpui::Test
         for dark in [false, true] {
             studio.update(cx, |s, c| s.apply_theme(dark, c));
             draw(cx);
-            let footer = cx.debug_bounds("result-pages").unwrap();
+            let header = cx.debug_bounds("result-pages").unwrap();
             let grid = cx.debug_bounds("result-rows").unwrap();
             let last = cx.debug_bounds("difference-row-3").unwrap();
-            assert!(grid.bottom() <= footer.top(), "{grid:?} {footer:?}");
-            assert!(last.bottom() <= footer.top(), "{last:?} {footer:?}");
+            assert!(grid.top() >= header.bottom(), "{grid:?} {header:?}");
+            assert!(last.bottom() <= grid.bottom(), "{last:?} {grid:?}");
             assert!(cx.debug_bounds("difference-head-3").is_some());
             assert!(cx.debug_bounds("difference-chosen").is_none());
             let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));

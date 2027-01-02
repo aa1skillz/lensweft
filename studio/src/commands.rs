@@ -48,10 +48,16 @@ impl Menu {
                 Appearance,
                 Resources,
             ],
-            Self::Layout if editable => &[
-                Vertical,
-                Horizontal,
+            Self::Layout | Self::Zoom if editable => &[
                 OneLine,
+                Vertical,
+                Fit,
+                ActualSize,
+                ZoomLarger,
+                ZoomSmaller,
+                Horizontal,
+                FitSelection,
+                FitBlock,
                 RevealSelected,
                 FocusSelected,
                 FocusCameraNavigation,
@@ -61,10 +67,11 @@ impl Menu {
                 AllThreads,
                 NoThreads,
             ],
-            Self::Layout => &[Vertical, Horizontal, OneLine],
+            Self::Layout | Self::Zoom => {
+                &[OneLine, Vertical, Fit, ActualSize, ZoomLarger, ZoomSmaller]
+            }
             // The step or the place itself says what it offers.
             Self::Step | Self::Place => &[],
-            Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
         }
     }
 }
@@ -72,22 +79,27 @@ impl Menu {
 /// The longest menu has a stop for the keyboard at every entry.
 pub(super) const MENU_ROOM: usize = 18;
 
-/// How the steps lie, drawn small.
-fn shape_picture(cmd: Cmd, active: bool, theme: Theme) -> gpui::Div {
-    let ink = rgb(if active { theme.accent } else { theme.muted });
-    let step = || div().flex_none().w(px(12.)).h(px(6.)).rounded_sm().bg(ink);
-    let row = |count: usize| div().flex().gap_1().children((0..count).map(|_| step()));
-    let steps = div().flex().flex_col().items_center().gap_1();
+/// Two linked squares show the direction even when the menu is closed.
+pub(super) fn direction_picture(down: bool, ink: u32, side: f32) -> Div {
+    let node = || {
+        div()
+            .size(px(side))
+            .border_color(rgb(ink))
+            .border_1()
+            .rounded(px(2.))
+    };
     div()
         .flex()
         .items_center()
-        .justify_center()
-        .h(px(30.))
-        .child(match cmd {
-            Cmd::OneLine => steps.child(row(4)),
-            Cmd::Horizontal => steps.child(row(3)).child(row(3)).child(row(3)),
-            _ => steps.child(row(1)).child(row(1)).child(row(1)),
-        })
+        .when(down, |d| d.flex_col())
+        .child(node())
+        .child(
+            div()
+                .bg(rgb(ink))
+                .w(px(if down { 1. } else { 4. }))
+                .h(px(if down { 4. } else { 1. })),
+        )
+        .child(node())
 }
 
 /// Why a run cannot end after a step now.
@@ -122,6 +134,14 @@ fn is_fold(cmd: Cmd) -> bool {
 
 /// The workflow menu names what opens, not the command behind it.
 fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
+    if matches!(menu, Menu::Layout | Menu::Zoom) {
+        return match cmd {
+            Cmd::OneLine => Some(Msg::Source("Across", "Ngang")),
+            Cmd::Vertical => Some(Msg::Source("Down", "Dọc")),
+            Cmd::ActualSize => Some(Msg::Source("Actual size", "Cỡ thực")),
+            _ => None,
+        };
+    }
     (menu == Menu::File).then_some(())?;
     Some(match cmd {
         Cmd::Manager => Msg::Source("Open recent…", "Mở gần đây…"),
@@ -150,14 +170,7 @@ impl Studio {
         if menu == Menu::Place {
             return self.place_menu_entries();
         }
-        let mut entries = menu.entries(draft.is_some()).to_vec();
-        if menu == Menu::Layout && draft.is_some_and(|d| d.canvas_direction.is_some()) {
-            entries.insert(3, Cmd::Fit);
-        }
-        if self.navigation.fit_button.get() {
-            entries.retain(|cmd| menu != Menu::Zoom || *cmd != Cmd::Fit);
-        }
-        entries
+        menu.entries(draft.is_some()).to_vec()
     }
 
     /// "Run up to" names the step that it means.
@@ -473,11 +486,7 @@ impl Studio {
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
             Menu::File | Menu::Zoom | Menu::Step | Menu::Place | Menu::Run => 0,
-            Menu::Layout => match self.flow_shape() {
-                Some(Cmd::Horizontal) => 1,
-                Some(Cmd::OneLine) => 2,
-                _ => 0,
-            },
+            Menu::Layout => usize::from(self.flow_shape() == Some(Cmd::Vertical)),
         };
         window.focus(&self.menu_items[selected], cx);
         self.reveal_menu_focus(window);
@@ -496,6 +505,18 @@ impl Studio {
     }
 
     pub(super) fn reason(&self, cmd: Cmd) -> Option<&'static str> {
+        if cmd == Cmd::ZoomLarger && self.flow_zoom() >= camera::MAX {
+            return Some(self.locale.label(Msg::Source(
+                "Maximum zoom reached",
+                "Đã đạt mức thu phóng tối đa",
+            )));
+        }
+        if cmd == Cmd::ZoomSmaller && self.flow_zoom() <= camera::MIN {
+            return Some(self.locale.label(Msg::Source(
+                "Minimum zoom reached",
+                "Đã đạt mức thu phóng tối thiểu",
+            )));
+        }
         if self.property.is_some() {
             return Some(self.locale.label(Msg::FinishPropertyEdit));
         }
@@ -702,7 +723,7 @@ impl Studio {
         let entries = self.menu_entries(menu);
         let n = entries.len();
         let height = metrics::BUTTON.max(shell.line + 4.);
-        let at_shapes = menu == Menu::Layout;
+        let at_shapes = matches!(menu, Menu::Layout | Menu::Zoom);
         let zoom = menu == Menu::Zoom;
         let content = div()
             .id(id)
@@ -763,8 +784,8 @@ impl Studio {
                     "up" => (current + n - 1) % n,
                     "down" => (current + 1) % n,
                     // The shapes stand side by side.
-                    "left" if menu == Menu::Layout && (1..3).contains(&current) => current - 1,
-                    "right" if menu == Menu::Layout && current < 2 => current + 1,
+                    "left" if at_shapes && current==1 => current - 1,
+                    "right" if at_shapes && current==0 => current + 1,
                     "home" => 0,
                     "end" => n - 1,
                     _ => return,
@@ -799,7 +820,7 @@ impl Studio {
                         cmd,
                         Cmd::RevealSelected | Cmd::LayoutPreview | Cmd::ThreadsOfStep
                     ),
-                    Menu::Zoom => cmd == Cmd::ActualSize,
+                    Menu::Zoom => matches!(cmd, Cmd::Horizontal|Cmd::LayoutPreview|Cmd::ThreadsOfStep),
                     _ => false,
                 };
                 let active = match cmd {
@@ -827,7 +848,7 @@ impl Studio {
                     Cmd::AboutStep => self.step_details_open(),
                     _ => false,
                 };
-                let shape = at_shapes && i < 3;
+                let shape = at_shapes && i < 2;
                 // One key goes through the three, so it stands at the next one.
                 let shortcut = match cmd.threads() {
                     Some(threads) if threads == self.choices.threads.next() => "T",
@@ -911,7 +932,7 @@ impl Studio {
                     .px_2()
                     .when(shape, |d| d.w_full().flex_col().gap_1().py_2())
                     .when(zoom, |row| {
-                        row.min_h(px(height.max(metrics::ROW_COMFORTABLE)))
+                        row.min_h(px(height))
                             .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
                             .when(reason.is_some(), |row| row.opacity(0.7))
                     })
@@ -940,18 +961,11 @@ impl Studio {
                         d.debug_selector(move || cmd.id().into())
                             .aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
                             .when(reason.is_none(), |d| d.tooltip(tip(theme, &tip_words)))
-                            .child(shape_picture(cmd, active, theme))
+                            .child(div().h(px(26.)).flex().items_center().child(direction_picture(cmd==Cmd::Vertical,if active{theme.ink}else{theme.muted},10.)))
                             .child(div().whitespace_nowrap().child(label.clone()))
                     })
-                    .when(zoom, |row| {
-                        let icon = match cmd {
-                            Cmd::Fit => Icon::FitWorkflow,
-                            Cmd::FitSelection => Icon::Focus,
-                            Cmd::FitBlock => Icon::Block,
-                            _ => Icon::Search,
-                        };
-                        row.child(icon.glyph(if active { theme.ink } else { theme.muted }))
-                            .child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
+                    .when(zoom && !shape, |row| {
+                        row.child(div().flex_1().min_w_0().line_clamp(2).child(label.clone()))
                             .when(active, |row| row.child(Icon::Check.glyph(theme.ink)))
                     })
                     .when(!shape && !zoom, |d| {
@@ -1005,7 +1019,7 @@ impl Studio {
                     .child(item)
                 }).collect();
                 if at_shapes {
-                    let rest = entries.split_off(3);
+                    let rest = entries.split_off(2);
                     list.child(div().flex().flex_none().gap_1().children(entries))
                         .children(overview.map(|button| button.w_full().justify_start().px_2().gap_2()
                             .child(self.locale.label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ")))))
@@ -1042,8 +1056,8 @@ impl Studio {
             // actual viewport instead of covering/clipping its last choices.
             let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
-                    div().bottom(px(height + 6.)).right_0(),
-                    gpui::Anchor::BottomRight,
+                    div().bottom(px(height + 6.)).left_0(),
+                    gpui::Anchor::BottomLeft,
                 )
             } else if menu == Menu::Run {
                 (div().top(px(height + 3.)).right_0(), gpui::Anchor::TopRight)

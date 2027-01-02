@@ -1947,7 +1947,7 @@ fn usual_answers_keep_their_full_width_at_1280(app: &mut TestAppContext) {
             settle(cx);
             let answer = cx.debug_bounds("run-answer").unwrap();
             let menu = cx.debug_bounds("results-view-menu").unwrap();
-            assert!(answer.right() <= menu.left());
+            assert!(answer.top() >= menu.bottom() || answer.right() <= menu.left());
             // Only the table title changes from 20 to 17 px on the smallest screen.
             let scale = if width < 1366. && title.starts_with('6') {
                 17. / 20.

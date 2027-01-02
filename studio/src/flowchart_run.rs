@@ -3,6 +3,26 @@ use super::*;
 use in_memory_run::RunningMark;
 use in_memory_run::run_summary::TerminalMark;
 
+pub(super) fn loop_steps(nodes: &[Node]) -> std::collections::HashSet<Id> {
+    fn visit(nodes: &[Node], inside: bool, out: &mut std::collections::HashSet<Id>) {
+        for node in nodes {
+            if inside {
+                out.insert(node.id().clone());
+            }
+            for (branch, children) in node.arms() {
+                visit(
+                    children,
+                    inside || branch == lensweft_editor::Branch::Body,
+                    out,
+                );
+            }
+        }
+    }
+    let mut ids = std::collections::HashSet::new();
+    visit(nodes, false, &mut ids);
+    ids
+}
+
 impl Studio {
     /// Only counts from a published table. Never read a cell, a log, or the
     /// current value of a variable that a later step may have overwritten.
@@ -15,7 +35,8 @@ impl Studio {
         else {
             return None;
         };
-        if self.run_goes_on()
+        if self.canvas_run_active()
+            || self.canvas_loop_step(node.id())
             || !matches!(saved_typed_table(step), Some(TypedTableConfig::Filter(_)))
             || !self.run_has_rows_of(node.id())
         {
@@ -32,6 +53,62 @@ impl Studio {
         Some((table.rows, input.checked_sub(table.rows)?))
     }
 
+    fn visit_strip_step(
+        &mut self,
+        id: &Id,
+        pin: &DraftPin,
+        live: bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !pin.same_steps(self)
+            || live != self.run_goes_on()
+            || !w.is_window_active()
+            || (!live
+                && (self.blocked(c) || self.property.is_some() || self.results_summary().is_none()))
+        {
+            return;
+        }
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|d| d.view == View::Flowchart && d.node(id).is_some())
+        else {
+            return;
+        };
+        let parents = draft.around(id);
+        for parent in &parents {
+            draft.folded.remove(parent);
+        }
+        for block in draft.step_blocks() {
+            if block
+                .steps
+                .iter()
+                .any(|step| step == id || parents.contains(step))
+            {
+                draft.folded_blocks.remove(&block.id);
+            }
+        }
+        if !live {
+            draft.select_steps(id, false, false);
+            self.retire_branch_caller();
+            self.follow_step(id, w, c);
+        }
+        let pin = pin.clone();
+        let id = id.clone();
+        c.on_next_frame(w, move |s, w, _| {
+            if pin.same_steps(s) {
+                s.show_running_node(&id, w);
+            }
+        });
+        c.notify();
+    }
+
+    pub(super) fn strip_width(&self, shell: &Shell) -> Option<f32> {
+        let width = (self.graph_viewport_with_overview(shell).0 - 390.).min(260.);
+        (width >= 64. && self.document.editable()?.view == View::Flowchart).then_some(width)
+    }
+
     pub(super) fn run_strip(
         &self,
         draft: &Draft,
@@ -39,147 +116,178 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if draft.view != View::Flowchart
-            || (!self.run_goes_on() && self.results_summary().is_none())
-        {
-            return None;
-        }
-        let width = (self.graph_viewport_with_overview(shell).0 - 510.).min(260.);
-        if width < 64. {
+        let live = self.run_goes_on();
+        let width = self.strip_width(shell)?;
+        if draft.view != View::Flowchart || (!live && self.results_summary().is_none()) {
             return None;
         }
         let steps = subflow_steps::all(draft.root().nodes);
-        let mut marks = Vec::with_capacity(steps.len());
-        let mut ids = Vec::with_capacity(steps.len());
-        let mut seen = false;
-        let live = self.run_goes_on();
         let stop = self.canvas_stop_id();
+        let mut done = 0;
+        let mut end = None;
+        let mut seen = false;
+        let mut ids = Vec::with_capacity(steps.len());
+        let mut marks = Vec::with_capacity(steps.len());
         for node in steps {
             let id = node.id();
-            let mark = if live {
+            let stopped = stop == Some(id);
+            let (mark, finished, failed) = if live {
                 match self.running_mark(id) {
-                    Some(RunningMark::Now | RunningMark::Next) => Some(theme.accent),
-                    Some(RunningMark::Failed) => Some(theme.danger),
-                    Some(RunningMark::Done) => Some(theme.success),
-                    None => None,
+                    Some(RunningMark::Now | RunningMark::Next) => {
+                        (Some(theme.accent), false, false)
+                    }
+                    Some(RunningMark::Failed) => (Some(theme.danger), false, true),
+                    Some(RunningMark::Done) => (Some(theme.success), true, false),
+                    None => (None, false, false),
                 }
-            } else if stop == Some(id) {
-                Some(theme.muted)
+            } else if stopped {
+                (Some(theme.muted), false, false)
             } else {
                 match self.run_terminal_mark(id) {
-                    Some(TerminalMark::Completed) => Some(theme.success),
-                    Some(TerminalMark::Caught) => Some(theme.warning),
-                    Some(TerminalMark::NotTaken) | None => None,
-                    Some(_) => Some(theme.danger),
+                    Some(TerminalMark::Completed) => (Some(theme.success), true, false),
+                    Some(TerminalMark::Caught) => (Some(theme.warning), false, false),
+                    Some(TerminalMark::NotTaken) | None => (None, false, false),
+                    Some(_) => (Some(theme.danger), false, true),
                 }
             };
+            if stopped || failed {
+                end = Some((stopped, draft.localized_title(node, self.locale).to_owned()));
+            }
+            done += usize::from(finished);
             seen |= mark.is_some();
-            marks.push(mark.unwrap_or(theme.control_outline));
             ids.push(id.clone());
+            marks.push((mark.unwrap_or(theme.control_outline), stopped, failed));
         }
         if !seen {
             return None;
         }
+        let total = ids.len();
+        let mut label = match self.locale {
+            Locale::En => format!("{done} of {total} done"),
+            Locale::Vi => format!("Đã xong {done}/{total} bước"),
+        };
+        if let Some((stopped, title)) = end {
+            let word = if stopped {
+                Msg::Source("stopped at", "dừng tại")
+            } else {
+                Msg::Source("failed at", "lỗi tại")
+            };
+            label.push_str(&format!(", {} {title}", self.locale.label(word)));
+        }
         let elapsed = self.canvas_elapsed();
-        let width = width.min(28. * ids.len() as f32);
+        if let Some(time) = &elapsed {
+            label.push_str(&format!(", {time}"));
+        }
+        let width = width.min(28. * total as f32);
         let measured = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let place = measured.clone();
         let pin = DraftPin::for_draft(&self.document_session, draft);
+        let cursor = self
+            .strip_cursor
+            .as_ref()
+            .filter(|(p, _)| p == &pin)
+            .map_or(0, |(_, i)| (*i).min(total - 1));
+        let value = draft
+            .localized_title(draft.node(&ids[cursor])?, self.locale)
+            .to_owned();
+        let keys = Rc::new(ids);
+        let clicks = keys.clone();
+        let click_pin = pin.clone();
+        let focus = self.strip_focus.clone();
+        let strip = div()
+            .id("canvas-run-strip")
+            .debug_selector(|| "canvas-run-strip".into())
+            .track_focus(&self.strip_focus)
+            .role(Role::Slider)
+            .aria_label(label)
+            .aria_value(format!("{} / {total} · {value}", cursor + 1))
+            .focus_visible(move |d| theme.focus_ring(d))
+            .relative()
+            .h(px(22.))
+            .w(px(width))
+            .occlude()
+            .cursor_pointer()
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
+                if e.keystroke.modifiers.modified() || !pin.same_steps(s) {
+                    return;
+                }
+                let at = s
+                    .strip_cursor
+                    .as_ref()
+                    .filter(|(p, _)| p == &pin)
+                    .map_or(0, |(_, i)| (*i).min(total - 1));
+                let next = match e.keystroke.key.as_str() {
+                    "left" => at.saturating_sub(1),
+                    "right" => (at + 1).min(total - 1),
+                    "enter" => {
+                        s.visit_strip_step(&keys[at], &pin, live, w, c);
+                        at
+                    }
+                    _ => return,
+                };
+                s.strip_cursor = Some((pin.clone(), next));
+                c.stop_propagation();
+                c.notify();
+            }))
+            .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
+                let b = measured.get();
+                if !b.contains(&event.position()) || !click_pin.same_steps(s) {
+                    return;
+                }
+                let at = ((f32::from(event.position().x - b.left()) / width * total as f32)
+                    as usize)
+                    .min(total - 1);
+                s.strip_cursor = Some((click_pin.clone(), at));
+                s.visit_strip_step(&clicks[at], &click_pin, live, w, c);
+            }))
+            .child(
+                canvas(
+                    move |b, _, _| place.set(b),
+                    move |b, (), w, _| {
+                        let pitch = width / total as f32;
+                        for (i, (ink, stopped, failed)) in marks.into_iter().enumerate() {
+                            let at = point(b.left() + px((i as f32 + 0.5) * pitch), b.center().y);
+                            let wide = (pitch - 3.).max(pitch * 0.65);
+                            let rect = Bounds::centered_at(at, size(px(wide), px(5.)));
+                            w.paint_quad(gpui::fill(rect, rgb(ink)).corner_radii(px(2.5)));
+                            if stopped || failed {
+                                let marker = Bounds::centered_at(
+                                    at,
+                                    size(px(if stopped { 10. } else { 3. }), px(10.)),
+                                );
+                                w.paint_quad(gpui::fill(marker, rgb(ink)));
+                                if failed {
+                                    w.paint_quad(gpui::fill(at_marker(at, 7.), rgb(ink)));
+                                }
+                            }
+                            if i == cursor && focus.is_focused(w) {
+                                w.paint_quad(gpui::fill(at_marker(at, 8.), rgb(theme.ink)));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
         Some(
             div()
                 .absolute()
-                .left(px(10.))
-                .bottom_0()
-                .h(px(shell.canvas_bar()))
+                .right(px(14.))
+                .bottom(px(12.))
+                .h(px(28.))
                 .flex()
                 .items_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .rounded_full()
-                        .bg(rgb(theme.node))
-                        .px(px(8.))
-                        .h(px(24.))
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(
-                            div()
-                                .id("canvas-run-strip")
-                                .debug_selector(|| "canvas-run-strip".into())
-                                .relative()
-                                .h(px(22.))
-                                .w(px(width))
-                                .occlude()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
-                                    let bounds = measured.get();
-                                    if !bounds.contains(&event.position()) {
-                                        return;
-                                    }
-                                    let x = f32::from(event.position().x - bounds.left());
-                                    let Some(id) = ids.get((x / width * ids.len() as f32) as usize)
-                                    else {
-                                        return;
-                                    };
-                                    if !pin.same_steps(s) {
-                                        return;
-                                    }
-                                    if live {
-                                        s.show_running_node(id, w);
-                                        c.notify();
-                                        return;
-                                    }
-                                    let focus = s
-                                        .canvas_controls
-                                        .borrow()
-                                        .get(&format!("node-{}", id.as_str()))
-                                        .filter(|control| control.drawn)
-                                        .map(|control| control.focus.clone());
-                                    if let Some(focus) = focus {
-                                        s.select_painted_card(
-                                            Default::default(),
-                                            (id, View::Flowchart, &pin, &focus),
-                                            w,
-                                            c,
-                                        );
-                                        s.keep_chosen_step_in_sight(w, c);
-                                    }
-                                }))
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| place.set(bounds),
-                                        move |bounds, (), w, _| {
-                                            let pitch = width / marks.len() as f32;
-                                            for (index, ink) in marks.into_iter().enumerate() {
-                                                let at = point(
-                                                    bounds.left()
-                                                        + px((index as f32 + 0.5) * pitch),
-                                                    bounds.center().y,
-                                                );
-                                                let rect = Bounds::centered_at(
-                                                    at,
-                                                    size(
-                                                        px((pitch - 3.).max(pitch * 0.65)),
-                                                        px(6.),
-                                                    ),
-                                                );
-                                                w.paint_quad(
-                                                    gpui::fill(rect, rgb(ink)).corner_radii(px(3.)),
-                                                );
-                                            }
-                                        },
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                ),
-                        )
-                        .children(elapsed),
-                )
+                .gap(px(9.))
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(strip)
+                .children(elapsed)
                 .into_any_element(),
         )
     }
+}
+fn at_marker(at: Point<Pixels>, below: f32) -> Bounds<Pixels> {
+    Bounds::centered_at(point(at.x, at.y + px(below)), size(px(3.), px(2.)))
 }
 
 /// Trace only a real incoming segment. A single pass when a step starts keeps

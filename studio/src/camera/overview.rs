@@ -284,6 +284,7 @@ fn overview_element(
 
 #[derive(Clone, Copy)]
 struct OverviewGeometry {
+    inset_left: f32,
     bar_height: Pixels,
     map_width: f32,
     map_height: f32,
@@ -330,6 +331,7 @@ fn inset_with_selection(
     theme: Theme,
 ) -> Stateful<Div> {
     let OverviewGeometry {
+        inset_left,
         bar_height,
         map_width,
         map_height,
@@ -371,7 +373,7 @@ fn inset_with_selection(
             inset
                 .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
-                .right_0()
+                .left(px(inset_left))
                 .bottom(bar_height + px(10.))
                 .w(px(map_width + 2.))
                 .h(px(HEAD + map_height + 2.))
@@ -514,6 +516,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
+                inset_left: 0.,
                 bar_height: px(shell.canvas_bar()),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
@@ -1230,7 +1233,8 @@ impl Studio {
                     || !window.is_window_active()
                     || !draft.matches(this)
                     || !Rc::ptr_eq(&camera_visit, &this.navigation.fit_visit)
-                    || (this.menu != Some(Menu::Layout) && !this.overview_available(cx))
+                    || (!matches!(this.menu, Some(Menu::Layout | Menu::Zoom))
+                        && !this.overview_available(cx))
                 {
                     return;
                 }
@@ -1245,7 +1249,7 @@ impl Studio {
                 if !same {
                     return;
                 }
-                if this.menu == Some(Menu::Layout) {
+                if matches!(this.menu, Some(Menu::Layout | Menu::Zoom)) {
                     this.close_menu(window, cx);
                     if !this.overview_available(cx) {
                         return;
@@ -1296,6 +1300,7 @@ impl Studio {
                     v,
                     label,
                     OverviewGeometry {
+                        inset_left: (width - map_width - 26.).max(0.),
                         bar_height,
                         map_width,
                         map_height,

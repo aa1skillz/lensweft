@@ -30,7 +30,7 @@ fn holders<'a>(nodes: &'a [Node], out: &mut Vec<&'a Id>) {
 
 impl Draft {
     /// The steps that hold others around this one, from the outside inwards.
-    fn around(&self, id: &Id) -> Vec<Id> {
+    pub(super) fn around(&self, id: &Id) -> Vec<Id> {
         self.sequence_edge(id, false)
             .map(|edge| edge.scope.into_iter().map(|step| step.parent).collect())
             .unwrap_or_default()

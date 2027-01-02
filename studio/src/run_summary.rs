@@ -432,6 +432,15 @@ impl Summary {
             .map(|step| &step.id)
     }
 
+    pub(in crate::studio) fn has_marks(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step.state,
+                State::Completed | State::Caught | State::Failed | State::Raised | State::Rejected
+            )
+        })
+    }
+
     pub(in crate::studio) fn terminal_mark(&self, node: &Id) -> Option<TerminalMark> {
         match self.steps.iter().find(|step| &step.id == node)?.state {
             State::Completed => Some(TerminalMark::Completed),

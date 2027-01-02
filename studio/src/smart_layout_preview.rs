@@ -1620,8 +1620,10 @@ impl Studio {
 /// Opens the Layout menu and says where its preview choice is.
 #[cfg(test)]
 pub(super) fn preview_row(test: &mut gpui::VisualTestContext) -> Point<Pixels> {
-    let trigger = test.debug_bounds("canvas-layout").expect("Layout button");
+    let trigger = test.debug_bounds("zoom-reset").expect("Layout button");
     test.simulate_click(trigger.center(), Default::default());
+    test.run_until_parked();
+    test.simulate_keystrokes("end up up up up");
     test.run_until_parked();
     test.update(|w, c| w.draw(c).clear(c));
     test.debug_bounds("view.layout-preview")
@@ -2651,7 +2653,7 @@ mod tests {
             )
         });
         // Its menu holds the preview above the step numbers and the three threads.
-        visual.simulate_keystrokes("enter end up up up up enter");
+        visual.simulate_keystrokes("down end up up up up enter");
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.as_ref().unwrap().focus.is_focused(w));
@@ -2813,7 +2815,7 @@ mod tests {
                 s.reason(palette::Command::LayoutPreview),
                 Some("Add a step to preview layout.")
             );
-            assert!(s.menu == Some(Menu::Layout));
+            assert!(s.menu == Some(Menu::Zoom));
         });
         assert!(visual.debug_bounds("smart-layout-preview-view").is_none());
     }

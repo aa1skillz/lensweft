@@ -47,9 +47,9 @@ pub(super) fn after_designer_layout(
     cx.on_next_frame(w, move |_, w, c| c.on_next_frame(w, action));
 }
 
-const MIN: f32 = 0.4;
+pub(super) const MIN: f32 = 0.4;
 const READABLE_FIT_MIN: f32 = 0.75;
-const MAX: f32 = 2.;
+pub(super) const MAX: f32 = 2.;
 
 pub(super) const ZOOM: Msg = Msg::Source("Zoom", "Thu phóng");
 
@@ -95,7 +95,7 @@ impl Shell {
     /// clear of it, also when it lies below Properties: so no panel that opens
     /// or closes makes the steps larger or smaller.
     pub(super) fn canvas_bar(&self) -> f32 {
-        metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
+        (metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE).max(52.)
     }
 
     pub(super) fn camera_footer_gap(&self) -> Pixels {
@@ -124,8 +124,6 @@ pub(super) struct Navigation {
     pub(super) layouts: Cell<usize>,
     #[cfg(test)]
     pub(super) cards: Cell<usize>,
-    /// Fit has a button of its own. The zoom menu leaves it out then.
-    pub(super) fit_button: Cell<bool>,
     pub(super) extent: Cell<(f32, f32)>,
     /// Extra canvas at the edges for a turn about the chosen card.
     pub(super) direction_margin: [f32; 4],
@@ -146,10 +144,10 @@ pub(super) struct Navigation {
     local_fit_feedback: RefCell<Option<LocalFitFeedback>>,
     focus_camera_return: RefCell<Option<Rc<FocusCameraReturn>>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
+    zoom_in: OnceCell<FocusHandle>,
     zoom_out: OnceCell<FocusHandle>,
     zoom_reset: OnceCell<FocusHandle>,
     compact_continuation: OnceCell<FocusHandle>,
-    zoom_in: OnceCell<FocusHandle>,
     /// How wide the rows are, as painted last. None: the steps are not in rows.
     pub(super) rows: Cell<Option<f32>>,
     /// Width available to a single vertical lane beside the right dock.
@@ -2307,7 +2305,7 @@ impl Studio {
         }
     }
 
-    /// Two groups in the lower right corner of the canvas: where in the
+    /// Controls in the lower left corner of the canvas. Where in the
     /// workflow you are, and how large it is drawn.
     pub(super) fn canvas_layout(
         &self,
@@ -2317,7 +2315,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         // Leave a small gap for the focus ring.
-        let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE - 2.);
+        let height = px(28.);
         let room = shell.layout.canvas.w as f32;
         let fit_feedback = self.current_fit_feedback(scale, shell, cx);
         let partial = fit_feedback.filter(|(_, partial)| *partial);
@@ -2346,10 +2344,6 @@ impl Studio {
         let has_room = footer.width(extra + 2) <= room;
         let parent =
             self.flow_parent_button(scale.is_some() && has_room, footer.cell, height, theme, cx);
-        // The zoom menu has it where the row has no room for a button.
-        let fits = !grouped && footer.width(extra + 1 + 2 * usize::from(parent.is_some())) <= room;
-        self.navigation.fit_button.set(fits);
-        let layout = self.locale.label(Msg::Layout);
         div()
             .id("camera-footer")
             .debug_selector(|| "camera-footer".into())
@@ -2370,127 +2364,63 @@ impl Studio {
                 false => gpui::deferred(map).into_any_element(),
             }))
             .when_some(scale, |bar, z| {
-                bar.child(
-                    footer::group()
-                        .children(parent)
-                        .when_some(partial, |bar, (message, _)| {
-                            bar.child(
-                                div()
-                                    .id("readable-fit-feedback")
-                                    .debug_selector(|| "readable-fit-feedback".into())
-                                    .role(Role::Status)
-                                    .aria_label(message)
-                                    .tooltip(commands::tip(theme, message))
-                                    .size(height)
-                                    .w(px(footer.cell))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Icon::Warning.glyph(theme.muted)),
-                            )
-                        })
-                        .when_some(fit_return, |bar, restore| {
-                            bar.child(
-                                button(theme, ElementId::from(&restore.focus))
-                                    .debug_selector(|| "view.return-from-local-fit".into())
-                                    .track_focus(&restore.focus)
-                                    .h(height)
-                                    .w(px(footer.cell))
-                                    .justify_center()
-                                    .aria_label(return_label)
-                                    .tooltip(commands::tip(theme, return_label))
-                                    .child(Icon::Undo.glyph(theme.ink))
-                                    .capture_any_mouse_down(|event, window, _| {
-                                        if event.button == MouseButton::Left {
-                                            window.prevent_default();
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |studio, _, window, cx| {
-                                        studio.return_from_local_fit(&restore, window, cx);
-                                    })),
-                            )
-                        })
-                        .when(footer.width(extra + 3) + 156. <= room, |group| {
-                            group.child(
-                                ui::parts::Parts::new(theme, ui::parts::Density::Compact)
-                                    .segments(
-                                        "canvas-direction",
-                                        self.locale.label(Msg::Source("Direction", "Hướng")),
-                                    )
-                                    .p(px(2.))
-                                    .gap(px(2.))
-                                    .children(self.direction_buttons(height - px(4.), theme, cx)),
-                            )
-                        })
-                        .children(toggle)
-                        .child(
-                            button(theme, "canvas-layout")
-                                .debug_selector(|| "canvas-layout".into())
-                                .h(height)
-                                .key_context("LayoutTrigger")
-                                .track_focus(&self.layout_trigger)
-                                .aria_label(layout)
-                                .when(self.menu.is_none(), |d| {
-                                    d.tooltip(commands::tip(theme, layout))
-                                })
-                                .aria_expanded(self.menu == Some(Menu::Layout))
-                                .w(px(footer.cell))
-                                .justify_center()
-                                .child(Icon::More.glyph(theme.ink))
-                                .on_click(
-                                    cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c)),
-                                ),
-                        )
-                        .when(fits, |group| {
-                            let fit = self
-                                .locale
-                                .label(Msg::Source("Fit workflow", "Vừa quy trình"));
-                            group.child(
-                                button(theme, "canvas-fit")
-                                    .debug_selector(|| "canvas-fit".into())
-                                    .h(height)
-                                    .w(px(footer.cell))
-                                    .justify_center()
-                                    .aria_label(fit)
-                                    .aria_keyshortcuts("F")
-                                    .tooltip(move |w, c| {
-                                        let text =
-                                            footer::tooltip_with_keys(fit, &super::Fit, w, c);
-                                        commands::tip(theme, &text)(w, c)
-                                    })
-                                    .child(Icon::FitWorkflow.glyph(theme.ink))
-                                    .on_click(cx.listener(|this, _, w, c| {
-                                        this.execute(palette::Command::Fit, w, c);
-                                    })),
-                            )
-                        })
-                        .when(self.menu == Some(Menu::Layout), |d| {
+                bar.child(self.zoom_group(z, fit_feedback, height, &footer, shell, theme, cx))
+                    .child(self.direction_button(theme, cx))
+                    .child(
+                        footer::group()
+                            .children(toggle)
+                            .children(parent)
+                            .when_some(partial, |bar, (message, _)| {
+                                bar.child(
+                                    div()
+                                        .id("readable-fit-feedback")
+                                        .debug_selector(|| "readable-fit-feedback".into())
+                                        .role(Role::Status)
+                                        .aria_label(message)
+                                        .tooltip(commands::tip(theme, message))
+                                        .size(height)
+                                        .w(px(footer.cell))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::Warning.glyph(theme.muted)),
+                                )
+                            })
+                            .when_some(fit_return, |bar, restore| {
+                                bar.child(
+                                    button(theme, ElementId::from(&restore.focus))
+                                        .debug_selector(|| "view.return-from-local-fit".into())
+                                        .track_focus(&restore.focus)
+                                        .h(height)
+                                        .w(px(footer.cell))
+                                        .justify_center()
+                                        .aria_label(return_label)
+                                        .tooltip(commands::tip(theme, return_label))
+                                        .child(Icon::Undo.glyph(theme.ink))
+                                        .capture_any_mouse_down(|event, window, _| {
+                                            if event.button == MouseButton::Left {
+                                                window.prevent_default();
+                                            }
+                                        })
+                                        .on_click(cx.listener(move |studio, _, window, cx| {
+                                            studio.return_from_local_fit(&restore, window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .when_some(
+                        self.menu.filter(|m| matches!(m, Menu::Zoom | Menu::Layout)),
+                        |d, menu| {
                             d.child(self.choice_menu_with_overview(
-                                Menu::Layout,
+                                menu,
                                 shell,
                                 theme,
                                 cx,
                                 menu_toggle,
                             ))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(1.))
-                        .h(px(metrics::GLYPH))
-                        .bg(rgb(theme.border)),
-                )
-                .child(self.zoom_group(
-                    z,
-                    fit_feedback,
-                    height,
-                    &footer,
-                    shell,
-                    theme,
-                    cx,
-                ))
+                        },
+                    )
             })
     }
 
@@ -2617,9 +2547,11 @@ impl Studio {
             description.push_str(message);
         }
         let label = self.locale.label(ZOOM);
-        let open = self.menu == Some(Menu::Zoom);
+        let open = matches!(self.menu, Some(Menu::Zoom | Menu::Layout));
         let step = |inward| self.zoom_step(inward, z, height, footer.cell, theme, cx);
         footer::group()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .bg(rgb(theme.node))
             .child(step(false))
             .child(
                 button(theme, "zoom-reset")
@@ -2636,6 +2568,7 @@ impl Studio {
                         }))
                     })
                     .w(px(footer.percent))
+                    .text_color(rgb(theme.muted))
                     .h(height)
                     .justify_center()
                     .aria_label(label)
@@ -2655,15 +2588,9 @@ impl Studio {
                             .text_size(px(shell.font * footer.text))
                             .whitespace_nowrap()
                             .child(format!("{:.0}%", z * 100.)),
-                    )
-                    .when(footer.chevron, |button| {
-                        button.child(Icon::Expanded.glyph(theme.muted))
-                    }),
+                    ),
             )
             .child(step(true))
-            .when(open, |pill| {
-                pill.child(self.choice_menu(Menu::Zoom, shell, theme, cx))
-            })
     }
 }
 
@@ -2682,13 +2609,7 @@ pub(super) fn zoom_choice(
 
 #[cfg(test)]
 pub(super) fn choose_zoom(test: &mut gpui::VisualTestContext, id: &'static str) {
-    // Where Fit has a button, the menu does not repeat it.
-    let button = (id == "view.fit")
-        .then(|| test.debug_bounds("canvas-fit"))
-        .flatten();
-    let row = button
-        .or_else(|| zoom_choice(test, id))
-        .expect("the zoom menu holds this choice");
+    let row = zoom_choice(test, id).expect("the zoom menu holds this choice");
     test.simulate_click(row.center(), Default::default());
 }
 
@@ -3279,8 +3200,8 @@ mod selection_fit_tests {
         });
         draw(cx);
         assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Zoom)));
-        // The last choice is 100%, from the start of the workflow.
-        cx.simulate_keystrokes("end enter");
+        // The fourth choice resets the zoom and offset.
+        cx.simulate_keystrokes("home down down down enter");
         draw(cx);
         assert_eq!(offset(cx), Point::default());
         cx.simulate_keystrokes("down");
@@ -3555,11 +3476,11 @@ mod selection_fit_tests {
             draw(cx);
             let buttons = |cx: &mut VisualTestContext| {
                 [
-                    "flowchart-overview-toggle",
-                    "canvas-layout",
                     "zoom-out",
                     "zoom-reset",
                     "zoom-in",
+                    "canvas-direction",
+                    "flowchart-overview-toggle",
                 ]
                 .map(|id| {
                     cx.debug_bounds(id)
@@ -3588,7 +3509,7 @@ mod selection_fit_tests {
                 cx.simulate_click(before[index].center(), Default::default());
                 settle(cx);
             };
-            press(cx, 0);
+            press(cx, 4);
             let map = cx.debug_bounds("flowchart-overview-map").unwrap();
             assert!(cx.debug_bounds(place).is_some(), "{width}: {place}");
             assert_eq!(buttons(cx), before, "{width}: open");
@@ -3599,14 +3520,15 @@ mod selection_fit_tests {
             settle(cx);
             assert_eq!((zoom(cx), buttons(cx)), (1., before), "{width}: 100%");
             // Two presses at one place are two steps.
-            press(cx, 4);
-            press(cx, 4);
+            press(cx, 2);
+            press(cx, 2);
             assert_eq!((zoom(cx), buttons(cx)), (1.2, before), "{width}: +");
             assert!(
                 cx.debug_bounds(place).is_some(),
                 "{width}: zoom keeps the map"
             );
-            for menu in [1, 3] {
+            {
+                let menu = 1;
                 press(cx, menu);
                 assert!(studio.read_with(cx, |s, _| s.menu.is_some()), "{width}");
                 assert_eq!(buttons(cx), before, "{width}: menu {menu}");
@@ -3633,7 +3555,7 @@ mod selection_fit_tests {
                 offset,
                 "{width}"
             );
-            press(cx, 0);
+            press(cx, 4);
             assert!(
                 cx.debug_bounds(place).is_none(),
                 "{width}: the same button closes it"
@@ -3735,11 +3657,11 @@ mod selection_fit_tests {
                 assert!(bar.bottom() <= footer.bottom() && footer.bottom() <= canvas.bottom());
                 assert!(bar.left() >= pane.left(), "{width}: {bar:?} / {pane:?}");
                 let mut order = vec![
-                    "flowchart-overview-toggle",
-                    "canvas-layout",
                     "zoom-out",
                     "zoom-reset",
                     "zoom-in",
+                    "canvas-direction",
+                    "flowchart-overview-toggle",
                 ];
                 let fit = cx.debug_bounds("canvas-fit").is_some();
                 if fit {
@@ -3773,7 +3695,7 @@ mod selection_fit_tests {
                 );
                 // Fit stands in one place: its button, or the menu where a
                 // row has no room for that.
-                assert!(fit || width < 640., "{width}");
+                assert!(!fit);
                 assert_eq!(zoom_choice(cx, "view.fit").is_none(), fit);
                 // Every choice of the menu is in the window and works.
                 for id in [
@@ -5424,12 +5346,14 @@ mod r3_aperture_producer_witness {
             crate::input::bind_keys(c);
         });
         let (studio, cx, _) = open_real_fit_floor(cx, Locale::En, false);
-        cx.simulate_resize(size(px(380.), px(620.)));
+        cx.simulate_resize(size(px(270.), px(620.)));
         cx.simulate_keystrokes("alt-1 ctrl-0");
         draw(cx);
         let bar = cx.debug_bounds("camera-footer").unwrap();
-        let minus = cx.debug_bounds("zoom-out").unwrap();
-        let gap = point(minus.left() - px(3.), bar.center().y);
+        let gap = point(
+            cx.debug_bounds("zoom-in").unwrap().right() + px(3.),
+            bar.center().y,
+        );
         // Bring what has this key behind the point.
         let behind = |cx: &mut VisualTestContext, key: &str, at: Point<Pixels>| {
             studio.update_in(cx, |s, w, _| {

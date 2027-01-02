@@ -295,4 +295,29 @@ fn drag_preview_opens_a_card_between_steps_and_accepts_the_same_gap(cx: &mut Tes
         assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
+    cx.simulate_keystrokes("x enter");
+    studio.read_with(cx,|s,_|{
+        let draft=s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(),1);
+        assert!(matches!(&draft.document().body()[1],Node::Action {action,..} if action.id()=="system.log"));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.editor().undo_depth(), 0);
+        assert_eq!(draft.document().body(), Draft::sample().document().body());
+    });
+}
+#[gpui::test]
+fn drag_preview_retires_the_old_anchor_on_scroll(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let at = drag(&studio, cx, "system.log", "insert/intake");
+    assert!(studio.read_with(cx, |s, _| s.landing.is_some()));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| s.landing.is_none()));
 }

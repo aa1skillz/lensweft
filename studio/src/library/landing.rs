@@ -15,7 +15,13 @@ impl Studio {
         canvas: Stateful<Div>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        canvas.on_drag_move(cx.listener(Self::aim_library_drag))
+        canvas
+            .on_drag_move(cx.listener(Self::aim_library_drag))
+            .on_scroll(cx.listener(|s, _, _, c| {
+                if s.landing.take().is_some() {
+                    c.notify();
+                }
+            }))
     }
 
     fn aim_library_drag(

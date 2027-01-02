@@ -1350,6 +1350,7 @@ mod run_files_journey {
     include!("review8_edit_saved_test.rs");
     include!("file_sizes_test.rs");
     include!("unpaid_orders_test.rs");
+    include!("canvas_run_test.rs");
 
     #[gpui::test]
     fn card_names_fit_after_a_real_run_in_both_languages(app: &mut TestAppContext) {
@@ -1379,7 +1380,7 @@ mod run_files_journey {
         for locale in [Locale::En, Locale::Vi] {
             let (studio, cx) = mount(app, &wire, locale, false);
             resize(cx, (1366., 720.));
-            click(cx, "canvas-across");
+            click(cx, "canvas-direction");
             studio.update_in(cx, |s, w, c| {
                 s.change_zoom(Some(0.85 - s.flow_zoom()), w, c);
                 s.open_in_memory(None, w, c);

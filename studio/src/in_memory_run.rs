@@ -29,6 +29,7 @@ mod progress;
 
 #[path = "stepping.rs"]
 mod stepping;
+pub(super) use stepping::is_secret;
 
 #[path = "run_questions.rs"]
 mod questions;
@@ -409,6 +410,7 @@ struct Active {
     identity: RunIdentity,
     /// The steps, and what each of them has reported.
     progress: progress::Progress,
+    last_card_event: Option<usize>,
     card_starts: HashMap<Id, Duration>,
     card_times: HashMap<Id, Duration>,
     stepping: Option<stepping::Stepping>,
@@ -701,6 +703,11 @@ impl Studio {
     pub(super) fn let_run_end(&self) {
         let panel = self.in_memory.as_ref().expect("a run is on");
         panel.hold_terminal_delivery.set(false);
+    }
+
+    /// Even a lost worker owns the canvas until its panel closes.
+    pub(super) fn canvas_run_active(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|p| p.active.is_some())
     }
 
     /// A run is on, and it will still give its report.
@@ -1455,6 +1462,7 @@ impl Studio {
             disconnected: false,
             python: python.is_some(),
             web: web.is_some(),
+            last_card_event: None,
             card_starts: HashMap::new(),
             card_times: HashMap::new(),
             started: c.background_executor().now(),
@@ -1883,29 +1891,30 @@ impl Studio {
         let mut changed = false;
         let (completed, disconnected) = terminal;
         for update in updates {
-            // What a subflow does inside is the work of the step that calls it.
-            let draft = self.document.editable();
-            if draft.is_some_and(|draft| draft.node(&update.event.node).is_none()) {
-                continue;
-            }
             if update.workflow_id != active.workflow
                 || update.revision != active.revision
                 || update.generation != generation.get()
                 || active
-                    .progress
-                    .latest()
-                    .is_some_and(|last| update.ordinal <= last.ordinal)
+                    .last_card_event
+                    .is_some_and(|last| update.ordinal <= last)
             {
                 continue;
             }
-            // Arrival times describe what the screen observed. Never pair
-            // events across a gap in the bounded progress channel.
+            // Inner events belong to the call's elapsed time. Only a missing
+            // ordinal breaks continuity, even when the missing event was inside.
             if active
-                .progress
-                .latest()
-                .is_some_and(|last| last.ordinal.checked_add(1) != Some(update.ordinal))
+                .last_card_event
+                .replace(update.ordinal)
+                .is_some_and(|last| last.checked_add(1) != Some(update.ordinal))
             {
                 active.card_starts.clear();
+            }
+            if self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.node(&update.event.node).is_none())
+            {
+                continue;
             }
             let at = c.background_executor().now().duration_since(active.started);
             let id = &update.event.node;
@@ -1915,6 +1924,7 @@ impl Studio {
                     active.card_starts.insert(id.clone(), at);
                 }
                 Phase::Completed => {
+                    active.card_times.remove(id);
                     if let Some(start) = active.card_starts.remove(id) {
                         active
                             .card_times

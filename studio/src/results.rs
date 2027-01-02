@@ -129,6 +129,7 @@ pub(super) struct Results {
     until: Option<Until>,
     ended: Instant,
     summary: Summary,
+    loop_steps: HashSet<Id>,
     scalar_sources: HashMap<Id, usize>,
     card_times: HashMap<Id, Duration>,
     /// Which loop values survived the run.
@@ -506,6 +507,7 @@ impl Results {
             inside,
             names: names(draft),
             summary,
+            loop_steps: flowchart_run::loop_steps(draft.root().nodes),
             scalar_sources: flowchart_run::scalar_sources(draft, &report),
             card_times: HashMap::new(),
             origins: origins(draft, &report),
@@ -1536,8 +1538,8 @@ impl Studio {
     }
 
     pub(super) fn results_summary(&self) -> Option<&Summary> {
-        // From the moment that the progress of a run shows, only its own marks do.
-        if self.run_progress_shows() {
+        // The previous sheet can stay open, but its ticks do not belong to this run.
+        if self.canvas_run_active() {
             return None;
         }
         Some(&self.current_results()?.summary)
@@ -1932,8 +1934,13 @@ impl Studio {
 }
 
 impl Studio {
+    pub(super) fn canvas_loop_step(&self, id: &Id) -> bool {
+        self.current_results()
+            .is_some_and(|r| r.loop_steps.contains(id))
+    }
+
     pub(super) fn canvas_stop_id(&self) -> Option<&Id> {
-        if self.run_goes_on() {
+        if self.canvas_run_active() {
             return None;
         }
         let report = &self.current_results()?.report;
@@ -1943,8 +1950,11 @@ impl Studio {
     }
 
     pub(super) fn canvas_elapsed(&self) -> Option<String> {
-        if self.run_goes_on() {
-            return self.toolbar_run_time();
+        if self.canvas_run_active() {
+            return self
+                .run_goes_on()
+                .then(|| self.toolbar_run_time())
+                .flatten();
         }
         Some(took_words(self.current_results()?.took, self.locale))
     }
@@ -1952,13 +1962,18 @@ impl Studio {
     pub(super) fn canvas_evidence(&self, node: &Node) -> Option<flowchart_run::Evidence> {
         use in_memory_run::run_summary::TerminalMark;
         use lensweft_editor::Branch;
-        if self.run_goes_on() {
+        if self.canvas_run_active() {
             return None;
         }
         let results = self.current_results()?;
         let report = &results.report;
         let id = node.id();
         let say = |en, vi| self.locale.label(Msg::Source(en, vi)).to_owned();
+        // A loop can write a different value on each visit. A final report
+        // alone does not establish the round of every displayed value.
+        if results.loop_steps.contains(id) {
+            return None;
+        }
         let mark = results.summary.terminal_mark(id);
         let stop = self.canvas_stop_id() == Some(id);
         let skipped = matches!(mark, Some(TerminalMark::NotTaken))
@@ -1974,7 +1989,7 @@ impl Studio {
             report.business_reason.as_ref().map(|r| {
                 (
                     String::new(),
-                    run_results::readable(r.message.as_deref().unwrap_or(&r.code)),
+                    run_results::excerpt(r.message.as_deref().unwrap_or(&r.code), false),
                 )
             })
         } else if let Some(branch) = results.summary.taken(id) {
@@ -2004,11 +2019,14 @@ impl Studio {
                     return None;
                 }
                 let name = self.document.editable()?.variable_name(output)?;
-                let text = shown_text(value, self.locale);
-                let text = if matches!(value, Value::Text(v) if !v.is_empty()) {
-                    format!("“{text}”")
+                let text = if in_memory_run::is_secret(name) {
+                    say("Hidden", "Đã ẩn")
+                } else if let Value::Text(text) = value
+                    && !text.is_empty()
+                {
+                    format!("“{}”", run_results::excerpt(text, false))
                 } else {
-                    text
+                    shown_text(value, self.locale)
                 };
                 Some((name.to_owned(), text))
             })

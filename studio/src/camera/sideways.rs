@@ -130,40 +130,45 @@ impl Studio {
         layout
     }
 
-    pub(super) fn direction_buttons(
-        &self,
-        height: Pixels,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        let current = self.document.editable().map(Draft::direction);
-        [
+    pub(super) fn direction_button(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let down = self.flow_shape() == Some(Cmd::Vertical);
+        let (next, word, cmd) = if down {
             (
-                "canvas-across",
                 Orientation::Horizontal,
                 Msg::Source("Across", "Ngang"),
-            ),
+                Cmd::OneLine,
+            )
+        } else {
             (
-                "canvas-down",
                 Orientation::Vertical,
                 Msg::Source("Down", "Dọc"),
-            ),
-        ]
-        .map(|(key, direction, words)| {
-            let label = self.locale.label(words);
-            let active = current == Some(direction) && self.flow_shape() != Some(Cmd::Horizontal);
-            ui::parts::Parts::new(theme, ui::parts::Density::Compact)
-                .segment(key, label, active)
-                .flex_auto()
-                .debug_selector(move || key.into())
-                .h(height)
-                .px(px(9.))
-                .text_size(px(metrics::BODY))
-                .on_click(cx.listener(move |s, _, w, c| s.turn_canvas(direction, w, c)))
-        })
+                Cmd::Vertical,
+            )
+        };
+        let label = self.locale.label(word);
+        let tip = format!("{label} · {}", cmd.shortcut());
+        button(theme, "canvas-direction")
+            .debug_selector(|| "canvas-direction".into())
+            .key_context("LayoutTrigger")
+            .track_focus(&self.layout_trigger)
+            .aria_label(label)
+            .aria_keyshortcuts(cmd.shortcut())
+            .tooltip(commands::tip(theme, &tip))
+            .size(px(28.))
+            .bg(rgb(theme.node))
+            .rounded(px(8.))
+            .p_0()
+            .justify_center()
+            .child(commands::direction_picture(down, theme.muted, 6.))
+            .on_click(cx.listener(move |s, _, w, c| s.turn_canvas(next, w, c)))
     }
 
-    fn turn_canvas(&mut self, direction: Orientation, w: &mut Window, c: &mut Context<Self>) {
+    pub(in crate::studio) fn turn_canvas(
+        &mut self,
+        direction: Orientation,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         if !self.navigable(c)
             || self.file_busy
             || self.form_waits(c)
@@ -491,8 +496,8 @@ mod tests {
         });
         let before = center(cx);
         for (button, direction) in [
-            ("canvas-across", Orientation::Horizontal),
-            ("canvas-down", Orientation::Vertical),
+            ("canvas-direction", Orientation::Horizontal),
+            ("canvas-direction", Orientation::Vertical),
         ] {
             let target = cx.debug_bounds(button).unwrap().center();
             cx.simulate_click(target, Default::default());
@@ -573,7 +578,7 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|w, c| w.draw(c).clear(c));
-        let bar = cx.debug_bounds("canvas-down").unwrap();
+        let bar = cx.debug_bounds("canvas-direction").unwrap();
         studio.read_with(cx, |s, _| {
             let last = s.canvas_controls.borrow()["node-wide-23"].bounds.get();
             assert!(
@@ -589,7 +594,7 @@ mod tests {
         cx.simulate_resize(size(px(1600.), px(900.)));
         cx.run_until_parked();
         let mut press = |command: Cmd| {
-            for id in ["canvas-layout", command.id()] {
+            for id in ["zoom-reset", command.id()] {
                 let at = cx.debug_bounds(id).unwrap().center();
                 cx.simulate_click(at, Default::default());
                 cx.run_until_parked();

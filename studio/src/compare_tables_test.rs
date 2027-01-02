@@ -1871,7 +1871,7 @@ fn the_threads_are_shown_as_the_person_chose(app: &mut TestAppContext) {
     keys(cx, "t");
     assert_eq!((chosen(cx), into_results(cx)), (Threads::None, None));
     // The menu says which one it is, and sets it.
-    click(cx, "canvas-layout");
+    click(cx, "zoom-reset");
     assert!(cx.debug_bounds("view.no_threads").is_some());
     click(cx, "view.all_threads");
     assert_eq!(chosen(cx), Threads::All);

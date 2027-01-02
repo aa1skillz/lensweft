@@ -499,8 +499,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenRunMenu, Some("RunMenuTrigger")),
         KeyBinding::new("space", OpenRunMenu, Some("RunMenuTrigger")),
         KeyBinding::new("down", OpenRunMenu, Some("RunMenuTrigger")),
-        KeyBinding::new("enter", OpenLayout, Some("LayoutTrigger")),
-        KeyBinding::new("space", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("down", OpenLayout, Some("LayoutTrigger")),
         KeyBinding::new("enter", ChooseMenu, Some("CommandItem")),
         KeyBinding::new("space", ChooseMenu, Some("CommandItem")),
@@ -529,6 +527,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
         KeyBinding::new("ctrl-0", ResetZoom, canvas_keys),
+        KeyBinding::new("ctrl-=", ZoomIn, canvas_keys),
+        KeyBinding::new("ctrl--", ZoomOut, canvas_keys),
         KeyBinding::new("f", Fit, canvas_keys),
         KeyBinding::new("t", NextThreads, canvas_keys),
         KeyBinding::new("alt-1", Vertical, workspace),
@@ -770,6 +770,8 @@ pub struct Studio {
     open_subflow_focus: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
+    strip_focus: FocusHandle,
+    strip_cursor: Option<(DraftPin, usize)>,
     focus_trigger: FocusHandle,
     menu_items: [FocusHandle; commands::MENU_ROOM],
     menu_scroll: ScrollHandle,
@@ -1288,6 +1290,8 @@ impl Studio {
             open_subflow_focus: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
+            strip_focus: cx.focus_handle().tab_stop(true),
+            strip_cursor: None,
             focus_trigger: cx.focus_handle().tab_stop(true),
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             menu_scroll: ScrollHandle::new(),
@@ -6004,7 +6008,7 @@ impl Studio {
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
                         .bottom_0()
-                        .right(shell.camera_footer_gap())
+                        .left(px(12.))
                         .h(px(shell.canvas_bar()))
                         .flex()
                         .items_center()
@@ -6018,10 +6022,7 @@ impl Studio {
                             .absolute()
                             .inset_0(),
                         )
-                        .child(
-                            ui::parts::quiet_group(theme, "canvas-controls")
-                                .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
-                        ),
+                        .child(self.canvas_layout(Some(zoom), shell, theme, cx)),
                 )
             })
             // After the steps, so the dots of the ground stay below it.

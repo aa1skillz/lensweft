@@ -1,0 +1,217 @@
+mod canvas_run {
+    use super::*;
+
+    fn output(name: &str, text: &str) -> Wire {
+        let mut v = variable("out", "Text", "output");
+        v["name"] = json!(name);
+        flow(
+            json!([v]),
+            json!([step(
+                "clean",
+                "text.trim",
+                json!({"text":typed("Text",text)}),
+                json!({"text":"out"})
+            )]),
+        )
+    }
+    fn start(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+        studio.update_in(cx, |s, w, c| {
+            s.open_in_memory(None, w, c);
+            s.start_in_memory(w, c);
+        });
+    }
+    #[gpui::test]
+    fn secret_outputs_are_hidden_on_card_and_in_speech(app: &mut TestAppContext) {
+        for (name, locale, hidden) in [
+            ("password", Locale::En, "Hidden"),
+            ("Mật khẩu", Locale::Vi, "Đã ẩn"),
+            ("api token", Locale::En, "Hidden"),
+        ] {
+            let (studio, cx) = mount(app, &output(name, "  private-canary  "), locale, false);
+            start(&studio, cx);
+            assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+            studio.read_with(cx, |s, _| {
+                let node = &s.document.editable().unwrap().root().nodes[0];
+                assert_eq!(
+                    s.canvas_evidence(node).unwrap().row.unwrap(),
+                    (name.into(), hidden.into())
+                );
+            });
+            assert!(says(cx, &format!("{name} {hidden}")));
+            assert!(!says(cx, &format!("{name} “private-canary”")));
+        }
+    }
+    #[gpui::test]
+    fn long_output_is_cut_before_the_card_is_spoken(app: &mut TestAppContext) {
+        let text = "é".repeat(2048);
+        let (studio, cx) = mount(app, &output("depot", &text), Locale::En, false);
+        start(&studio, cx);
+        assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+        let value = studio.read_with(cx, |s, _| {
+            s.canvas_evidence(&s.document.editable().unwrap().root().nodes[0])
+                .unwrap()
+                .row
+                .unwrap()
+                .1
+        });
+        assert!(value.ends_with("…”") && value.chars().count() < 200);
+        assert!(says(cx, &format!("depot {value}")));
+    }
+    #[gpui::test]
+    fn lost_second_run_never_revives_first_run(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, &output("depot", "North"), Locale::En, false);
+        start(&studio, cx);
+        assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+        studio.update_in(cx, |s, w, c| {
+            s.open_in_memory(None, w, c);
+            s.in_memory
+                .as_ref()
+                .unwrap()
+                .hold_terminal_delivery
+                .set(true);
+            s.start_in_memory(w, c);
+            let a = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            let (receipt, run) = (a.receipt.clone(), a.identity.run);
+            assert!(!s.apply_in_memory_observation(&receipt, run, (vec![], 0), (None, true), w, c));
+            let node = &s.document.editable().unwrap().root().nodes[0];
+            assert!(s.last_report().is_some());
+            assert!(s.canvas_evidence(node).is_none());
+            assert!(s.run_terminal_mark(node.id()).is_none());
+            assert!(s.canvas_elapsed().is_none());
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("canvas-run-strip").is_none());
+    }
+    #[gpui::test]
+    fn strip_opens_a_fold_with_the_keyboard(app: &mut TestAppContext) {
+        let wire = flow(
+            json!([]),
+            json!([{"id":"test","kind":"if","version":2,"condition":{"kind":"literal","value":{"type":"Boolean","value":true}},"then":[step("bad","queue.raise_business",json!({"code":typed("Text","CHECK"),"message":typed("Text","Missing number")}),json!({}))],"else":[]}]),
+        );
+        for (locale, label) in [(Locale::En, "failed at"), (Locale::Vi, "lỗi tại")] {
+            let (studio, cx) = mount(app, &wire, locale, false);
+            start(&studio, cx);
+            assert!(matches!(
+                terminal(&studio, cx),
+                runtime_v1::Terminal::Failed(_)
+            ));
+            studio.update(cx, |s, c| {
+                let draft = s.document.editable_mut().unwrap();
+                draft.selected = None;
+                draft.folded.insert(Id::new("test").unwrap());
+                c.notify();
+            });
+            settle(cx);
+            assert!(says(cx, label));
+            for _ in 0..100 {
+                if cx.update(|w, c| studio.read(c).strip_focus.is_focused(w)) {
+                    break;
+                }
+                cx.simulate_keystrokes("tab");
+            }
+            assert!(cx.update(|w, c| studio.read(c).strip_focus.is_focused(w)));
+            keys(cx, "right left right enter");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(draft.folded.is_empty());
+                assert_eq!(draft.selected.as_ref().unwrap().as_str(), "bad");
+            });
+        }
+    }
+    #[gpui::test]
+    fn inner_events_preserve_the_call_clock_but_gaps_forget_it(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, &output("depot", "North"), Locale::En, false);
+        studio.update_in(cx, |s, w, c| {
+            s.open_in_memory(None, w, c);
+            s.in_memory
+                .as_ref()
+                .unwrap()
+                .hold_terminal_delivery
+                .set(true);
+            s.start_in_memory(w, c);
+            let a = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            let (receipt, run) = (a.receipt.clone(), a.identity.run);
+            let make = |ordinal, node: &str, phase| StepUpdate {
+                workflow_id: a.workflow.clone(),
+                revision: a.revision,
+                generation: run.get(),
+                ordinal,
+                event: runtime_v1::Event {
+                    node: Id::new(node).unwrap(),
+                    phase,
+                },
+            };
+            let updates = vec![
+                make(0, "clean", Phase::Started),
+                make(1, "inner", Phase::Started),
+                make(2, "inner", Phase::Completed),
+                make(3, "clean", Phase::Completed),
+            ];
+            let gap = make(5, "clean", Phase::Completed);
+            let id = Id::new("clean").unwrap();
+            s.apply_in_memory_observation(&receipt, run, (updates, 0), (None, false), w, c);
+            assert!(
+                s.in_memory
+                    .as_ref()
+                    .unwrap()
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .card_times
+                    .contains_key(&id)
+            );
+            s.apply_in_memory_observation(&receipt, run, (vec![gap], 0), (None, false), w, c);
+            assert!(
+                !s.in_memory
+                    .as_ref()
+                    .unwrap()
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .card_times
+                    .contains_key(&id)
+            );
+            s.let_run_end();
+        });
+    }
+
+    #[gpui::test]
+    fn a_call_with_inner_work_gets_a_duration(app: &mut TestAppContext) {
+        let mut wire = flow(
+            json!([variable("depot", "Text", "output")]),
+            json!([{"id":"call","kind":"call","version":1,"subflow":"format","inputs":{"source":typed("Text"," North ")},"outputs":{"result":"depot"}}]),
+        );
+        wire["subflows"] = json!([{"id":"format","name":"Order label","layout":{"positions":{}},"variables":[variable("source","Text","input"),variable("result","Text","output")],"body":[step("inside","text.trim",json!({"text":{"kind":"variable","id":"source"}}),json!({"text":"result"}))]}]);
+        let (studio, cx) = mount(app, &wire, Locale::En, false);
+        start(&studio, cx);
+        assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+        studio.read_with(cx, |s, _| {
+            let call = &s.document.editable().unwrap().root().nodes[0];
+            assert!(s.canvas_evidence(call).unwrap().time.is_some());
+        });
+    }
+    #[gpui::test]
+    fn repeated_steps_do_not_claim_one_round_as_the_whole_run(app: &mut TestAppContext) {
+        let wire = flow(
+            json!([
+                variable("items", "List", "local"),
+                variable("item", "Text", "local"),
+                variable("depot", "Text", "output")
+            ]),
+            json!([step("split","text.split",json!({"text":typed("Text","North,South"),"delimiter":typed("Text",",")}),json!({"parts":"items"})),
+        {"id":"each","kind":"for_each","items":"items","item":"item","body":[step("clean","text.trim",json!({"text":{"kind":"variable","id":"item"}}),json!({"text":"depot"}))]}]),
+        );
+        let (studio, cx) = mount(app, &wire, Locale::En, false);
+        start(&studio, cx);
+        assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+        studio.read_with(cx, |s, _| {
+            let inner = s
+                .document
+                .editable()
+                .unwrap()
+                .node(&Id::new("clean").unwrap())
+                .unwrap();
+            assert!(s.canvas_evidence(inner).is_none());
+        });
+    }
+}
