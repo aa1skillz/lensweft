@@ -6,8 +6,6 @@ use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers, relative};
 use run_rows::disc;
 
-/// So long after a run its results still arrive.
-const FRESH: Duration = Duration::from_millis(900);
 const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
 
 const LIST: f32 = 248.;
@@ -20,6 +18,8 @@ const COMPACT_ITEM: f32 = 28.;
 pub(in crate::studio) const INSET: f32 = 24.;
 const GRID_INSET: f32 = metrics::SPACE_16;
 const GRID_BORDER: f32 = 0.;
+/// Leave room for the answer before labelling Copy and Save.
+pub(super) const NAMED_ACTIONS: f32 = 600.;
 const WIDE_STEPS: f32 = 900.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
@@ -68,6 +68,27 @@ pub(in crate::studio) fn took_words(took: Duration, locale: Locale) -> String {
             seconds % 60
         ),
     }
+}
+
+fn display_date(iso: &str, locale: Locale) -> String {
+    let mut parts = iso.split('-');
+    if let (Some(year), Some(month), Some(day), None) = (
+        parts.next(),
+        parts.next().and_then(|m| m.parse::<usize>().ok()),
+        parts.next(),
+        parts.next(),
+    ) && let Some(label) = [
+        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(month)
+    {
+        let day = day.trim_start_matches('0');
+        return match locale {
+            Locale::En => format!("{day} {label} {year}"),
+            Locale::Vi => format!("{day} thg {month} {year}"),
+        };
+    }
+    iso.into()
 }
 
 /// A value as it is copied.
@@ -174,6 +195,31 @@ impl Results {
         format!("{status}, {}", took_words(self.took, locale))
     }
 
+    pub(in crate::studio) fn view_caption(
+        &self,
+        plain: bool,
+        locale: Locale,
+        cx: &App,
+    ) -> Option<String> {
+        let count = row_words(self.visible_count(plain, cx)?, locale);
+        let label = if let Some(diff) = self.differences().filter(|_| !plain) {
+            diff.caption(locale, cx)
+        } else {
+            let check = self.input_check()?;
+            let group = match check.group {
+                2 => Msg::Source("Left out", "Đã bỏ"),
+                1 => Msg::Source("Stayed", "Đã giữ"),
+                _ => Msg::Source("All", "Tất cả"),
+            };
+            format!(
+                "{}, {}",
+                self.name(&self.report.tables[check.input].output),
+                locale.label(group)
+            )
+        };
+        Some(format!("{label}, {count}"))
+    }
+
     pub(super) fn item_words(&self, item: Item, locale: Locale) -> (Icon, String, String) {
         let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
         match item {
@@ -181,7 +227,7 @@ impl Results {
                 Icon::Warning,
                 say("Problem", "Vấn đề"),
                 match self.failed_step() {
-                    Some(step) => self.summary.title(step),
+                    Some(step) => self.summary.title(step, locale),
                     None => String::new(),
                 },
             ),
@@ -224,7 +270,10 @@ impl Results {
                 // Two steps can write the same table. The step tells them apart.
                 if run_results::shared_table(&self.report.tables, &table.output) {
                     let preview = say("Step preview", "Xem trước theo bước");
-                    words = format!("{} · {preview} · {words}", self.summary.title(&table.node));
+                    words = format!(
+                        "{} · {preview} · {words}",
+                        self.summary.title(&table.node, locale)
+                    );
                 }
                 (Icon::Table, self.name(&table.output), words)
             }
@@ -311,6 +360,20 @@ impl Results {
     pub(in crate::studio) fn answer(&self, locale: Locale) -> String {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let status = self.status();
+        if status == ExecutionStatus::Uncertain {
+            return status.label(locale).to_owned();
+        }
+        if matches!(
+            self.report.terminal,
+            Terminal::Failed(lensweft_runtime::runtime_v1::Failure::MissingColumn)
+        ) && let Some(column) = self.report.refused_column.as_ref()
+        {
+            let name = run_results::readable(column);
+            return match locale {
+                Locale::En => format!("Column {name} is missing"),
+                Locale::Vi => format!("Thiếu cột {name}"),
+            };
+        }
         if status != ExecutionStatus::Succeeded {
             return match self.failed_words(locale) {
                 Some(words) => words,
@@ -331,7 +394,6 @@ impl Results {
                 ),
             };
         };
-        let (id, value) = &self.report.outputs[at];
         if let Some(found) = self.comparisons.get(&at) {
             let [left, right] = [&found.tables[0], &found.tables[1]];
             if none_matched(
@@ -358,11 +420,29 @@ impl Results {
                 false => words.join(", "),
             };
         }
-        let shown = match value {
-            Value::Table(table) => row_words(table.rows().len(), locale),
-            value => run_results::excerpt(&shown_text(value, locale), false),
-        };
-        format!("{}: {shown}", self.name(id))
+        self.output_title(at, locale)
+    }
+
+    fn unmatched_filter(&self, at: usize) -> bool {
+        self.check
+            .as_ref()
+            .is_some_and(|check| check.output == at && check.counts()[1] == 0)
+    }
+
+    pub(super) fn output_title(&self, at: usize, locale: Locale) -> String {
+        let (id, value) = &self.report.outputs[at];
+        let name = self.name(id);
+        match value {
+            Value::Table(_) if self.unmatched_filter(at) => locale
+                .label(Msg::Source("No rows matched", "Không có hàng nào khớp"))
+                .into(),
+            Value::Table(t) => format!("{} {name}", locale.quantity(t.rows().len())),
+            Value::ListText(items) => format!("{} {name}", locale.quantity(items.len())),
+            Value::Integer(n) => locale.grouped(&n.to_string()),
+            Value::Boolean(_) => shown_text(value, locale),
+            Value::Date(d) => display_date(&d.to_string(), locale),
+            _ => name,
+        }
     }
 }
 
@@ -372,6 +452,7 @@ impl Studio {
         &self,
         results: &Results,
         open: bool,
+        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -444,6 +525,17 @@ impl Studio {
             None => heading.clone(),
         };
         let answer = results.answer(locale);
+        let answer = if open
+            && results.page == Page::Results
+            && (results.input_check().is_some()
+                || (!self.plain_comparison && results.differences().is_some()))
+        {
+            results
+                .view_caption(self.plain_comparison, locale, cx)
+                .unwrap_or(answer)
+        } else {
+            answer
+        };
         let spoken = match answer == heading {
             true => spoken,
             false => format!("{answer}. {spoken}"),
@@ -457,8 +549,9 @@ impl Studio {
         let other = other.map(|item| results.item_words(item, locale));
         let comparison = { results.differences() }
             .filter(|_| open && results.page == Page::Results && !self.plain_comparison);
-        let parts = { comparison.filter(|_| other.is_none()) }
-            .and_then(|shown| self.differences_answer(shown, theme, cx));
+        let parts = comparison
+            .filter(|_| other.is_none())
+            .map(|shown| shown.title(locale, cx));
         let rule = comparison.and_then(|shown| self.differences_rule(shown, theme, cx));
         let rule = rule.map(IntoElement::into_any_element);
         let quiet = |text: String| {
@@ -470,33 +563,177 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
+        let primary = open && results.page == Page::Results && self.last_width >= 900;
+        let selected = match results.item {
+            Some(Item::Output(at))
+                if primary
+                    && !results.comparisons.contains_key(&at)
+                    && results.status() == ExecutionStatus::Succeeded =>
+            {
+                Some(at)
+            }
+            _ => None,
+        };
+        let scalar = selected.filter(|at| {
+            matches!(
+                results.report.outputs[*at].1,
+                Value::Integer(_) | Value::Boolean(_) | Value::Date(_)
+            )
+        });
         let words = |text: String| {
             div()
+                .when(primary, |title| {
+                    title
+                        .text_size(px(if scalar.is_some() {
+                            28.
+                        } else if self.last_width < 1366 {
+                            17.
+                        } else {
+                            20.
+                        }))
+                        .line_height(px(32.))
+                })
                 .debug_selector(|| "run-answer".into())
                 .flex_initial()
+                .when(
+                    primary && width >= 540. && text.chars().count() <= 20,
+                    |title| title.flex_none(),
+                )
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let answers = match (parts, other) {
-            (Some(parts), _) => vec![
-                div()
-                    .debug_selector(|| "run-answer".into())
-                    .flex_initial()
-                    .min_w_0()
-                    .child(parts)
-                    .into_any_element(),
-            ]
-            .into_iter()
-            .chain(rule)
-            .collect(),
-            (None, Some((_, name, caption))) => {
+        let answers = match (parts, other, selected) {
+            (None, _, Some(at)) => {
+                let mut answer = vec![words(results.output_title(at, locale)).into_any_element()];
+                if let Some(at) = scalar {
+                    answer.push(
+                        quiet(results.name(&results.report.outputs[at].0)).into_any_element(),
+                    );
+                }
+                answer
+            }
+            (Some(title), _, _) => vec![words(title).into_any_element()]
+                .into_iter()
+                .chain(rule)
+                .collect(),
+            (None, Some((_, name, _)), _)
+                if let Some(check) = &results.check
+                    && results.item == Some(Item::Rows(check.input)) =>
+            {
+                let number = locale.quantity(
+                    results
+                        .visible_count(self.plain_comparison, cx)
+                        .unwrap_or_default(),
+                );
+                let title = match (locale, check.group) {
+                    (Locale::En, 2) => format!("{number} {name} left out"),
+                    (Locale::En, 1) => format!("{number} {name} stayed"),
+                    (Locale::Vi, 2) => format!("Đã bỏ {number} {name}"),
+                    (Locale::Vi, 1) => format!("Đã giữ {number} {name}"),
+                    _ => format!("{number} {name}"),
+                };
+                vec![words(title).into_any_element()]
+            }
+            (None, Some((_, name, caption)), _) => {
                 let name = [words(name), quiet(caption)].map(IntoElement::into_any_element);
                 name.into_iter().chain(rule).collect()
             }
-            (None, None) => vec![words(answer).into_any_element()],
+            (None, None, _) => vec![words(answer).into_any_element()],
         };
+        let source = results
+            .shown_step()
+            .filter(|_| primary && !stale && self.in_memory.is_none() && comparison.is_none())
+            .filter(|step| self.step_is_there(step))
+            .map(|step| {
+                let title = results.summary.title(step, locale);
+                let step = step.clone();
+                let handle = results.focus.source.clone();
+                let identity = results.identity;
+                let family = match results.item {
+                    Some(Item::Rows(_)) => Family::Table,
+                    Some(Item::Output(i)) => match results.report.outputs[i].1 {
+                        Value::Table(_) | Value::Date(_) => Family::Table,
+                        Value::Boolean(_) => Family::Logic,
+                        Value::Integer(_) => Family::Number,
+                        _ => Family::Text,
+                    },
+                    _ => Family::Neutral,
+                };
+                let tone = theme.tone(family);
+                let compact = width < 640.
+                    || (width < 710. && (scalar.is_some() || title.chars().count() > 14));
+                let icon =
+                    selected.map_or(Icon::Table, |i| value_icon(&results.report.outputs[i].1));
+                let button = div()
+                    .id("result-source")
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .cursor_pointer()
+                    .when(compact, |button| {
+                        button
+                            .flex_none()
+                            .p_1()
+                            .rounded(px(metrics::CHIP_RADIUS))
+                            .bg(rgb(tone.fill))
+                            .tooltip(rail::status_tip(theme, &title))
+                            .child(icon.glyph(tone.ink))
+                    })
+                    .when(!compact, |button| {
+                        button.child(crate::ui::form_controls::field::result_tag(
+                            Theme {
+                                selection: tone.fill,
+                                accent: tone.ink,
+                                ..theme
+                            },
+                            title.into(),
+                        ))
+                    })
+                    .debug_selector(|| "result-source".into())
+                    .max_w(px(180.))
+                    .track_focus(&handle);
+                in_memory_run::pressed(button, cx, move |s, w, c| {
+                    if s.in_memory.is_none()
+                        && s.results.as_ref().is_some_and(|r| {
+                            r.identity == identity
+                                && r.pin.same_steps(s)
+                                && r.shown_step() == Some(&step)
+                        })
+                    {
+                        s.show_run_step(&step, w, c);
+                    }
+                })
+            });
+        let check = results
+            .check
+            .as_ref()
+            .filter(|check| {
+                primary
+                    && results.item == Some(Item::Rows(check.input))
+                    && !self.last_run_is_old()
+                    && self.last_width >= 1000
+            })
+            .map(|check| {
+                let identity = results.identity;
+                let output = results.output_title(check.output, locale);
+                let back = Parts::new(theme, Density::Compact).button(
+                    "return-output",
+                    Button::Quiet,
+                    match locale {
+                        Locale::En => format!("Back to {output}"),
+                        Locale::Vi => format!("Về {output}"),
+                    },
+                    None,
+                );
+                div()
+                    .flex()
+                    .items_center()
+                    .child(in_memory_run::pressed(back, cx, move |s, w, c| {
+                        s.choose_check(3, identity, w, c)
+                    }))
+                    .into_any_element()
+            });
         let finished = div()
             .flex()
             .flex_1()
@@ -523,9 +760,52 @@ impl Studio {
                     .flex()
                     .flex_1()
                     .items_center()
-                    .gap_3()
+                    .gap(px(6.))
                     .min_w_0()
                     .children(answers)
+                    .children(source)
+                    .children(check)
+                    .child(div().flex_1())
+                    .children(
+                        (primary
+                            && self.in_memory.is_none()
+                            && (results.input_check().is_some()
+                                || results
+                                    .open_table()
+                                    .is_some_and(|at| !results.unmatched_filter(at)))
+                            && (!results.too_large_to_copy
+                                || results.projected(self.plain_comparison, cx)))
+                        .then(|| {
+                            let identity = results.identity;
+                            let item = results.item;
+                            let copy = locale.label(Msg::Source("Copy", "Sao chép"));
+                            let parts = Parts::new(theme, Density::Compact);
+                            let button = if width >= NAMED_ACTIONS {
+                                parts.button("copy-result", Button::Quiet, copy, None)
+                            } else {
+                                parts
+                                    .action("copy-result", Button::Icon, copy)
+                                    .tooltip(rail::status_tip(theme, copy))
+                                    .child(Icon::ClipboardWrite.glyph(theme.muted))
+                            };
+                            in_memory_run::pressed(
+                                button.px_1().debug_selector(|| "copy-result".into()),
+                                cx,
+                                move |s, _, c| {
+                                    if s.in_memory.is_none()
+                                        && let Some(r) = s.results.as_ref().filter(|r| {
+                                            r.identity == identity
+                                                && r.item == item
+                                                && r.page == Page::Results
+                                        })
+                                        && let Some(view) = r.snapshot(s.plain_comparison, c)
+                                    {
+                                        s.copy_visible(view, r.export_source(), c);
+                                    }
+                                },
+                            )
+                        }),
+                    )
                     .children(old.map(|old| {
                         quiet(old)
                             .id("run-results-old")
@@ -545,6 +825,123 @@ impl Studio {
     }
 
     /// What is below the line with the answer.
+    fn result_tabs(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Div {
+        use gpui_component::{Sizable, tab::TabBar};
+        let locale = self.locale;
+        let labels = [
+            lower_panel::RESULTS,
+            Msg::Source("Activity", "Hoạt động"),
+            Msg::Source("Earlier", "Trước đây"),
+        ];
+        let pages = [Page::Results, Page::Steps, Page::Earlier];
+        let count = if self.has_run_list() { 3 } else { 2 };
+        let tabs = TabBar::new("result-pages")
+            .segmented()
+            .small()
+            .children(
+                labels
+                    .into_iter()
+                    .take(count)
+                    .map(|label| locale.label(label)),
+            )
+            .selected_index(results.page as usize)
+            .on_click(cx.listener(move |s, at: &usize, w, c| {
+                if let Some(page) = pages.get(*at) {
+                    s.choose_results_page(*page, w, c);
+                }
+            }));
+        let check_input = results
+            .check
+            .as_ref()
+            .filter(|check| {
+                results.page == Page::Results
+                    && results.item == Some(Item::Output(check.output))
+                    && !self.last_run_is_old()
+                    && self.last_width >= 1000
+            })
+            .map(|check| {
+                let counts = check.counts();
+                let identity = results.identity;
+
+                let label = match locale {
+                    Locale::En => format!("{} left out", locale.quantity(counts[2])),
+                    Locale::Vi => format!("Đã bỏ {} hàng", locale.quantity(counts[2])),
+                };
+                in_memory_run::pressed(
+                    Parts::new(theme, Density::Compact)
+                        .button("result-check", Button::Quiet, label, None)
+                        .debug_selector(|| "result-check".into()),
+                    cx,
+                    move |s, w, c| s.choose_check(2, identity, w, c),
+                )
+            });
+        let filters = results
+            .check
+            .as_ref()
+            .filter(|check| {
+                results.page == Page::Results
+                    && results.item == Some(Item::Rows(check.input))
+                    && self.last_width >= 1000
+                    && !self.last_run_is_old()
+            })
+            .map(|check| {
+                let identity = results.identity;
+                let counts = check.counts();
+                let words = match locale {
+                    Locale::En => ["All", "Stayed", "Left out"],
+                    Locale::Vi => ["Tất cả", "Giữ", "Bỏ"],
+                };
+                use crate::ui::form_controls::field::{segment, segment_track};
+                segment_track(theme, div().flex().items_center()).children(
+                    words
+                        .into_iter()
+                        .zip(counts)
+                        .enumerate()
+                        .map(|(i, (word, n))| {
+                            let label = format!("{word} {n}");
+                            let button = div()
+                                .id(("filter-choice", i))
+                                .role(Role::Button)
+                                .aria_label(label.clone())
+                                .cursor_pointer()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .child(label);
+                            in_memory_run::pressed(
+                                segment(button, theme, i == check.group),
+                                cx,
+                                move |s, w, c| s.choose_check(i, identity, w, c),
+                            )
+                        }),
+                )
+            });
+        let tone = if results.went_on() {
+            theme.warning
+        } else {
+            results.status().tone(theme)
+        };
+        div()
+            .debug_selector(|| "result-pages".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .h(px(38.))
+            .child(tabs)
+            .children(check_input)
+            .children(filters)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(tone))
+                    .child(took_words(results.took, locale)),
+            )
+    }
+
     pub(in crate::studio) fn results_body(
         &self,
         width: f32,
@@ -592,16 +989,24 @@ impl Studio {
                 .results_and_viewer(results, width, theme, cx)
                 .into_any_element(),
         };
-        page.child(
+        let page = page.child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                .overflow_hidden()
                 .when(self.run_goes_on(), |body| body.opacity(DIMMED))
                 .child(body),
-        )
+        );
+        page.when(width >= 400. && self.sheet.height.get() >= 78, |page| {
+            if self.run_goes_on() {
+                page.child(div().flex_none().h(px(38.)))
+            } else {
+                page.child(self.result_tabs(results, theme, cx))
+            }
+        })
     }
 
     fn results_and_viewer(
@@ -639,10 +1044,11 @@ impl Studio {
             };
             let count = table.rows().len();
             // Include the header and room for the grid's note about visible spaces.
-            (self.last_height >= 720 && count <= 5 && grid_fits(room)).then(|| match pairs {
-                Some(pairs) => px(pairs.height(cx) + 2. * GRID_BORDER),
-                None => px((count + 1) as f32 * metrics::ROW_COMPACT + 24.),
-            })
+            if pairs.is_some() {
+                return None;
+            }
+            (self.last_height >= 720 && count <= 5 && grid_fits(room))
+                .then(|| px((count + 1) as f32 * metrics::ROW_COMPACT + 24.))
         });
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
@@ -658,8 +1064,8 @@ impl Studio {
                         "Quy trình này không đưa ra kết quả nào.",
                     ),
                     _ => say(
-                        "The run was stopped before it gave a result.",
-                        "Lượt chạy đã dừng trước khi có kết quả.",
+                        "No results are available for this run.",
+                        "Lượt chạy này không có kết quả.",
                     ),
                 }),
         };
@@ -779,7 +1185,15 @@ impl Studio {
             let row = button_base(theme, selector.clone())
                 .debug_selector(move || selector.to_string())
                 .role(Role::ListItem)
-                .aria_label(format!("{name}, {caption}"))
+                .aria_label(
+                    if on
+                        && let Some(view) = results.view_caption(self.plain_comparison, locale, cx)
+                    {
+                        view
+                    } else {
+                        format!("{name}, {caption}")
+                    },
+                )
                 .aria_selected(on)
                 .when(narrow_output, |row| {
                     row.tooltip(rail::status_tip(theme, &name))
@@ -933,7 +1347,7 @@ impl Studio {
         let (_, name, caption) = results.item_words(item, locale);
         let pairs = results.differences().filter(|_| !self.plain_comparison);
         let caption = match results.open_table().map(|at| &results.report.outputs[at].1) {
-            _ if let Some(pairs) = pairs => pairs.caption(locale, cx),
+            _ if let Some(view) = results.view_caption(self.plain_comparison, locale, cx) => view,
             Some(Value::Table(table)) => {
                 let columns = ["column", "columns", "cột"];
                 format!(
@@ -943,48 +1357,122 @@ impl Studio {
             }
             _ => caption,
         };
+        let name = if results.input_check().is_some() || pairs.is_some() {
+            caption.clone()
+        } else {
+            name
+        };
+        let empty = matches!(item,Item::Output(at) if results.unmatched_filter(at))
+            && self.last_width >= 1000
+            && !self.last_run_is_old();
         let body = match item {
+            _ if empty => self.reading(results, theme).into_any_element(),
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
             Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
             Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
                 Some(rows) => div()
+                    .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, c| {
+                        let key = &e.keystroke;
+                        if key.key == "c"
+                            && key.modifiers
+                                == (Modifiers {
+                                    control: true,
+                                    ..Default::default()
+                                })
+                            && s.results
+                                .as_ref()
+                                .and_then(|r| r.rows.as_ref())
+                                .is_some_and(|rows| rows.focus_handle(c).is_focused(w))
+                            && s.copy_result_range(c)
+                        {
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    }))
                     .debug_selector(|| "result-rows".into())
                     .map(|grid| match short_grid {
                         Some(height) => grid.h(height),
                         None => grid.flex_1(),
                     })
-                    .max_w(px(match pairs {
-                        Some(pairs) => pairs.width(cx) + 2. * GRID_BORDER,
-                        None => rows.result_width(cx) + 2. * GRID_BORDER,
-                    }))
+                    .overflow_hidden()
                     .min_h_0()
                     .min_w_0()
                     .ml(px(INSET))
                     .mr(px(GRID_INSET))
                     .mb_3()
-                    // Leave space for the table's outset keyboard focus ring.
                     .map(|grid| match pairs {
                         Some(pairs) => {
                             let grid = grid.child(pairs.view(&name, theme, cx));
                             pairs.with_chosen(grid, room - INSET - GRID_INSET, theme, cx)
                         }
-                        None => grid.child(rows.result_view(&name, cx)).into_any_element(),
+                        None => grid
+                            .child(rows.result_view(
+                                &name,
+                                room - INSET - GRID_INSET - 2. * GRID_BORDER,
+                                cx,
+                            ))
+                            .into_any_element(),
                     }),
                 None => {
                     let text = results.text.clone();
+                    let held = results.held();
+                    let value = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
+                    let in_title = self.last_width >= 900
+                        && results.status() == ExecutionStatus::Succeeded
+                        && matches!(item, Item::Output(_));
+                    let content = div()
+                        .id("result-value")
+                        .debug_selector(|| "result-value".into())
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .whitespace_normal();
+                    let content = match value {
+                        Some(Value::Integer(_) | Value::Date(_) | Value::Boolean(_))
+                            if in_title =>
+                        {
+                            content
+                        }
+                        Some(Value::Record(fields)) => {
+                            content.children(fields.iter().map(|(key, value)| {
+                                div()
+                                    .flex()
+                                    .min_h(px(30.))
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(150.))
+                                            .flex_none()
+                                            .text_color(rgb(theme.muted))
+                                            .child((*key).to_string()),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(shown_text(value, locale)),
+                                    )
+                            }))
+                        }
+                        Some(Value::ListText(items)) => {
+                            content.children(items.iter().enumerate().map(|(at, item)| {
+                                div()
+                                    .flex()
+                                    .min_h(px(30.))
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(36.))
+                                            .text_right()
+                                            .text_color(rgb(theme.muted))
+                                            .child(locale.quantity(at + 1)),
+                                    )
+                                    .child(run_results::readable(item))
+                            }))
+                        }
+                        _ => content.child(text),
+                    };
                     self.reading(results, theme)
                         .when(room < COMPACT_RESULTS_WIDTH, |reading| {
                             reading.px_2().py_1()
                         })
-                        .child(
-                            div()
-                                .id("result-value")
-                                .debug_selector(|| "result-value".into())
-                                .role(Role::Label)
-                                .aria_label(text.clone())
-                                .whitespace_normal()
-                                .child(text),
-                        )
+                        .child(content)
                         .into_any_element()
                 }
             },
@@ -1037,24 +1525,30 @@ impl Studio {
         });
         let compared = pairs.map(|pairs| {
             let notice = self.differences_notice(pairs, theme, cx);
-            let since = cx.background_executor().now().duration_since(results.ended);
-            let fresh = !cx.reduce_motion() && since < FRESH;
-            let band = pairs.band(fresh, theme, cx);
+            let filters = self.differences_answer(pairs, theme, cx);
             div()
                 .flex_none()
                 .ml(px(INSET))
                 .mr(px(GRID_INSET))
                 .pb(px(6.))
                 .children(notice)
-                .children(band)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .children(filters)
         });
         div()
             .id("result-viewer")
             .debug_selector(|| "result-viewer".into())
             .role(Role::Group)
-            .aria_label(format!("{name}, {caption}"))
+            .aria_label(if name == caption {
+                name
+            } else {
+                format!("{name}, {caption}")
+            })
             .flex()
             .flex_col()
+            .overflow_hidden()
             .children(compared)
             .children(
                 web_cells.map(|words| Parts::new(theme, Density::Compact).caption(words).px_4()),
@@ -1087,6 +1581,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let item = results.item.filter(|_| results.page == Page::Results)?;
+        if matches!(item,Item::Output(at) if results.unmatched_filter(at))
+            && self.last_width >= 1000
+            && !self.last_run_is_old()
+        {
+            return None;
+        }
         results
             .table_source(item)
             .filter(|_| self.in_memory.is_none())?;
@@ -1186,8 +1686,8 @@ impl Studio {
                 save.tooltip(rail::status_tip(
                     theme,
                     say(
-                        "Save the whole table in the original order. Spreadsheet apps may run formula-like values.",
-                        "Lưu toàn bộ bảng theo thứ tự gốc. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                        "Save the rows and columns shown here, in this order. Spreadsheet apps may run formula-like values.",
+                        "Lưu các hàng và cột đang hiện, theo thứ tự này. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
                     ),
                 ))
             })
@@ -1204,15 +1704,13 @@ impl Studio {
             .id("result-reading")
             .debug_selector(|| "result-reading".into())
             .track_focus(&reading)
-            .focus_visible(move |area| theme.focus_ring(area))
+            .focus_visible(move |area| area.border_l_2().border_color(rgb(theme.accent)))
             .aria_keyshortcuts("PageUp PageDown Home End")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // The ring stands clear of the edges of the sheet, and the words
-            // below the first word of the line on top.
             .m_1()
             .ml(px(INSET - metrics::SPACE_12))
             .rounded(px(metrics::CONTROL_RADIUS))
@@ -1282,11 +1780,28 @@ impl Studio {
             .and_then(|outcome| outcome.detail(script, locale))
             .or_else(|| script.map(|problem| crate::script::words(problem, locale)));
         let repeated = results.repeated_key.clone();
+        let fix = matches!(
+            report.terminal,
+            Terminal::Failed(lensweft_runtime::runtime_v1::Failure::MissingColumn)
+        )
+        .then(|| {
+            locale
+                .label(Msg::Source(
+                    "Check the file header or choose another column in the step.",
+                    "Kiểm tra tiêu đề tệp hoặc chọn cột khác trong bước.",
+                ))
+                .to_owned()
+        });
         let next = script
+            .or(fix)
             .or(repeated)
             .or_else(|| run_results::next_step(report, locale));
         // What a sentence names already needs no line of its own.
-        let said = next.clone().unwrap_or_default();
+        let said = format!(
+            "{} {}",
+            results.answer(locale),
+            next.clone().unwrap_or_default()
+        );
         let refused = refused
             .filter(|(_, _, name)| !said.contains(&**name))
             .map(|(id, caption, name)| line(id, format!("{caption}: {name}")));
@@ -1295,8 +1810,8 @@ impl Studio {
             .or_else(|| {
                 (!known && failed.is_none()).then(|| {
                     locale.label(Msg::Source(
-                        "The run was stopped before it gave a result.",
-                        "Lượt chạy đã dừng trước khi có kết quả.",
+                        "No results are available for this run.",
+                        "Lượt chạy này không có kết quả.",
                     ))
                 })
             })
@@ -1309,6 +1824,8 @@ impl Studio {
         });
         // The line with the answer names the step.
         self.reading(results, theme)
+            .gap_1()
+            .py_1()
             .children(problem.map(|words| line("run-results-problem", words.to_owned())))
             .children(reason.map(|words| {
                 line("run-results-business-reason", words).font_weight(FontWeight::SEMIBOLD)
@@ -1333,18 +1850,36 @@ impl Studio {
                 };
                 let words = within.unwrap_or_else(|| words.to_owned());
                 let click = step.clone();
+                let offer = self.filter_repair(cx).map(|repair| {
+                    let label = match locale {
+                        Locale::En => format!("Use {} instead", repair.name),
+                        Locale::Vi => format!("Dùng {} thay thế", repair.name),
+                    };
+                    let button = Parts::new(theme, Density::Compact)
+                        .button("result-repair", Button::Secondary, label, None)
+                        .debug_selector(|| "result-repair".into());
+                    in_memory_run::pressed(button, cx, move |s, w, c| {
+                        s.accept_filter_repair(&repair, w, c)
+                    })
+                });
                 body.child(
-                    div().flex().child(
-                        Parts::new(theme, Density::Compact)
-                            .button("run-results-show-step", Button::Secondary, words, icon)
-                            .debug_selector(|| "run-results-show-step".into())
-                            .key_context("ActivateChoice")
-                            .track_focus(&results.focus.show)
-                            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                s.mend_run_step(&step, w, c)
-                            }))
-                            .on_click(cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c))),
-                    ),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Parts::new(theme, Density::Compact)
+                                .button("run-results-show-step", Button::Secondary, words, icon)
+                                .debug_selector(|| "run-results-show-step".into())
+                                .key_context("ActivateChoice")
+                                .track_focus(&results.focus.show)
+                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                    s.mend_run_step(&step, w, c)
+                                }))
+                                .on_click(
+                                    cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c)),
+                                ),
+                        )
+                        .children(offer),
                 )
             })
     }
@@ -1358,7 +1893,7 @@ impl Studio {
         let entries = report.caught.iter().zip(&results.focus.caught);
         let entries = entries.enumerate().map(|(at, (caught, focus))| {
             let outcome = run_results::caught_outcome(report.terminal, caught, locale);
-            let step = results.summary.title(&caught.step);
+            let step = results.summary.title(&caught.step, locale);
             let times = locale.quantity(caught.failed);
             let mut lines = vec![match locale {
                 Locale::En => format!("{step}. Failed attempts: {times}."),
@@ -1386,7 +1921,7 @@ impl Studio {
                     Parts::new(theme, Density::Compact)
                         .button(("result-caught-show", at), Button::Secondary, words, None)
                         .debug_selector(move || format!("result-caught-show-{at}"))
-                        .aria_label(format!("{words}. {}", results.summary.title(&step)))
+                        .aria_label(format!("{words}. {}", results.summary.title(&step, locale)))
                         .key_context("ActivateChoice")
                         .track_focus(focus)
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -1431,7 +1966,7 @@ impl Studio {
             .enumerate()
             .filter(|(_, entry)| step.is_none_or(|id| id == &entry.node))
             .map(|(at, entry)| {
-                let title = results.summary.title(&entry.node);
+                let title = results.summary.title(&entry.node, locale);
                 let from = match entry.iteration {
                     Some(item) => format!(
                         "{title}, {} {}",
@@ -1486,29 +2021,90 @@ impl Studio {
     fn run_steps(&self, results: &Results, width: f32, theme: Theme, cx: &Context<Self>) -> Div {
         let stacked = width < 460.;
         let locale = self.locale;
-        let mut message_counts = std::collections::HashMap::new();
-        for entry in &results.report.log.entries {
-            *message_counts.entry(&entry.node).or_insert(0usize) += 1;
-        }
         let sizes = |step: &Id| {
-            let tables = results.report.tables.iter();
-            let tables = tables.filter(|table| table.node == *step);
-            let words = tables.map(|table| {
-                format!(
-                    "{} {}",
-                    results.name(&table.output),
-                    row_words(table.rows, locale)
-                )
+            let tables = results
+                .report
+                .tables
+                .iter()
+                .filter(|t| t.node == *step)
+                .map(|t| format!("{} {}", locale.quantity(t.rows), results.name(&t.output)));
+            let mut messages = results
+                .report
+                .log
+                .entries
+                .iter()
+                .filter(|entry| entry.node == *step);
+            let message = messages.next().map(|first| {
+                let more = messages.count();
+                if more == 0 {
+                    run_results::excerpt(&run_results::readable(&first.text), first.truncated)
+                } else {
+                    count(locale, more + 1, ["message", "messages", "thông báo"])
+                }
             });
-            let messages = message_counts
-                .get(step)
-                .map(|&total| count(locale, total, ["message", "messages", "thông báo"]));
-            words.chain(messages).collect::<Vec<_>>().join(", ")
+            let caught = results
+                .report
+                .caught
+                .iter()
+                .filter(|caught| caught.step == *step)
+                .map(|caught| {
+                    run_results::caught_outcome(results.report.terminal, caught, locale).to_string()
+                });
+            let values = results
+                .report
+                .outputs
+                .iter()
+                .filter(|(id, value)| {
+                    !matches!(value, Value::Table(_))
+                        && results
+                            .origins
+                            .get(id)
+                            .is_some_and(|(writer, _)| writer == step)
+                })
+                .map(|(id, value)| match value {
+                    Value::Integer(n) => locale.grouped(&n.to_string()),
+                    Value::Boolean(_) => shown_text(value, locale),
+                    Value::Date(d) => display_date(&d.to_string(), locale),
+                    Value::ListText(items) => {
+                        format!("{} {}", locale.quantity(items.len()), results.name(id))
+                    }
+                    Value::Text(t) => run_results::excerpt(&run_results::readable(t), false),
+                    _ => results.name(id),
+                });
+            tables
+                .chain(values)
+                .chain(message)
+                .chain(caught)
+                .collect::<Vec<_>>()
+                .join(" · ")
         };
         let open = results.peek.as_ref().map(|peek| &peek.step);
         let list = results
             .summary
             .view(open, sizes, &results.scroll[2], (locale, theme), cx);
+        let list = if results.sent_inputs.is_empty() {
+            list.into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .child(
+                    div()
+                        .max_h(px(84.))
+                        .id("activity-inputs")
+                        .overflow_y_scroll()
+                        .child(run_results::render_sent_inputs(
+                            &results.sent_inputs,
+                            true,
+                            locale,
+                            theme,
+                        )),
+                )
+                .child(div().flex_1().min_h_0().child(list))
+                .into_any_element()
+        };
         let peek = results.peek.as_ref().map(|peek| {
             let step = peek.step.clone();
             let there = self.step_is_there(&step);
@@ -1521,7 +2117,7 @@ impl Studio {
                 .id("run-step-detail")
                 .debug_selector(|| "run-step-detail".into())
                 .role(Role::Group)
-                .aria_label(results.summary.title(&step))
+                .aria_label(results.summary.title(&step, locale))
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1552,7 +2148,7 @@ impl Studio {
                                         .when(stacked, |title| title.whitespace_normal())
                                         .when(!stacked, |title| title.truncate())
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(results.summary.title(&step)),
+                                        .child(results.summary.title(&step, locale)),
                                 )
                                 .child(
                                     div()
@@ -1638,7 +2234,7 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .when(peek.is_none(), |list| list.flex_1())
                     .when(stacked && peek.is_some(), |list| {
-                        list.flex_none().h(px(114.)).border_b_1()
+                        list.flex_none().h(px(68.)).border_b_1()
                     })
                     .when(side_by_side, |list| {
                         list.flex_none()

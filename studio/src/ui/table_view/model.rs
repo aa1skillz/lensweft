@@ -16,13 +16,13 @@ const INITIAL_MAX: f32 = 300.;
 pub(super) const SAMPLE: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct Cell {
+pub(crate) struct Cell {
     pub row: usize,
     pub col: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     pub anchor: Cell,
     pub active: Cell,
 }
@@ -86,12 +86,12 @@ impl Motion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Sort {
+pub(crate) struct Sort {
     pub col: usize,
     pub descending: bool,
 }
 
-pub(super) fn sorted_rows(source: &dyn Source, sort: Sort, stop: &AtomicBool) -> Vec<usize> {
+pub(crate) fn sorted_rows(source: &dyn Source, sort: Sort, stop: &AtomicBool) -> Vec<usize> {
     let numeric = source.column_kind(sort.col);
     // Borrow each key from the source without allocating a copy of its text.
     let mut rows: Vec<_> = (0..source.row_count())
@@ -212,7 +212,7 @@ pub(super) fn right_columns(source: &dyn Source) -> Vec<bool> {
     (0..source.column_count()).map(right).collect()
 }
 
-pub(super) fn copy(
+pub(crate) fn copy(
     source: &dyn Source,
     order: &[usize],
     selection: Selection,

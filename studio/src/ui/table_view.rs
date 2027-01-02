@@ -15,6 +15,10 @@ use std::sync::{
 mod grid;
 #[path = "table_view/model.rs"]
 mod model;
+pub(crate) use model::{
+    Cell as Index, Selection as RangeSelection, Sort as Order, copy as copy_selection,
+    sorted_rows as ordered_indices,
+};
 #[cfg(test)]
 #[path = "table_view/tests.rs"]
 mod tests;
@@ -279,6 +283,30 @@ impl TableView {
             let at = motion.destination(selection.active, last, self.geometry.get().page());
             self.select(extend_to(selection, at, extend), true, w, cx);
         }
+    }
+
+    /// A full view owns its sort, independent of the dock below it.
+    pub(crate) fn snapshot(
+        &self,
+    ) -> (
+        Vec<String>,
+        impl ExactSizeIterator<Item = Vec<String>> + Send + use<>,
+    ) {
+        let source = self.source.clone();
+        let order = self.order.clone();
+        let columns = 0..source.column_count();
+        let names = columns
+            .clone()
+            .map(|c| source.column_name(c).to_owned())
+            .collect();
+        let rows = (0..source.row_count()).map(move |row| {
+            let at = model::source_row(&order, row);
+            columns
+                .clone()
+                .map(|c| source.cell(at, c).to_owned())
+                .collect()
+        });
+        (names, rows)
     }
 
     fn sort_by(&mut self, col: usize, w: &mut Window, cx: &mut Context<Self>) {

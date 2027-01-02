@@ -493,16 +493,10 @@ impl State {
             let least = m::CANVAS_MIN_H.min(canvas.h * 2 / 5);
             let height = want.min(canvas.h - least).max(0);
             canvas.h -= height;
-            let right = match p[r].mode {
-                Mode::Docked => p[r].size,
-                _ => -gutter,
-            };
             results = Rect {
                 x: canvas.x + gutter,
                 y: canvas.y + canvas.h,
-                // As wide as the canvas and the panel beside it: a table needs
-                // the width more than the panel needs its last lines.
-                w: (canvas.w - gutter + right).max(0),
+                w: (canvas.w - 2 * gutter).max(0),
                 h: height,
             };
         }
@@ -846,7 +840,7 @@ mod r4_closed_panel_tests {
     }
 
     #[test]
-    fn results_take_their_height_from_the_canvas_and_the_right_panel() {
+    fn results_take_their_height_from_the_canvas_only() {
         let state = |results| State {
             results,
             ..State::default()
@@ -863,10 +857,11 @@ mod r4_closed_panel_tests {
             );
             assert!(open.canvas.h >= m::CANVAS_MIN_H, "{w}x{h}");
             assert_eq!(open.results.h, 300, "{w}x{h}");
-            // A gap stays between it and the panel on its left, and it ends
-            // where the right panel ends.
             assert_eq!(open.results.x, open.canvas.x + m::GUTTER);
-            assert_eq!(open.results.x + open.results.w, w - m::GUTTER);
+            assert_eq!(
+                open.results.x + open.results.w,
+                open.canvas.x + open.canvas.w - m::GUTTER
+            );
             assert_eq!(
                 open.results.y + open.results.h + m::GUTTER,
                 h,

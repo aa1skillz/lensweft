@@ -897,13 +897,6 @@ impl Studio {
                         Panel::Actions => d.ml(edge),
                         Panel::Properties => d.mr(edge),
                     })
-                    .when(panel == Panel::Properties, |d| {
-                        let below = match layout.results.h > 0 {
-                            true => layout.gutter as f32,
-                            false => 0.,
-                        };
-                        d.mb(px(below))
-                    })
                     // The canvas goes on behind it.
                     .occlude()
             })

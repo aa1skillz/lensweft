@@ -733,6 +733,7 @@ pub(super) fn segments(
     {
         return None;
     }
+    let name = form_label(form.entry, op.field, locale);
     let focus = op.focus.clone();
     let group = crate::ui::form_controls::field::segment_track(
         t,
@@ -742,7 +743,7 @@ pub(super) fn segments(
     .segmented()
     .small()
     .w_full()
-    .accessibility_label(form_label(form.entry, op.field, locale))
+    .accessibility_label(name)
     .children(titles.iter().enumerate().map(|(i, title)| {
         let selected = op.index == i + 1;
         Toggle::new((gpui::SharedString::from(format!("binding-{at}")), i))
@@ -753,7 +754,11 @@ pub(super) fn segments(
                 if signs {
                     toggle.tooltip(title.clone()).child(sign(op.options[i]))
                 } else {
-                    toggle.label(title.clone())
+                    // The group name alone is lost when a reader visits an
+                    // individual toggle. Kit uses the tooltip for an unlabeled child.
+                    toggle
+                        .tooltip(format!("{name} {title}"))
+                        .child(title.clone())
                 }
             })
             .map(|el| crate::ui::form_controls::field::segment(el, t, selected))
@@ -778,12 +783,14 @@ pub(super) fn segments(
             .border_color(gpui::transparent_black())
             .focus_visible(move |el| el.border_color(rgb(t.focus)))
             .key_context(ui::KIT_SURFACE)
-            .on_key_down(cx.listener({
+            // Pointer focus can be on a Kit toggle inside the form stop.
+            // Handle direction keys before Kit moves focus without selecting.
+            .capture_key_down(cx.listener({
                 let focus = op.focus.clone();
                 let current = op.index.saturating_sub(1);
                 let count = titles.len();
                 move |s, event: &gpui::KeyDownEvent, w, c| {
-                    if !focus.is_focused(w)
+                    if !focus.contains_focused(w, c)
                         || event.keystroke.modifiers != gpui::Modifiers::default()
                     {
                         return;

@@ -568,7 +568,7 @@ fn the_form_is_narrow_until_there_are_rows(app: &mut TestAppContext) {
     studio.update_in(cx, |s, w, c| s.edit_step(w, c));
     frame(cx);
     let narrow = cx.debug_bounds("table-form").unwrap();
-    assert_eq!(narrow.size.width, px(360.));
+    assert_eq!(narrow.size.width, px(340.));
     assert!(cx.debug_bounds("table-form-side").is_none());
     assert!(
         cx.debug_bounds("run-file-confirm-0").is_none(),
