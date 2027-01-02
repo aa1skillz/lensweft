@@ -143,10 +143,16 @@ impl Studio {
             })
             .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
                 if !e.is_held
-                    && e.keystroke.modifiers == gpui::Modifiers::default()
+                    && e.keystroke.modifiers.control
                     && e.keystroke.key == "enter"
-                    && s.use_unique_data_field(&key, w, c)
+                    && key.fields(s, c).is_some()
                 {
+                    s.choose_data(&key.value, w, c);
+                    s.show_detail(true, w, c);
+                    if let Some(page) = &mut s.data.0 {
+                        page.use_menu = true;
+                    }
+                    c.notify();
                     w.prevent_default();
                     c.stop_propagation();
                 }
@@ -160,6 +166,93 @@ impl Studio {
                     }
                 }),
             )
+    }
+
+    pub(super) fn use_data_menu(
+        &self,
+        page: &Page,
+        variable: &Variable,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::ui::{
+            menu,
+            parts::{Button, Density, Parts},
+        };
+        let draft = self.document.editable()?;
+        let node = draft.selected_node()?;
+        let drag = ValueDrag {
+            pin: DraftPin::for_draft(&self.document_session, draft),
+            target: draft.binding_target()?,
+            value: variable.id.clone(),
+            kind: variable.ty,
+        };
+        let choices = drag
+            .fields(self, cx)?
+            .into_iter()
+            .filter(|(_, f)| drag.binding(self, f, cx).is_some())
+            .filter_map(|(i, f)| {
+                let label = file_form::step_field_name(draft, i, self.locale)?;
+                Some(Some(menu::Choice {
+                    key: f.key.into(),
+                    label: label.into(),
+                    checked: false,
+                }))
+            })
+            .collect::<Vec<_>>();
+        if choices.is_empty() {
+            return None;
+        }
+        let label = format!(
+            "{} {}",
+            view::say(self.locale, "Use in", "Dùng trong"),
+            draft.localized_title(node, self.locale)
+        );
+        let trigger = Parts::new(theme, Density::Compact)
+            .button("data-use", Button::Quiet, label, None)
+            .debug_selector(|| "data-use".into())
+            .track_focus(&page.use_focus)
+            .aria_expanded(page.use_menu)
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
+                    if let Some(p) = &mut s.data.0 {
+                        p.use_menu = true;
+                    }
+                    w.prevent_default();
+                    c.stop_propagation();
+                    c.notify();
+                }
+            }));
+        let owner = cx.entity().downgrade();
+        let choose = owner.clone();
+        Some(
+            menu::choices(
+                "data-use-menu",
+                (trigger, &page.use_focus),
+                gpui::Anchor::TopLeft,
+                page.use_menu,
+                choices,
+                move |open, _, c| {
+                    let _ = owner.update(c, |s, c| {
+                        if let Some(p) = &mut s.data.0 {
+                            p.use_menu = *open;
+                        }
+                        c.notify();
+                    });
+                },
+                move |key, w, c| {
+                    let _ = choose.update(c, |s, c| {
+                        if let Some((_, field)) = drag
+                            .fields(s, c)
+                            .and_then(|fs| fs.into_iter().find(|(_, f)| f.key == key))
+                        {
+                            s.use_data_field(&drag, field, w, c);
+                        }
+                    });
+                },
+            )
+            .into_any_element(),
+        )
     }
 
     fn use_unique_data_field(
@@ -259,7 +352,19 @@ impl Studio {
         let drag = self.active_data_drag(cx)?;
         let draft = self.document.editable()?;
         let fields = drag.fields(self, cx)?;
-        let mut targets = div().flex().flex_wrap().gap_1();
+        let variable = draft
+            .document()
+            .variables()
+            .iter()
+            .find(|v| v.id == drag.value)?;
+        let (icon, family) = view::type_tile(variable.ty);
+        let mut targets = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(icon.glyph(theme.tone(family).ink))
+            .child(div().min_w_0().truncate().child(variable.name.clone()));
         for (i, field) in fields {
             let label = file_form::step_field_name(draft, i, self.locale)?;
             let control = div()

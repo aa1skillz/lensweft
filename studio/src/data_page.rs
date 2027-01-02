@@ -298,6 +298,8 @@ const VIRTUAL_AT: usize = 40;
 struct Page {
     visible: std::cell::RefCell<Option<Rc<view::Visible>>>,
     long_list: gpui::ListState,
+    use_menu: bool,
+    use_focus: FocusHandle,
     dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
     structure: Structure,
     folds: HashMap<Id, (Option<Id>, bool)>,
@@ -620,6 +622,8 @@ impl Studio {
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
+            use_menu: false,
+            use_focus: stop(),
             dragged: None,
             visible: Default::default(),
             long_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.)),
@@ -752,6 +756,7 @@ impl Studio {
         };
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
         page.visible.get_mut().take();
+        page.use_menu = false;
         page.structure = Structure::new(draft, report.as_deref());
         let items = page.structure.order.iter().map(|&(_, i)| {
             let variable = &draft.document().variables()[i];
@@ -924,6 +929,7 @@ impl Studio {
         self.focus_data_item(id, window, cx);
         self.sheet.follow[lower_panel::Tab::Data as usize] = false;
         if let Some(page) = &mut self.data.0 {
+            page.use_menu = false;
             page.lit = true;
         }
         self.show_data(id, window, cx);

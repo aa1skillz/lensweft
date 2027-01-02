@@ -1106,6 +1106,7 @@ impl Studio {
                 },
             )
             .children(self.saved_value_view(page, variable, theme, cx))
+            .children(self.use_data_menu(page, variable, theme, cx))
             .child(self.data_around(draft, all, variable, theme, cx))
             .children(self.data_body(page, variable, theme, cx))
             .children(
