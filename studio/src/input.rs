@@ -314,6 +314,10 @@ impl TextInput {
         self.placeholder = example.into();
     }
 
+    pub(crate) fn set_placeholder(&mut self, example: impl Into<SharedString>) {
+        self.placeholder = example.into();
+    }
+
     /// Tell apart inputs that share one visible label.
     pub(crate) fn with_accessible_name(mut self, name: String) -> Self {
         self.accessible_name = Some(name.into());

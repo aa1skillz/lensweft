@@ -3,9 +3,9 @@ use super::*;
 use crate::ui::form_controls::field::gallery::{draw, w2_frame};
 
 const ORDERS: &str =
-    "Order,Customer,Amount\nA-1,North,1500\nA-2,South,20\nA-3,North,7\nA-4,West,3\n";
+    "Order,Customer,Amount\nA-1,North,1500\nA-3,North,20\nA-2,South,20\nA-4,West,3\n";
 const PAYMENTS: &str =
-    "Order,Amount,Paid on\nA-1,1500,2026-12-01\nA-4,3,2026-12-02\nB-9,5,2026-12-03\n";
+    "Order,Amount,Paid on\nA-1,1500,2026-12-01\nA-4,2,2026-12-02\nB-9,5,2026-12-03\n";
 
 fn open<'a>(
     app: &'a mut TestAppContext,
@@ -63,7 +63,7 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
         draw(cx);
         let fields = cx.debug_bounds("table-form-fields").unwrap();
         assert_eq!(fields.size.width, px(340.));
-        fields
+        cx.debug_bounds("table-form").unwrap()
     });
 }
 
@@ -77,6 +77,9 @@ fn mounted_w2_sort(app: &mut TestAppContext) {
     choose(&studio, cx, part(0, Part::Column), 2);
     choose(&studio, cx, part(0, Part::Reading), 2);
     choose(&studio, cx, Open::Option(0), 1);
+    click(cx, "sort-add-key");
+    choose(&studio, cx, part(1, Part::Column), 0);
+    assert_eq!(sort_tests::rows(&studio, cx).0[1], "A-2,South,20");
     assert_eq!(sort_tests::rows(&studio, cx).1, "4 rows in the new order");
     capture(&studio, cx, "sort-rows");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
@@ -90,9 +93,12 @@ fn mounted_w2_group(app: &mut TestAppContext) {
     let (studio, cx) = open(app, dir.path(), "picker-group-authorized", true);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     choose(&studio, cx, part(0, Part::Column), 1);
+    presses::press(cx, "group-add-work");
+    choose(&studio, cx, part(2, Part::Column), 2);
+    choose(&studio, cx, part(2, Part::Reading), 1);
     assert_eq!(
         sort_tests::rows(&studio, cx).0,
-        ["North,2", "South,1", "West,1"]
+        ["North,2,1520", "South,1,20", "West,1,3"]
     );
     capture(&studio, cx, "group-rows");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
@@ -130,8 +136,15 @@ fn mounted_w2_table_forms_in_vietnamese(app: &mut TestAppContext) {
                 choose(&studio, cx, part(0, Part::Column), 2);
                 choose(&studio, cx, part(0, Part::Reading), 2);
                 choose(&studio, cx, Open::Option(0), 1);
+                click(cx, "sort-add-key");
+                choose(&studio, cx, part(1, Part::Column), 0);
             }
-            "picker-group-authorized" => choose(&studio, cx, part(0, Part::Column), 1),
+            "picker-group-authorized" => {
+                choose(&studio, cx, part(0, Part::Column), 1);
+                presses::press(cx, "group-add-work");
+                choose(&studio, cx, part(2, Part::Column), 2);
+                choose(&studio, cx, part(2, Part::Reading), 1);
+            }
             _ => wait(cx),
         }
         capture(&studio, cx, name);

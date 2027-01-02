@@ -1721,13 +1721,18 @@ fn mounted_w2_export_workbook(app: &mut TestAppContext) {
     wait_for_comparison(cx, "1 same · 1 different");
     click(cx, "table-form-apply");
     run_comparison(&studio, cx);
-    cx.update(|_, app| crate::ui::prompt::install(app));
-    click(cx, "results-export-menu");
-    click(cx, "run-export-workbook");
-    assert!(says(cx, "Save comparison as Excel"));
-    crate::studio::results::tests::capture_export(&studio, cx, "export-workbook");
-    click(cx, "prompt-answer-0");
-    assert!(!cx.did_prompt_for_new_path());
+    let path = directory.path().join("Order comparison.xlsx");
+    let original = b"existing workbook";
+    std::fs::write(&path, original).unwrap();
+    crate::studio::results::tests::capture_replacement(
+        &studio,
+        cx,
+        "run-export-workbook",
+        &path,
+        "Replace this Excel file?",
+        "replace-workbook",
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
 #[gpui::test]

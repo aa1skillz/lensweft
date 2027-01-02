@@ -26,18 +26,45 @@ pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'stati
     click(cx, entry);
 }
 
-pub(in crate::studio) fn capture_export(
+pub(in crate::studio) fn capture_replacement(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
-    name: &str,
+    entry: &'static str,
+    path: &Path,
+    prompt: &str,
+    frame: &str,
 ) {
     use crate::ui::form_controls::field::gallery::{draw, w2_frame};
-    w2_frame(cx, name, |dark, cx| {
+    let captures = cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some();
+    cx.update(|_, app| crate::ui::prompt::install(app));
+    if captures {
+        cx.update(|_, app| {
+            app.set_global(result_export::ResultSaveTestPath(path.to_owned()));
+        });
+    }
+    choose_entry(cx, entry);
+    if !captures {
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.to_owned()));
+    }
+    for _ in 0..200 {
+        settle(cx);
+        if cx.debug_bounds("prompt-card").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(50));
+    }
+    assert!(says(cx, prompt));
+    w2_frame(cx, frame, |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         draw(cx);
         cx.debug_bounds("prompt-card")
             .expect("mounted Results prompt")
     });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("prompt-card").is_none());
 }
 
 /// A failure or an ordinary previous table has no current value to copy.
@@ -1661,6 +1688,28 @@ fn an_empty_table_still_has_columns_and_can_be_saved(app: &mut TestAppContext) {
     choose_entry(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
+}
+
+#[gpui::test]
+fn mounted_w2_export_csv(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = ran(app, (1366., 720.));
+    cx.simulate_scale_factor_change(1.);
+    give(&studio, cx, vec![("first", table(6, 4))]);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Orders.csv");
+    let original = b"Order,Amount\nA1,9\n";
+    std::fs::write(&path, original).unwrap();
+    capture_replacement(
+        &studio,
+        cx,
+        "run-export-save",
+        &path,
+        "Replace this CSV file?",
+        "replace-csv",
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
 #[gpui::test]

@@ -378,12 +378,20 @@ impl Shape {
         let blank = |part: &Piece| !part.cell && part.given.is_untouched(cx);
         let empty = name.is_some()
             && matches!(&what, What::Text(parts) if !parts.is_empty() && parts.iter().all(blank));
+        let name_field = ValueField::named(shown, locale.label(COLUMN_NAME), cx);
+        if let What::Cell(piece) = &what
+            && let Some(original) = piece.caption(&self.table)
+        {
+            name_field.input.update(cx, |input, _| {
+                input.set_placeholder(run_results::readable(original));
+            });
+        }
         let row = ItemRow {
             empty,
             enabled: true,
             key: self.fresh_key(),
             what,
-            name: ValueField::named(shown, locale.label(COLUMN_NAME), cx),
+            name: name_field,
             made,
             saved: name.map(str::to_owned),
             focus: std::array::from_fn(|_| new_stop(cx)),
@@ -492,6 +500,15 @@ impl Shape {
             return;
         };
         let row = &self.items[at];
+        if let What::Cell(piece) = &row.what {
+            let hint = piece
+                .caption(&self.table)
+                .map(run_results::readable)
+                .unwrap_or_default();
+            row.name
+                .input
+                .update(cx, |input, _| input.set_placeholder(hint));
+        }
         if row.name.input.read(cx).value() != row.made {
             return;
         }
@@ -625,6 +642,14 @@ impl Shape {
     fn calculates(&self) -> bool {
         let mut items = self.items.iter();
         items.any(|row| matches!(row.what, What::Calculation { .. }))
+    }
+
+    pub(super) fn calculation_names(&self, cx: &App) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|row| row.enabled && matches!(row.what, What::Calculation { .. }))
+            .map(|row| row.typed_name(cx))
+            .collect()
     }
 
     pub(super) fn is_composing(&self, cx: &App) -> bool {
@@ -1056,7 +1081,7 @@ impl Studio {
             shape.items.len() < MAX_LISTED_COLUMNS
         };
         let [grip, tick, name_focus] = &shape.source_focus[at];
-        let edit = move |rename| {
+        let edit = move |rename: bool| {
             move |form: &mut TableForm, window: &mut Window, cx: &mut Context<Self>| {
                 let Some(shape) = form.shape_mut() else {
                     return;
@@ -1529,6 +1554,25 @@ impl Studio {
                 let name = row.typed_name(cx);
                 let sample = shown_value_for(form, &name, false)
                     .map(|text| parts.caption(text).max_w(px(78.)));
+                let empty = form
+                    .preview
+                    .shown
+                    .as_ref()
+                    .and_then(|shown| {
+                        shown
+                            .effect
+                            .empty_calculations
+                            .iter()
+                            .find(|(column, _)| column == &name)
+                    })
+                    .map(|(_, count)| {
+                        let n = locale.quantity(*count);
+                        parts.note(match (locale, *count) {
+                            (Locale::En, 1) => "1 row has no calculated value".into(),
+                            (Locale::En, _) => format!("{n} rows have no calculated value"),
+                            (Locale::Vi, _) => format!("{n} hàng không có giá trị tính được"),
+                        })
+                    });
                 div()
                     .flex()
                     .flex_col()
@@ -1541,6 +1585,7 @@ impl Studio {
                             .child(field)
                             .children(sample),
                     )
+                    .children(empty)
             }
         };
         effect::sentence(format!("shape-{key}"), name)

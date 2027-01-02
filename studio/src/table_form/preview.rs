@@ -236,7 +236,7 @@ struct Job {
     sample_sources: Vec<Id>,
     sort_key: Option<(String, CellCompare)>,
     pairs: Option<([Id; 2], [String; 2], [String; 2])>,
-    shape_source: Option<Id>,
+    shape_source: Option<(Id, Vec<String>)>,
     /// The two tables to find the columns in that belong together. The settings
     /// are only there to read the tables then.
     guess: Option<[Id; 2]>,
@@ -274,6 +274,8 @@ struct Made {
     pairs: Option<paired_rows::Sample>,
     compare_changes: Vec<Vec<String>>,
     shape_source: Vec<(String, String)>,
+    shape_output: Vec<(String, String)>,
+    shape_empty: Vec<(String, usize)>,
 }
 
 enum Ending {
@@ -335,8 +337,10 @@ impl Job {
             pairs: None,
             compare_changes: Vec::new(),
             shape_source: Vec::new(),
+            shape_output: Vec::new(),
+            shape_empty: Vec::new(),
         };
-        let shape_id = self.shape_source.as_ref();
+        let shape = self.shape_source.take();
         kept.sample_tables(std::mem::take(&mut self.sample_sources));
         let deadline = Deadline::after(self.longest).expect("valid fixed duration");
         let control = self.stop.control();
@@ -456,8 +460,26 @@ impl Job {
         // Counting the cells has the same time as everything else.
         let late = || deadline.remaining().is_zero();
         let stopped = || control.check().is_err() || late();
-        if let Some(table) = shape_id.and_then(|id| kept.verified_table(id)) {
-            made.shape_source = first_values(table);
+        if let Some((id, calculations)) = shape {
+            if let Some(table) = kept.verified_table(&id) {
+                made.shape_source = first_values(table);
+            }
+            let output = &made.tables[0][0];
+            made.shape_output = first_values(output);
+            for name in calculations {
+                let Some(column) = output.columns().find(|column| column.name == name) else {
+                    continue;
+                };
+                let empty = output
+                    .rows()
+                    .iter()
+                    .take_while(|_| !stopped())
+                    .filter(|row| row.cells()[column.index].is_empty())
+                    .count();
+                if empty > 0 {
+                    made.shape_empty.push((name, empty));
+                }
+            }
         }
         if let Some(summary) = made.cells.first().and_then(|step| step.compare.as_ref()) {
             made.compare_changes = made.tables[0][0]
@@ -1056,8 +1078,14 @@ fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Show
     Shown {
         diagram: None,
         effect: effect::Effect {
-            column_values: first_values(table),
+            title: (count > 0 && shaped).then(|| match locale {
+                Locale::En if columns == "1" => "1 column in the result".into(),
+                Locale::En => format!("{columns} columns in the result").into(),
+                Locale::Vi => format!("{columns} cột trong kết quả").into(),
+            }),
+            column_values: made.shape_output,
             source_values: made.shape_source,
+            empty_calculations: made.shape_empty,
             ..Default::default()
         },
         total: match (shaped, locale) {
@@ -1839,9 +1867,13 @@ impl Studio {
             inputs,
             columns,
             rules,
-            shape_source: matches!(form.kind, Kind::Shape(_))
-                .then(|| sample_sources.first().cloned())
-                .flatten(),
+            shape_source: match &form.kind {
+                Kind::Shape(shape) => sample_sources
+                    .first()
+                    .cloned()
+                    .map(|source| (source, shape.calculation_names(cx))),
+                _ => None,
+            },
             sample_sources,
             sort_key,
             pairs,

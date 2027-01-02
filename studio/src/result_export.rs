@@ -26,6 +26,12 @@ use tempfile::NamedTempFile;
 #[path = "result_workbook.rs"]
 pub(super) mod workbook;
 
+#[cfg(test)]
+pub(super) struct ResultSaveTestPath(pub(super) PathBuf);
+
+#[cfg(test)]
+impl gpui::Global for ResultSaveTestPath {}
+
 /// A snapshot of the visible columns and row order. Rows are read lazily so
 /// a large selection still stops at the clipboard limit.
 pub(super) struct View {
@@ -605,7 +611,19 @@ impl Studio {
             "results - {}.{extension}",
             super::results::row_words(rows, self.locale)
         );
-        let selection = cx.prompt_for_new_path(directory, Some(&filename));
+        let selection = || cx.prompt_for_new_path(directory, Some(&filename));
+        #[cfg(test)]
+        let selection = if cx.has_global::<ResultSaveTestPath>() {
+            // The headless renderer and the test window have separate file pickers.
+            let path = cx.remove_global::<ResultSaveTestPath>().0;
+            let (send, receive) = futures_channel::oneshot::channel();
+            let _ = send.send(Ok(Some(path)));
+            receive
+        } else {
+            selection()
+        };
+        #[cfg(not(test))]
+        let selection = selection();
         let cancel = Arc::new(Cancellation::default());
         self.result_export.active = Some(cancel.clone());
         self.result_export.feedback = None;

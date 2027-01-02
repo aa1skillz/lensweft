@@ -18,6 +18,7 @@ pub(super) struct Effect {
     pub(super) join_counts: Option<[usize; 2]>,
     pub(super) column_values: Vec<(String, String)>,
     pub(super) source_values: Vec<(String, String)>,
+    pub(super) empty_calculations: Vec<(String, usize)>,
 }
 
 pub(super) struct Bars {
