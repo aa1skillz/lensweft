@@ -2810,6 +2810,11 @@ impl Studio {
         if let Some(page) = &form.overview {
             let shell = self.measure_shell(window, cx.text_scale_factor());
             return div()
+                .bg(rgb(theme.ground))
+                .text_color(rgb(theme.ink))
+                .font(crate::style::interface_font())
+                .text_size(px(metrics::BODY))
+                .line_height(px(18.))
                 .size_full()
                 .flex()
                 .flex_col()

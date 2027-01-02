@@ -258,7 +258,7 @@ impl Studio {
         {
             for (relation, nodes) in [
                 (say(locale, "Made by", "Tạo bởi"), &around.writers),
-                (say(locale, "Used by", "Được dùng bởi"), &around.readers),
+                (say(locale, "Used by", "Dùng bởi"), &around.readers),
             ] {
                 for node in nodes {
                     let title = draft.localized_title(node, locale);
@@ -357,7 +357,10 @@ impl Studio {
                     row.child(icon.glyph(theme.tone(*family).ink))
                 })
                 .child(div().truncate().child(item.label.clone()));
-            ListItem::new(("data-tree", i)).selected(on).child(label)
+            ListItem::new(("data-tree", i))
+                .selected(on)
+                .rounded(px(metrics::CARD_RADIUS))
+                .child(label)
         });
         let side = div()
             .size_full()
@@ -465,6 +468,9 @@ impl Studio {
                             .aria_label(text),
                     );
                 }
+                if let Some(saved) = self.data_saved(v) {
+                    details = details.item(say(locale, "Saved value", "Giá trị lưu sẵn"), saved, 1);
+                }
                 if self.hidden_data(&v.id) {
                     details = details.item(say(locale, "Value", "Giá trị"), hidden(locale), 1);
                 } else if let Some((_, Value::Record(fields))) = report
@@ -472,12 +478,51 @@ impl Studio {
                     .and_then(|r| r.outputs.iter().find(|(id, _)| id == &v.id))
                 {
                     for (name, value) in fields {
-                        details = details.item(*name, preview_value(name, value, locale), 1);
+                        let label = match *name {
+                            "size_bytes" => say(locale, "Size", "Kích thước"),
+                            "modified_utc" => say(locale, "Changed", "Đã sửa"),
+                            "name" => say(locale, "Name", "Tên"),
+                            "path" => say(locale, "Path", "Đường dẫn"),
+                            other => other,
+                        };
+                        let mut text = preview_value(name, value, locale);
+                        if *name == "size_bytes" {
+                            text.push_str(" bytes");
+                        }
+                        if *name == "modified_utc"
+                            && let Ok(stamp) = text.parse::<jiff::Timestamp>()
+                            && let Ok(zone) = jiff::tz::TimeZone::try_system()
+                        {
+                            text = stamp
+                                .to_zoned(zone)
+                                .strftime(if locale == Locale::Vi {
+                                    "%d/%m/%Y %H:%M"
+                                } else {
+                                    "%-d %b %Y %H:%M"
+                                })
+                                .to_string();
+                        }
+                        details = details.item(
+                            label,
+                            div()
+                                .id(*name)
+                                .role(Role::Label)
+                                .aria_label(format!("{label} ({name}) {text}"))
+                                .tooltip(commands::tip(theme, *name))
+                                .child(text),
+                            1,
+                        );
                     }
                 } else if let Some(value) = self.data_last_value(&v.id) {
                     details = details.item(say(locale, "Last value", "Giá trị gần nhất"), value, 1);
                 }
-                body = body.child(div().id("data-fields").overflow_y_scroll().child(details));
+                body = body.child(
+                    div()
+                        .id("data-fields")
+                        .max_w(px(480.))
+                        .overflow_y_scroll()
+                        .child(details),
+                );
             }
             if !page.steps.is_empty() {
                 let mut links = div()
@@ -492,6 +537,7 @@ impl Studio {
                     let link = parts
                         .button(("data-go", i), Button::Quiet, label.clone(), None)
                         .track_focus(focus)
+                        .px_0()
                         .text_size(px(metrics::BODY))
                         .flex_none()
                         .debug_selector(move || format!("data-go-{i}"));
@@ -515,7 +561,7 @@ impl Studio {
             .role(Role::Dialog)
             .aria_label(locale.label(TITLE))
             .key_context(ui::studio_kit_local_table_escape_context())
-            .bg(rgb(theme.workspace))
+            .bg(rgb(theme.ground))
             .text_color(rgb(theme.ink))
             .p_2()
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {

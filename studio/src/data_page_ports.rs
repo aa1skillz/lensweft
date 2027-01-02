@@ -334,7 +334,7 @@ impl Studio {
             let mut input = TextInput::single_line(theme, "", label, cx)
                 .with_offered_value(&suggested)
                 .for_a_form(12.);
-            input.stage_ink(crate::input::StageInk::Plain);
+            input.set_inline_slot(true);
             input
         });
         let watch = TextInput::observe_committed_changes(&name, cx, |s, cx| {
@@ -460,7 +460,7 @@ impl Studio {
                 };
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new(theme, hint, label, cx).for_a_form(12.);
-                    input.stage_ink(crate::input::StageInk::Plain);
+                    input.set_inline_slot(true);
                     input
                 });
                 let watch = TextInput::observe_committed_changes(&input, cx, |s, cx| {
@@ -876,7 +876,7 @@ impl Studio {
         let cancel = p
             .button(
                 "data-port-cancel",
-                Button::Secondary,
+                Button::Quiet,
                 locale.label(Msg::Cancel),
                 None,
             )
@@ -891,20 +891,6 @@ impl Studio {
             .relative()
             .key_context("StepName")
             .track_focus(&form.group)
-            // Plain stage inputs have their own Undo. Keep both directions
-            // in the same local history for this draft.
-            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-                let m = e.keystroke.modifiers;
-                if m.control
-                    && !m.alt
-                    && !m.platform
-                    && e.keystroke.key == "z"
-                    && s.add_port_history(m.shift, w, c)
-                {
-                    w.prevent_default();
-                    c.stop_propagation();
-                }
-            }))
             .role(Role::Group)
             .aria_label(heading)
             .aria_description(details)
@@ -1007,8 +993,8 @@ impl Studio {
                     .gap_2()
                     .px_4()
                     .py_2()
-                    .child(in_memory_run::pressed(apply, cx, Self::commit_add_port))
-                    .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port)),
+                    .child(in_memory_run::pressed(cancel, cx, Self::cancel_add_port))
+                    .child(in_memory_run::pressed(apply, cx, Self::commit_add_port)),
             )
     }
 
@@ -1244,7 +1230,8 @@ impl Studio {
         };
         let toggle = parts
             .button("data-port-default-set", Button::Quiet, toggle_label, None)
-            .when(narrow, |v| v.px_1())
+            .justify_start()
+            .px(px(if narrow { 4. } else { 8. }))
             .aria_label(if setting {
                 say(locale, "Set default for input", "Đặt mặc định cho đầu vào")
             } else {
@@ -1276,7 +1263,7 @@ impl Studio {
                     toggle,
                 ));
             }
-            Some(PortDefault::Number(editor, _)) => line(
+            Some(PortDefault::Number(editor, _watch)) => line(
                 div()
                     .max_w(px(120.))
                     .child(editor.clone())

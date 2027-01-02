@@ -398,15 +398,18 @@ impl Studio {
             page.long_list.reset(0);
         }
         list = list.overflow_y_scroll().track_scroll(&page.scroll);
-        for &line in lines {
-            list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
+        let empty_workflow = draft.document().variables().is_empty();
+        if !empty_workflow {
+            for &line in lines {
+                list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
+            }
         }
         if visible.empty {
             let words = match draft.document().variables().is_empty() {
                 true => say(
                     locale,
-                    "Nothing yet. A step that reads a file adds its table here.",
-                    "Chưa có gì. Bước đọc tệp sẽ thêm bảng của nó vào đây.",
+                    "Add an input to ask for a value at Run.",
+                    "Thêm đầu vào để hỏi giá trị khi chạy.",
                 ),
                 false => say(
                     locale,
@@ -425,6 +428,11 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(words),
             );
+        }
+        if empty_workflow {
+            for &line in lines {
+                list = list.child(self.data_line(page, draft, line, (order, query), theme, cx));
+            }
         }
         list
     }
@@ -461,6 +469,7 @@ impl Studio {
                 // The names are what one reads. A heading only parts them, and what
                 // it can add is one small button at its end.
                 let header = div()
+                    .w_full()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -476,6 +485,7 @@ impl Studio {
                             .map(|port| self.add_port_button(page, port, theme, cx)),
                     );
                 let section = div()
+                    .w_full()
                     .flex()
                     .flex_none()
                     .flex_col()
@@ -532,7 +542,7 @@ impl Studio {
                 group
                     .group("chosen-data")
                     .rounded(px(metrics::CARD_RADIUS))
-                    .bg(rgb(theme.selection))
+                    .bg(rgb(theme.hover))
             })
             .child(
                 div()
@@ -638,7 +648,7 @@ impl Studio {
         }
     }
 
-    fn data_saved(&self, variable: &Variable) -> Option<String> {
+    pub(super) fn data_saved(&self, variable: &Variable) -> Option<String> {
         let value = self
             .document
             .editable()?
@@ -798,21 +808,31 @@ impl Studio {
                     })
                 }
                 Some((_, Value::Record(_) | Value::Table(_))) => None,
-                _ if variable.ty == Scalar::FilePath => self.data_last_value(&id).map(|path| {
-                    path.rsplit(['/', '\\'])
-                        .find(|s| !s.is_empty())
-                        .unwrap_or(&path)
-                        .to_owned()
-                }),
+                _ if variable.ty == Scalar::FilePath => report
+                    .as_ref()
+                    .and_then(|(r, _)| {
+                        r.outputs.iter().find_map(|(key, value)| match value {
+                            Value::FilePath(path) if *key == id => Some(path.as_str()),
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| self.last_answer(&id))
+                    .map(|path| {
+                        path.rsplit(['/', '\\'])
+                            .find(|s| !s.is_empty())
+                            .unwrap_or(path)
+                            .to_owned()
+                    }),
                 _ => self.data_last_value(&id),
             }
         };
         // The rows are of a run from before a change.
-        let before = self.data_run() != DataRun::Current
+        let old = self.data_run() != DataRun::Current
             && (last.is_some()
                 || sample.is_some()
                 || self.data_rows(&variable.id).is_some()
                 || report.is_some_and(|(r, _)| r.outputs.iter().any(|(output, _)| *output == id)));
+        let before = old && shown.is_none();
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
@@ -832,7 +852,7 @@ impl Studio {
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        let shown = if !opened && before && shown.is_some() {
+        let shown = if !opened && old && shown.is_some() {
             shown
         } else if opened && last.is_some() {
             // The detail already shows the full retained value.
@@ -870,7 +890,7 @@ impl Studio {
             .aria_selected(on)
             .aria_expanded(expanded)
             .when_some(focus, |item, focus| item.track_focus(&focus))
-            .hover(move |row| row.bg(rgb(if opened { theme.selection } else { theme.hover })))
+            .hover(move |row| row.bg(rgb(theme.hover)))
             .h_auto()
             .min_h(px(34.))
             .w_full()
@@ -917,7 +937,7 @@ impl Studio {
                     .when(opened, |name| name.whitespace_normal())
                     .when(on, |name| {
                         name.debug_selector(|| "data-title".into())
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(opened, |v| v.font_weight(FontWeight::SEMIBOLD))
                     })
                     .child(if !opened && variable.name.chars().count() > 27 {
                         let head: String = variable.name.chars().take(10).collect();
@@ -926,7 +946,7 @@ impl Studio {
                             .chars()
                             .skip(variable.name.chars().count() - 7)
                             .collect();
-                        format!("{head}…{tail}")
+                        format!("{}…{}", head.trim_end(), tail.trim_start())
                     } else {
                         variable.name.clone()
                     }),
@@ -1638,7 +1658,7 @@ impl Studio {
                 "data-from",
             ),
             (
-                say(locale, "Used by", "Được dùng bởi"),
+                say(locale, "Used by", "Dùng bởi"),
                 uses.map(|uses| &uses.readers),
                 "data-by",
             ),
