@@ -177,6 +177,13 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     keys(cx, "enter");
     assert!(studio.read_with(cx, |s, _| s.last_run_is_old()));
     capture("changed", cx);
+    look_at(cx, "data-item-source");
+    keys(cx, "f2");
+    cx.simulate_input("Current orders");
+    settle(cx);
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-name-wrong").is_some());
+    capture("duplicate", cx);
 }
 
 #[cfg(not(target_os = "linux"))]

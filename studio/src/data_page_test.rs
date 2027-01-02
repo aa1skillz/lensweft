@@ -1987,18 +1987,24 @@ fn data_page_invalid_input_default_stays_local_and_switching_type_clears_it(
     click(cx, "data-port-default-set");
     click(cx, "data-port-apply");
     assert!(says(cx, "Enter a whole number, like 25."));
-    cx.simulate_input("bad number");
+    // Kit filters letters at input. A syntactically numeric draft can
+    // still be invalid for the workflow's signed whole number.
+    let overflow = "9223372036854775808";
+    cx.simulate_input(overflow);
     settle(cx);
-    assert!(says(cx, "bad number"));
+    assert!(says(cx, overflow));
     keys(cx, "ctrl-z");
-    assert!(!says(cx, "bad number"));
+    assert!(!says(cx, overflow));
     keys(cx, "ctrl-shift-z");
-    assert!(says(cx, "bad number"));
+    assert!(says(cx, overflow));
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.document().variables().len(), 4);
         assert_eq!(draft.editor().undo_depth(), 0);
     });
+    click(cx, "data-port-apply");
+    assert!(says(cx, overflow));
+    assert!(says(cx, "Enter a whole number, like 25."));
     pick_port_kind(cx, "data-port-kind-3");
     assert!(cx.debug_bounds("data-port-default-value").is_none());
     click(cx, "data-port-apply");
@@ -2163,7 +2169,7 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
         head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
     }
 
-    for count in [60, 1000] {
+    for count in [0, 60, 1000] {
         let variables: Vec<_> = (0..count)
             .map(|i| {
                 json!({
@@ -2186,6 +2192,10 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
         });
         settle(cx);
         click(cx, "data-tab");
+        if count == 0 {
+            frame::capture_data(&studio, "empty", cx);
+            continue;
+        }
         let list = studio.read_with(cx, |s, _| s.data.0.as_ref().unwrap().long_list.clone());
         assert!(list.item_count() >= count);
         let last: &'static str = format!("data-item-v{}", count - 1).leak();
