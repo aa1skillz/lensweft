@@ -805,7 +805,10 @@ impl Studio {
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        let shown = if variable.ty == Scalar::DataTable {
+        let shown = if opened && last.is_some() {
+            // The detail already shows the full retained value.
+            None
+        } else if variable.ty == Scalar::DataTable {
             self.data_rows(&id).filter(|_| !opened).map(|_| caption)
         } else {
             last.or_else(|| sample.cloned()).or(shown)
