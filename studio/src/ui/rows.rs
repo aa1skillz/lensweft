@@ -841,7 +841,7 @@ impl RowsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Locale, cell_words, is_number, number_columns, outer_spaces};
+    use super::{Cells, Grid, Locale, cell_words, is_number, number_columns, outer_spaces};
 
     #[test]
     fn distinct_plain_numbers_remain_distinct_in_both_languages() {
