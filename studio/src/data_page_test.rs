@@ -489,6 +489,16 @@ fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
         s.results.as_mut().unwrap().give_answers(vec![sent("")])
     });
     assert_eq!(studio.read_with(cx, answer).unwrap(), "An empty text");
+    studio.update(cx, |s, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![sent(r#"{"access_token":"CANARY918"}"#)]);
+        c.notify();
+    });
+    settle(cx);
+    assert!(!studio.read_with(cx, answer).unwrap().contains("CANARY918"));
+    assert!(!says(cx, "CANARY918"));
     // The run did not keep a table that it never made.
     click(cx, "data-item-late");
     assert!(says(cx, "The last run did not keep what was in it."));
@@ -2252,22 +2262,26 @@ fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
         cx,
         vec![(
             "orders",
-            table("Password,Mật khẩu,City\ncanary-Z198,private-V561,Paris\n"),
+            table(
+                "Password,Mật khẩu,City,Info\ncanary-Z198,private-V561,Paris,access_token=CANARY918\n",
+            ),
         )],
     );
     click(cx, "data-tab");
     look_at(cx, "data-item-orders");
     let cells = studio.read_with(cx, |s, _| {
-        s.first_data_row(&id("orders"), 3)
+        s.first_data_row(&id("orders"), 4)
             .into_iter()
             .map(|sample| sample.value.unwrap())
             .collect::<Vec<_>>()
     });
-    assert_eq!(cells, ["Hidden", "Hidden", "Paris"]);
+    assert_eq!(cells, ["Hidden", "Hidden", "Paris", "Hidden"]);
     click(cx, "data-explore");
+    assert!(!says(cx, "CANARY918"));
     assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
     click(cx, "data-facts");
     assert!(says(cx, "Hidden"));
+    assert!(!says(cx, "CANARY918"));
     assert!(!says(cx, "canary-Z198") && !says(cx, "private-V561"));
 }
 

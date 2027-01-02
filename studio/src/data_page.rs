@@ -1069,13 +1069,13 @@ fn preview_value(name: &str, value: &Value, locale: Locale) -> String {
         return hidden(locale);
     }
     match value {
-        Value::Json(json) => private_values::safe_json(json.as_value(), 512),
+        Value::Json(json) => private_values::safe_json(json.as_value(), 512, locale),
         Value::Text(text)
             if text[..text.floor_char_boundary(text.len().min(128))]
                 .trim_start()
                 .starts_with(['{', '[']) =>
         {
-            private_values::safe_json_text(text, 512)
+            private_values::safe_json_text(text, 512, locale)
         }
         Value::Text(text) if !text.is_empty() => {
             results::with_dots(&run_results::excerpt(text, false), str::to_owned)

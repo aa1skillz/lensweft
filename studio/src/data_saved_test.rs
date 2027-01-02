@@ -324,7 +324,27 @@ fn hidden_saved_input_can_be_cleared_without_disclosing_it(app: &mut TestAppCont
     assert!(saved(&studio, cx, "note").is_some());
     assert!(!says(cx, "CANARY918"));
     assert!(cx.debug_bounds("data-saved").is_none());
-    click(cx, "data-saved-ask");
+    studio.update_in(cx, |s, w, c| {
+        w.focus(
+            &s.data.0.as_ref().unwrap().saved.as_ref().unwrap().first(c),
+            c,
+        )
+    });
+    settle(cx);
+    keys(cx, "enter");
+    cx.update(|w, c| {
+        assert!(
+            studio
+                .read(c)
+                .data
+                .0
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .any(|(item, f)| *item == id("note") && f.is_focused(w))
+        )
+    });
     assert_eq!(saved(&studio, cx, "note"), None);
     keys(cx, "ctrl-z");
     assert!(saved(&studio, cx, "note").is_some());
@@ -359,6 +379,8 @@ fn changed_input_shows_current_default_separately_from_last_answer(app: &mut Tes
         Some(SavedValue::Text("700".into()))
     );
     assert!(says(cx, "700") && says(cx, "500"));
+    assert!(cx.debug_bounds("data-old-row-note").is_none());
+    assert!(cx.debug_bounds("data-last-clock").is_some());
     click(cx, "data-explore");
     assert!(says(cx, "700") && says(cx, "500"));
 }
