@@ -9474,21 +9474,49 @@ impl Studio {
                                 name.as_str()
                             })
                             .to_owned();
+                        let sheet = say("Sheet", "Trang");
+                        let name = form.rows[1].literal().expect("guarded above");
+                        let width = |text: &str| {
+                            let mut run = window.text_style().to_run(text.len());
+                            run.font = crate::style::interface_font();
+                            window
+                                .text_system()
+                                .shape_line(text.to_owned().into(), px(metrics::BODY), &[run], None)
+                                .width
+                        };
+                        // Wrap the two complete controls at their natural widths.
+                        // Include the chip icon, chevron, gaps and input padding.
+                        let book_width = width(label) + width(&words) + px(68.);
+                        let sheet_width =
+                            width(sheet) + width(name.read(cx).value()).max(px(40.)) + px(36.);
                         let trigger = button_base(theme, ("excel-window", i))
                             .debug_selector(|| "excel-session-read-range-session".into())
                             .track_focus(&row.focus)
                             .aria_label(format!("{label} {words}"))
+                            .tooltip(super::commands::tip(theme, &words))
                             .border_0()
                             .px_0()
                             .gap_1()
                             .w_full()
-                            .child(field_anatomy::held(
-                                words,
+                            .child(field_anatomy::held_lines(
+                                words.into(),
                                 selected.map(|_| Scalar::ExcelSession),
                                 theme,
+                                true,
                             ))
-                            .child(Icon::Expanded.glyph(theme.muted));
+                            .child(Icon::Expanded.glyph(theme.muted).flex_none());
                         let menu = self.field_list(form, i, trigger, offered, cx);
+                        let pair = |text: &'static str, width: Pixels| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w(width)
+                                .max_w_full()
+                                .min_w_0()
+                                .flex_grow(1.)
+                                .child(div().flex_none().child(text))
+                        };
                         body = body.child(
                             div()
                                 .flex()
@@ -9497,19 +9525,23 @@ impl Studio {
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap_2()
-                                        .child(label)
-                                        .child(div().flex_1().min_w_0().child(menu))
-                                        .child(say("Sheet", "Trang"))
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .debug_selector(|| {
-                                                    "excel-session-read-range-sheet".into()
-                                                })
-                                                .children(form.rows[1].literal().cloned()),
+                                            pair(label, book_width)
+                                                .child(div().flex_1().min_w_0().child(menu)),
+                                        )
+                                        .child(
+                                            pair(sheet, sheet_width).child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .debug_selector(|| {
+                                                        "excel-session-read-range-sheet".into()
+                                                    })
+                                                    .child(name.clone()),
+                                            ),
                                         ),
                                 )
                                 .children(problem(i))

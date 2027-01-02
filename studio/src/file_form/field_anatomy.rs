@@ -120,7 +120,15 @@ pub(in crate::studio) fn held(
     variable: Option<lensweft_editor::Scalar>,
     theme: Theme,
 ) -> Div {
-    let words: SharedString = words.into();
+    held_lines(words.into(), variable, theme, false)
+}
+
+pub(in crate::studio) fn held_lines(
+    words: SharedString,
+    variable: Option<lensweft_editor::Scalar>,
+    theme: Theme,
+    single: bool,
+) -> Div {
     let words_of = words.clone();
     let field = div()
         .debug_selector(move || format!("field-words {words_of}"))
@@ -147,7 +155,11 @@ pub(in crate::studio) fn held(
             .text_color(rgb(tone.ink))
             .child(tile.icon.glyph(tone.ink).size(px(14.)).flex_none())
             // A long name goes on in a second line before it is cut.
-            .child(words.line_clamp(2).text_ellipsis()),
+            .child(if single {
+                words.truncate()
+            } else {
+                words.line_clamp(2).text_ellipsis()
+            }),
     )
 }
 
