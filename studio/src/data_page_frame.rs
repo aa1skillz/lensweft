@@ -188,6 +188,17 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
     };
     let previous = studio.read_with(cx, |s, _| (s.locale, s.theme().ink));
     for (locale, lang) in [(Locale::En, "en"), (Locale::Vi, "vi")] {
+        if matches!(name, "page" | "facts" | "wide") {
+            studio.update_in(cx, |s, w, c| {
+                s.close_variables(w, c);
+                s.locale = locale;
+                s.open_data_overview(w, c);
+            });
+            settle(cx);
+            if name == "facts" {
+                click(cx, "data-facts");
+            }
+        }
         for dark in [false, true] {
             for (width, height) in [(1366, 720), (1920, 1080)] {
                 cx.simulate_resize(size(px(width as f32), px(height as f32)));
@@ -215,4 +226,38 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
         c.notify();
     });
     settle(cx);
+}
+
+#[gpui::test]
+fn data_page_overview_keyboard_and_wide_table(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+    let header = (1..=40)
+        .map(|i| format!("Column {i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    run(
+        &studio,
+        cx,
+        vec![(
+            "orders",
+            table(&format!("{header}\n{}\n", vec!["007"; 40].join(","))),
+        )],
+    );
+    click(cx, "data-tab");
+    look_at(cx, "data-item-orders");
+    click(cx, "data-explore");
+    assert!(cx.debug_bounds("data-facts").is_some());
+    capture_data(&studio, "wide", cx);
+    keys(cx, "tab enter");
+    assert!(says(cx, "Distinct") || says(cx, "Khác nhau"));
+    keys(cx, "shift-tab up up");
+    assert!(cx.debug_bounds("data-facts").is_none());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-overview").is_none());
 }

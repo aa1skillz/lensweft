@@ -55,6 +55,13 @@ fn column_facts(cells: &Cells, locale: Locale) -> Cells {
     } else {
         ["Cột", "Kiểu", "Trống", "Khác nhau"]
     };
+    let kinds: Vec<_> = match cells {
+        Cells::Result(report, at) => match &report.outputs[*at].1 {
+            Value::Table(table) => table.columns().map(|c| c.ty).collect(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
     let rows = cells
         .names()
         .iter()
@@ -66,13 +73,7 @@ fn column_facts(cells: &Cells, locale: Locale) -> Cells {
                 .filter(|value| !value.is_empty())
                 .collect::<HashSet<_>>()
                 .len();
-            let kind = match cells {
-                Cells::Result(report, at) => match &report.outputs[*at].1 {
-                    Value::Table(table) => table.columns().nth(i).map(|c| c.ty),
-                    _ => None,
-                },
-                _ => None,
-            };
+            let kind = kinds.get(i).copied();
             vec![
                 (*name).to_owned(),
                 kind.map_or("—", |ty| type_words(ty, locale)).to_owned(),
@@ -334,7 +335,7 @@ impl Studio {
             .occlude()
             .role(Role::Dialog)
             .aria_label(locale.label(TITLE))
-            .key_context(ui::KIT_SURFACE)
+            .key_context(ui::studio_kit_local_table_escape_context())
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
             .p_2()
@@ -342,6 +343,47 @@ impl Studio {
                 if e.keystroke.key == "escape" {
                     c.stop_propagation();
                     s.close_variables(w, c);
+                    return;
+                }
+                let Some(page) = s.variables.as_ref().and_then(|form| form.overview.as_ref())
+                else {
+                    return;
+                };
+                let tree = page.tree.focus_handle(c);
+                if e.keystroke.key == "tab" {
+                    let mut stops = vec![tree];
+                    if let Some(grid) = if page.showing_facts {
+                        &page.facts
+                    } else {
+                        &page.rows
+                    } {
+                        stops.extend([page.toggle.clone(), grid.focus_handle(c)]);
+                    }
+                    stops.push(page.back.clone());
+                    let at = stops
+                        .iter()
+                        .position(|f| f.contains_focused(w, c))
+                        .unwrap_or(0);
+                    let step = if e.keystroke.modifiers.shift {
+                        stops.len() - 1
+                    } else {
+                        1
+                    };
+                    w.focus(&stops[(at + step) % stops.len()], c);
+                    w.prevent_default();
+                    c.stop_propagation();
+                } else if tree.is_focused(w) && e.keystroke.modifiers == Modifiers::default() {
+                    let action = match e.keystroke.key.as_str() {
+                        "up" => "ui::SelectUp",
+                        "down" => "ui::SelectDown",
+                        "left" => "ui::SelectLeft",
+                        "right" => "ui::SelectRight",
+                        _ => return,
+                    };
+                    if let Ok(action) = c.build_action(action, None) {
+                        tree.dispatch_action(action.as_ref(), w, c);
+                        c.stop_propagation();
+                    }
                 }
             }))
             .child(

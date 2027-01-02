@@ -120,6 +120,17 @@ impl Studio {
         let key = drag.clone();
         let double = drag.clone();
         item.cursor(gpui::CursorStyle::OpenHand)
+            .relative()
+            .group("drag-data")
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .opacity(0.)
+                    .group_hover("drag-data", |s| s.opacity(1.))
+                    .text_color(rgb(theme.muted))
+                    .child("⠿"),
+            )
             .on_drag(drag, move |drag, _, _, c| {
                 let preview = c.new(|_| Preview(drag.clone(), theme, name.clone()));
                 owner.update(c, |s, c| {
