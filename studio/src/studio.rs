@@ -4425,6 +4425,13 @@ impl Studio {
                 c.stop_propagation();
             }
         });
+        let (wrap_name, clock) = evidence.time.as_deref().map_or((false, None), |time| {
+            flowchart_run::title_clock(&title, time, room, whole, cx)
+        });
+        let tooltip_label = match &evidence.time {
+            Some(time) => format!("{tooltip_label}\n{time}"),
+            None => tooltip_label,
+        };
         let visual_title = div()
             .font_weight(FontWeight::SEMIBOLD)
             .when(quiet, |title| title.text_color(rgb(theme.muted)))
@@ -4454,16 +4461,18 @@ impl Studio {
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
                 .mr(px(flow_ordinal
-                    .filter(|_| {
-                        evidence.time.is_none()
-                            && self.choices.numbers
-                            && !(narrow_card && mark.is_some())
-                    })
+                    .filter(|_| evidence.time.is_none() && self.choices.numbers && mark.is_none())
                     .map_or(0., |ordinal| {
                         let digits = ordinal.to_string().len() as f32;
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
                     })))
-                .truncate()
+                .when(wrap_name, |name| {
+                    name.min_w_0()
+                        .whitespace_normal()
+                        .line_height(px(14. * zoom.max(0.85)))
+                        .line_clamp(2)
+                })
+                .when(!wrap_name, |name| name.truncate())
                 .into_any_element()
         };
         let writes = naming.is_some();
@@ -4508,8 +4517,10 @@ impl Studio {
             .px(px(10. * whole))
             .when(row.is_some(), |step| step.pr(px(30.)).gap(px(8.)))
             .when(row.is_none(), |card| {
-                card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
-                    .gap(px(10. * zoom))
+                card.when(mark.is_some() && !instrument, |card| {
+                    card.pr(px(30. * zoom.max(0.75)))
+                })
+                .gap(px(10. * zoom))
             })
             .text_size(px(if row.is_some() {
                 metrics::BODY
@@ -4576,9 +4587,10 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap(px(7. * zoom))
+                        .when(mark.is_some(), |header| header.pr(px(22. * zoom.max(0.75))))
                         .child(tile)
                         .child(visual_title)
-                        .when_some(evidence.time.as_ref(), |header, time| {
+                        .when_some(clock, |header, time| {
                             header.child(
                                 div()
                                     .debug_selector(|| format!("flowchart-time-{}", id.as_str()))
@@ -4586,7 +4598,7 @@ impl Studio {
                                     .flex_none()
                                     .text_size(px(flowchart_paint::caption_size(11., zoom)))
                                     .text_color(rgb(theme.muted))
-                                    .child(time.clone()),
+                                    .child(time.to_owned()),
                             )
                         });
                     let card = element
@@ -4597,7 +4609,7 @@ impl Studio {
                         .gap(px(5. * zoom))
                         .child(header);
                     if let Some(inside) = inside.filter(|i| i.stopped.is_some()) {
-                        let room = (room - 20.) * whole - 24. * zoom;
+                        let room = (room - 20.) * whole;
                         return card.child(inside.view(id.as_str(), room, zoom, theme));
                     }
                     let face = flowchart_values::Face::new(

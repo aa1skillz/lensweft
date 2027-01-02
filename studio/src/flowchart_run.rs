@@ -302,3 +302,72 @@ pub(super) struct Evidence {
     pub stop: bool,
     pub skipped: bool,
 }
+
+/// The full spoken duration stays in the card label and tooltip. Reserve
+/// the icon and the run mark before deciding whether the clock fits.
+pub(super) fn title_clock<'a>(
+    title: &str,
+    time: &'a str,
+    width: f32,
+    scale: f32,
+    cx: &App,
+) -> (bool, Option<&'a str>) {
+    let clock = match time {
+        "under 0.1 s" => "< 0.1 s",
+        "dưới 0,1 giây" => "< 0,1 s",
+        _ => time,
+    };
+    let zoom = flowchart_paint::letters(scale);
+    let available = (width - 20.) * scale - 29. * zoom - 22. * zoom.max(0.75) - 4.;
+    let measure = |words: &str, weight, size| {
+        let mut font = crate::style::interface_font();
+        font.weight = weight;
+        let system = cx.text_system();
+        let id = system.resolve_font(&font);
+        words
+            .chars()
+            .take(100)
+            .map(|ch| {
+                system
+                    .advance(id, px(size), ch)
+                    .map_or(size, |s| f32::from(s.width))
+            })
+            .sum::<f32>()
+    };
+    let name = measure(
+        title,
+        FontWeight::SEMIBOLD,
+        flowchart_paint::title_size(metrics::BODY, zoom),
+    );
+    let total = name
+        + 7. * zoom
+        + measure(
+            clock,
+            FontWeight::NORMAL,
+            flowchart_paint::caption_size(11., zoom),
+        );
+    (name > available, (total <= available).then_some(clock))
+}
+
+#[gpui::test]
+fn card_names_take_priority_over_the_clock(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        for (words, time) in [
+            (
+                ["Trim text", "Log message", "Stop with your own error"],
+                "under 0.1 s",
+            ),
+            (
+                ["Cắt khoảng trắng", "Ghi thông báo", "Dừng với lỗi tự đặt"],
+                "dưới 0,1 giây",
+            ),
+        ] {
+            for name in words {
+                let (wrap, clock) = title_clock(name, time, 216., 0.85, app);
+                assert!(!wrap || clock.is_none());
+                assert!(clock.is_none_or(|short| short.starts_with("< ")));
+            }
+            assert!(title_clock(words[2], time, 216., 0.85, app).1.is_none());
+        }
+    });
+}
