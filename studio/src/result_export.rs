@@ -26,8 +26,42 @@ use tempfile::NamedTempFile;
 #[path = "result_workbook.rs"]
 pub(super) mod workbook;
 
+/// A snapshot of the visible columns and row order. Rows are read lazily so
+/// a large selection still stops at the clipboard limit.
+pub(super) struct View {
+    names: Vec<String>,
+    rows: Box<dyn ExactSizeIterator<Item = Vec<String>> + Send>,
+}
+impl View {
+    pub(super) fn new(
+        names: Vec<String>,
+        rows: impl ExactSizeIterator<Item = Vec<String>> + Send + 'static,
+    ) -> Self {
+        Self {
+            names,
+            rows: Box::new(rows),
+        }
+    }
+
+    fn write(
+        self,
+        delimiter: Delimiter,
+        out: &mut impl Write,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<usize> {
+        let mut formulas =
+            write_record(self.names.iter().map(String::as_str), delimiter, out, check)?;
+        for row in self.rows {
+            formulas += write_record(row.iter().map(String::as_str), delimiter, out, check)?;
+        }
+        out.flush()?;
+        Ok(formulas)
+    }
+}
+
 pub(super) enum SaveAs {
     Csv(Delimiter),
+    Visible(Delimiter, View),
     Workbook(workbook::Selection),
 }
 
@@ -446,10 +480,43 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.result_export.about = Some(source);
-        match copy_text(table) {
+        self.publish_copy(copy_text(table), None, cx);
+    }
+
+    pub(super) fn copy_visible(
+        &mut self,
+        view: View,
+        source: Option<Source>,
+        cx: &mut Context<Self>,
+    ) {
+        self.result_export.about = source;
+        let count = view.rows.len();
+        let mut out = ClipboardBytes::default();
+        let copied = view
+            .write(Delimiter::Tab, &mut out, &|| Ok(()))
+            .map(|n| (String::from_utf8(out.0).expect("UTF-8 cells"), n));
+        self.publish_copy(copied, Some(count), cx);
+    }
+
+    fn publish_copy(
+        &mut self,
+        copied: io::Result<(String, usize)>,
+        count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        match copied {
             Ok((text, formulas)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                let saved = label(self.locale, "Table copied.", "Đã sao chép bảng.");
+                let saved = match count {
+                    Some(n) => {
+                        let rows = super::results::row_words(n, self.locale);
+                        match self.locale {
+                            Locale::En => format!("{rows} copied."),
+                            Locale::Vi => format!("Đã sao chép {rows}."),
+                        }
+                    }
+                    None => label(self.locale, "Table copied.", "Đã sao chép bảng.").to_owned(),
+                };
                 self.set_export_feedback(
                     format!("{saved}{}", formula_notice(self.locale, formulas)),
                     false,
@@ -508,8 +575,19 @@ impl Studio {
             .path()
             .and_then(Path::parent)
             .unwrap_or(Path::new(""));
-        let filename = if excel { "results.xlsx" } else { "results.csv" };
-        let selection = cx.prompt_for_new_path(directory, Some(filename));
+        let rows = match &format {
+            SaveAs::Visible(_, view) => view.rows.len(),
+            _ => match &report.outputs[output].1 {
+                Value::Table(t) => t.rows().len(),
+                _ => return,
+            },
+        };
+        let extension = if excel { "xlsx" } else { "csv" };
+        let filename = format!(
+            "results - {}.{extension}",
+            super::results::row_words(rows, self.locale)
+        );
+        let selection = cx.prompt_for_new_path(directory, Some(&filename));
         let cancel = Arc::new(Cancellation::default());
         self.result_export.active = Some(cancel.clone());
         self.result_export.feedback = None;
@@ -586,6 +664,16 @@ impl Studio {
                             SaveAs::Csv(delimiter) => {
                                 save(table, delimiter, &destination, &worker_cancel)
                             }
+                            SaveAs::Visible(delimiter, view) => save_with(
+                                &destination,
+                                &worker_cancel,
+                                |stage| {
+                                    let mut out = BufWriter::new(stage);
+                                    out.write_all(b"\xef\xbb\xbf")?;
+                                    view.write(delimiter, &mut out, &|| worker_cancel.check())
+                                },
+                                publish,
+                            ),
                             SaveAs::Workbook(selection) => save_staged(
                                 &destination,
                                 &worker_cancel,

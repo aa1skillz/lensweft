@@ -242,7 +242,7 @@ pub enum AnchorTitle {
 }
 
 impl AnchorTitle {
-    fn render(&self, locale: Locale) -> String {
+    pub(crate) fn render(&self, locale: Locale) -> String {
         match self {
             Self::Authored(title) => title.clone(),
             Self::Resource(key) => locale.label(*key).to_owned(),

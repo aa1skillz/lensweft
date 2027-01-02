@@ -17,6 +17,8 @@ use std::{
 pub(super) use view::{
     ITEM, first_rows_words, row_words, shown_text, took_words, value_icon, with_dots,
 };
+#[path = "results_filter.rs"]
+mod filter;
 #[path = "results_menu.rs"]
 pub(super) mod results_menu;
 #[path = "results_shown_first.rs"]
@@ -130,7 +132,7 @@ pub(super) struct Results {
     scalar_sources: HashMap<Id, usize>,
     card_times: HashMap<Id, Duration>,
     /// Which loop values survived the run.
-    rounds: HashMap<Id, Round>,
+    origins: HashMap<Id, (Id, Option<Round>)>,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
     /// The table and the key that stopped a comparison.
@@ -143,6 +145,7 @@ pub(super) struct Results {
     show_items: bool,
     pub(super) table_view: Option<FullTable>,
     rows: Option<RowsView>,
+    check: Option<filter::Check>,
     /// The open table read in pairs, where Compare tables made it.
     differences: Option<results_differences::Differences>,
     /// The chosen value as it is read, when it is no table.
@@ -163,6 +166,7 @@ pub(super) struct Results {
 struct ResultsFocus {
     pages: [FocusHandle; 3],
     reading: FocusHandle,
+    source: FocusHandle,
     show: FocusHandle,
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
@@ -302,7 +306,7 @@ pub(super) enum Round {
 
 /// Capture provenance before the workflow can change. An iteration that began
 /// after the write makes it earlier, even if a jump ended the loop early.
-fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
+fn origins(draft: &Draft, report: &RunReport) -> HashMap<Id, (Id, Option<Round>)> {
     let mut steps = HashMap::new();
     let mut pending: Vec<_> = { draft.document().body().iter() }
         .map(|node| (node, Vec::new()))
@@ -335,7 +339,7 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
             let round = if earlier { Round::Earlier } else { Round::Last };
             for id in made {
                 last.entry(*id)
-                    .or_insert((!loops.is_empty()).then_some(round));
+                    .or_insert((&event.node, (!loops.is_empty()).then_some(round)));
             }
         }
         if matches!(event.phase, Phase::Iteration { .. }) {
@@ -352,10 +356,10 @@ fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
         } else {
             (!loops.is_empty()).then_some(Round::Last)
         };
-        last.insert(&table.output, round);
+        last.insert(&table.output, (&table.node, round));
     }
     last.into_iter()
-        .filter_map(|(id, round)| Some((id.clone(), round?)))
+        .map(|(id, (step, round))| (id.clone(), (step.clone(), round)))
         .collect()
 }
 
@@ -439,7 +443,7 @@ impl Results {
             .as_ref()
             .is_some_and(|old| Rc::ptr_eq(&old.pin.session, &pin.session) && old.show_items);
         let previous = before.filter(|_| failed).and_then(Self::into_previous);
-        let summary = Summary::capture(draft, &report, locale, cx);
+        let summary = Summary::capture(draft, &report, cx);
         let mut items = Vec::new();
         let problem = python.is_some()
             || run_results::problem(&report, locale).is_some()
@@ -504,7 +508,7 @@ impl Results {
             summary,
             scalar_sources: flowchart_run::scalar_sources(draft, &report),
             card_times: HashMap::new(),
-            rounds: rounds(draft, &report),
+            origins: origins(draft, &report),
             comparisons: super::results_compare::capture(draft, &report),
             rule_offer: None,
             rule_asked: Default::default(),
@@ -524,6 +528,7 @@ impl Results {
             show_items,
             table_view: None,
             rows: None,
+            check: None,
             differences: None,
             text: String::new(),
             too_large_to_copy: false,
@@ -534,6 +539,7 @@ impl Results {
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
                 reading: stop(),
+                source: stop(),
                 show: stop(),
                 caught,
                 save: stop(),
@@ -600,7 +606,7 @@ impl Results {
                 Terminal::Rejected(_) => Msg::Source("Step", "Bước"),
                 _ => Msg::Source("Stopped at step", "Dừng ở bước"),
             });
-            Some(format!("{caption}: {}", self.summary.title(failed)))
+            Some(format!("{caption}: {}", self.summary.title(failed, locale)))
         })
     }
 
@@ -736,6 +742,42 @@ impl Results {
         }
     }
 
+    fn input_check(&self) -> Option<&filter::Check> {
+        self.check
+            .as_ref()
+            .filter(|check| self.item == Some(Item::Rows(check.input)))
+    }
+
+    fn visible_count(&self, plain: bool, cx: &App) -> Option<usize> {
+        if let Some(diff) = self.differences().filter(|_| !plain) {
+            return Some(diff.visible_count(cx));
+        }
+        if self.open_table().is_none() && self.input_check().is_none() {
+            return None;
+        }
+        Some(self.rows.as_ref()?.visible_count(cx))
+    }
+
+    fn projected(&self, plain: bool, cx: &App) -> bool {
+        self.table_view.is_some()
+            || self.input_check().is_some()
+            || (!plain && self.differences().is_some())
+            || self.rows.as_ref().is_some_and(|r| r.sorted(cx))
+    }
+
+    fn snapshot(&self, plain: bool, cx: &App) -> Option<result_export::View> {
+        if let Some(diff) = self.differences().filter(|_| !plain) {
+            return Some(diff.snapshot(cx));
+        }
+        if let Some(full) = &self.table_view {
+            let (names, rows) = full.view.read(cx).snapshot();
+            return Some(result_export::View::new(names, rows));
+        }
+        self.visible_count(plain, cx)?;
+        let (names, rows) = self.rows.as_ref()?.snapshot(cx);
+        Some(result_export::View::new(names, rows))
+    }
+
     pub(super) fn export_source(&self) -> Option<result_export::Source> {
         if let Some(at) = self.open_table() {
             return Some((self.identity, at));
@@ -779,7 +821,13 @@ impl Results {
         let held = self.held();
         let held = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
         self.text = held.map_or_else(String::new, |value| whole_text(value, locale));
+        let checked = self
+            .input_check()
+            .and_then(|check| check.cells(&self.report, locale));
         if let Some(rows) = &mut self.rows {
+            if let Some(cells) = checked {
+                rows.replace_check(cells, cx);
+            }
             rows.set_locale(locale, cx);
             if matches!(held, Some(Value::ListText(_))) {
                 rows.rename(locale.label(LIST_HEAD), cx);
@@ -809,9 +857,11 @@ impl Results {
             whole_text(&report.outputs[*at].1, locale)
         });
         self.rows = match (self.item, held) {
-            (Some(Item::Rows(at)), _) => {
-                few_cells(&self.report, &self.report.tables[at]).and_then(|few| of(few, window, cx))
-            }
+            (Some(Item::Rows(at)), _) => self
+                .input_check()
+                .and_then(|check| check.cells(&self.report, locale))
+                .or_else(|| few_cells(&self.report, &self.report.tables[at]))
+                .and_then(|few| of(few, window, cx)),
             (_, Some((report, at))) => match &report.outputs[at].1 {
                 Value::Table(_) => of(Cells::Result(Arc::clone(&report), at), window, cx),
                 Value::ListText(texts) => {
@@ -827,14 +877,52 @@ impl Results {
             },
             (_, None) => None,
         };
+        if let Some(at) = self.open_table()
+            && let Some(rows) = &self.rows
+            && let Some(source) = self.table_source(Item::Output(at))
+        {
+            rows.enable_result(
+                Arc::new(source),
+                self.check.as_ref().and_then(|check| check.measure),
+                cx,
+            );
+        }
     }
 
     /// What shows the table of this step: the whole result where the run has
     /// it, or the rows that it kept.
     fn item_of(&self, step: &Id) -> Option<Item> {
         let mut tables = self.report.tables.iter();
-        let at = tables.position(|table| table.node == *step)?;
-        item_at(&self.report, at)
+        if let Some(at) = tables.position(|table| table.node == *step) {
+            return item_at(&self.report, at);
+        }
+        self.report
+            .outputs
+            .iter()
+            .position(|(id, value)| {
+                !matches!(value, Value::Table(_))
+                    && self
+                        .origins
+                        .get(id)
+                        .is_some_and(|(writer, _)| writer == step)
+            })
+            .map(Item::Output)
+    }
+
+    pub(super) fn only_title(&self) -> bool {
+        !self.unsaved
+            && self.status() == ExecutionStatus::Succeeded
+            && matches!(
+                self.item,
+                Some(Item::Output(at)) if matches!(self.report.outputs[at].1,Value::Boolean(_)|Value::Integer(_)|Value::Date(_))
+            )
+    }
+    pub(super) fn activity_height(&self) -> Option<f32> {
+        (self.page == Page::Steps && self.peek.is_none()).then(|| {
+            self.summary.step_count() as f32 * 32.
+                + 16.
+                + if self.sent_inputs.is_empty() { 0. } else { 84. }
+        })
     }
 
     /// The most rows and the most entries in the list that there are to see.
@@ -849,29 +937,40 @@ impl Results {
             && matches!(&self.report.outputs[at].1, Value::Table(table) if table.rows().is_empty())
         {
             // The two tables are the same. There is one line to read.
-            return (results_differences::height_of(0), 0);
+            return (results_differences::height_of(0, 0), 0);
         }
         let lines = |rows: usize| (rows + 1) as f32 * metrics::ROW_COMPACT + 14.;
-        let rows = self.items.iter().map(|(item, _)| match *item {
-            Item::Output(at) => match &self.report.outputs[at].1 {
-                Value::Table(table) => match self.comparisons.contains_key(&at) {
-                    true => results_differences::height_of(table.rows().len()),
-                    false => lines(table.rows().len()),
+        let rows = self
+            .items
+            .iter()
+            .filter(|(item, _)| self.shows_item_list() || Some(*item) == self.item)
+            .map(|(item, _)| match *item {
+                Item::Output(at) => match &self.report.outputs[at].1 {
+                    Value::Table(table) => match self.comparisons.get(&at) {
+                        Some(facts) => {
+                            results_differences::height_of(table.rows().len(), facts.pairs.len())
+                        }
+                        None => lines(table.rows().len()),
+                    },
+                    Value::ListText(texts) => lines(texts.len()),
+                    Value::Boolean(_) | Value::Integer(_) | Value::Date(_) => 60.,
+                    Value::Text(text) if text.len() > 70 || text.contains('\n') => lines(6),
+                    Value::Record(fields) => fields.len() as f32 * 30. + 26.,
+                    Value::Json(_) => lines(6),
+                    _ => lines(1),
                 },
-                Value::ListText(texts) => lines(texts.len()),
-                _ => lines(1),
-            },
-            Item::Rows(at) => {
-                let table = &self.report.tables[at];
-                let kept = self.report.first_rows.get(&table.node, &table.output);
-                lines(kept.map_or(0, |kept| kept.rows.len()))
-            }
-            // Words, which have no height of their own here.
-            Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
-            Item::Log => lines(self.report.log.entries.len()),
-            Item::Answers => lines(self.sent_inputs.len()),
-        });
+                Item::Rows(at) => {
+                    let table = &self.report.tables[at];
+                    let kept = self.report.first_rows.get(&table.node, &table.output);
+                    lines(kept.map_or(0, |kept| kept.rows.len()))
+                }
+                // Words, which have no height of their own here.
+                Item::Problem | Item::Caught | Item::Previous(_) => lines(8),
+                Item::Log => lines(self.report.log.entries.len()),
+                Item::Answers => lines(self.sent_inputs.len()),
+            });
         let list = match self.items.len() {
+            _ if !self.shows_item_list() => 0,
             1 => 0,
             items => items,
         };
@@ -888,6 +987,7 @@ impl Results {
         if self.item == Some(item) {
             return true;
         }
+        self.check = None;
         self.item = Some(item);
         self.table_view = None;
         self.open_rows(locale, window, cx);
@@ -1081,7 +1181,7 @@ impl Results {
         entries.map(|entry| entry.text.clone()).collect()
     }
 
-    /// The step whose table is on the screen, when it is of this run and whole
+    /// The step whose output is on the screen, when it is of this run and whole
     /// enough to say what the step gave.
     pub(super) fn shown_step(&self) -> Option<&Id> {
         if self.page != Page::Results || self.older {
@@ -1089,10 +1189,12 @@ impl Results {
         }
         match self.item? {
             Item::Output(at) => {
-                let (id, Value::Table(_)) = self.report.outputs.get(at)? else {
-                    return None;
-                };
-                current_table(&self.report, id).map(|table| &table.node)
+                let (id, value) = self.report.outputs.get(at)?;
+                if matches!(value, Value::Table(_)) {
+                    current_table(&self.report, id).map(|table| &table.node)
+                } else {
+                    self.origins.get(id).map(|(writer, _)| writer)
+                }
             }
             Item::Rows(at) => self.report.tables.get(at).map(|table| &table.node),
             _ => None,
@@ -1101,7 +1203,7 @@ impl Results {
 }
 
 impl Studio {
-    fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_results_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
             return;
         }
@@ -1160,11 +1262,53 @@ impl Studio {
         self.sheet.leaving = None;
         // They need the room that the rows beside a form took.
         self.leave_rows_of_step(window, cx);
-        if std::mem::replace(&mut self.sheet.results, true) {
-            return;
+        if !std::mem::replace(&mut self.sheet.results, true) {
+            self.cancel_resize();
         }
-        self.cancel_resize();
-        self.keep_chosen_step_in_sight(window, cx);
+        let Some(source) = self
+            .current_results()
+            .and_then(Results::shown_step)
+            .cloned()
+        else {
+            self.keep_chosen_step_in_sight(window, cx);
+            return;
+        };
+        // Wait for the sheet to take its height. Leave selection and zoom alone.
+        camera::after_designer_layout(window, cx, move |s, w, _| {
+            if !s.sheet.results
+                || s.current_results().and_then(Results::shown_step) != Some(&source)
+            {
+                return;
+            }
+            let id = format!("node-{}", source.as_str());
+            let Some(card) = s
+                .canvas_controls
+                .borrow()
+                .get(&id)
+                .map(|node| node.bounds.get())
+            else {
+                return;
+            };
+            let view = s.clear_view();
+            if card.is_empty() || view.is_empty() {
+                return;
+            }
+            let shift = |start: Pixels, end: Pixels, from: Pixels, to: Pixels| {
+                (from - start).max(px(0.)) - (end - to).max(px(0.))
+            };
+            let by = point(
+                shift(card.left(), card.right(), view.left(), view.right()),
+                shift(card.top(), card.bottom(), view.top(), view.bottom()),
+            );
+            let pos = s.scroll.offset() + by;
+            let max = s.scroll.max_offset();
+            let next = point(pos.x.clamp(-max.x, px(0.)), pos.y.clamp(-max.y, px(0.)));
+            if s.scroll.offset() != next {
+                s.retire_focus_camera_return();
+                s.scroll.set_offset(next);
+                w.refresh();
+            }
+        });
     }
 
     /// The report of the run came. The workbench is free again.
@@ -1181,6 +1325,9 @@ impl Studio {
         };
         let before = self.results.take();
         let mut results = Results::new(ended, before, draft, self.locale, now, cx);
+        results.check = results
+            .open_table()
+            .and_then(|at| filter::Check::new(draft, &results.report, at));
         results.open_rows(self.locale, window, cx);
         results.show_item();
         let failed = results.failed_step().cloned();
@@ -1290,7 +1437,7 @@ impl Studio {
     }
 
     pub(super) fn result_round(&self, id: &Id) -> Option<Round> {
-        self.results.as_ref()?.rounds.get(id).copied()
+        self.results.as_ref()?.origins.get(id)?.1
     }
 
     /// The run that filled this table, and where the whole table is. A table
@@ -1452,7 +1599,7 @@ impl Studio {
             return;
         };
         results.page = page;
-        if page == Page::Steps && results.peek.is_none() {
+        if page == Page::Steps && self.last_width < 900 && results.peek.is_none() {
             let failed = results.failed_step().cloned();
             let first = || results.report.tables.last().map(|table| table.node.clone());
             if let Some(step) = failed.or_else(first) {
@@ -1464,6 +1611,59 @@ impl Studio {
             self.visit_run_list(cx);
         }
         cx.notify();
+    }
+
+    fn choose_check(
+        &mut self,
+        group: usize,
+        identity: RunIdentity,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.in_memory.is_some() || self.last_run_is_old() {
+            return;
+        }
+        let Some(results) = self
+            .results
+            .as_mut()
+            .filter(|r| r.identity == identity && r.page == Page::Results)
+        else {
+            return;
+        };
+        let Some(mut check) = results.check.take() else {
+            return;
+        };
+        if group < 3 {
+            check.group = group;
+            if let Some(cells) = check.cells(&results.report, self.locale) {
+                results.item = Some(Item::Rows(check.input));
+                results.table_view = None;
+                results.rows = Some(RowsView::of(cells, None, self.locale, w, c));
+                results.text.clear();
+                results.show_item();
+            }
+        } else {
+            let output = check.output;
+            results.check = Some(check);
+            if results.item != Some(Item::Output(output)) {
+                results.item = Some(Item::Output(output));
+                results.table_view = None;
+                results.open_rows(self.locale, w, c);
+                results.show_item();
+            }
+            w.focus(
+                &results.first_focus(&self.sheet, self.plain_comparison, c),
+                c,
+            );
+            c.notify();
+            return;
+        }
+        results.check = Some(check);
+        w.focus(
+            &results.first_focus(&self.sheet, self.plain_comparison, c),
+            c,
+        );
+        c.notify();
     }
 
     fn choose_result_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -1562,19 +1762,40 @@ impl Studio {
         });
     }
 
-    pub(super) fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
-            return;
-        };
-        if let Some(table) = results.open_table() {
-            let source = (results.identity, table);
+    fn save_whole_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_memory.is_none()
+            && let Some(results) = &self.results
+            && let Some(at) = results.open_table()
+        {
             self.save_result(
                 Arc::clone(&results.report),
-                source,
+                (results.identity, at),
                 result_export::SaveAs::Csv(self.choices.separator.delimiter()),
                 window,
                 cx,
             );
+        }
+    }
+
+    pub(super) fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
+            return;
+        };
+        if let Some(table) = results
+            .open_table()
+            .or_else(|| results.input_check().map(|check| check.output))
+        {
+            let source = (results.identity, table);
+            let delimiter = self.choices.separator.delimiter();
+            let format = if results.projected(self.plain_comparison, cx) {
+                let Some(view) = results.snapshot(self.plain_comparison, cx) else {
+                    return;
+                };
+                result_export::SaveAs::Visible(delimiter, view)
+            } else {
+                result_export::SaveAs::Csv(delimiter)
+            };
+            self.save_result(Arc::clone(&results.report), source, format, window, cx);
         }
     }
 
@@ -1599,6 +1820,40 @@ impl Studio {
         let format =
             result_export::SaveAs::Workbook(workbook.select(source.1, earlier, self.locale));
         self.save_result(Arc::clone(report), source, format, window, cx);
+    }
+
+    fn copy_result_range(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(results) = self.results.as_ref().filter(|r| {
+            self.in_memory.is_none()
+                && r.page == Page::Results
+                && r.open_table().is_some()
+                && (r.differences.is_none() || self.plain_comparison)
+        }) else {
+            return false;
+        };
+        let Some(copy) = results.rows.as_ref().and_then(|rows| rows.copy_range(cx)) else {
+            return false;
+        };
+        let (message, failed) = match copy {
+            Ok((text, formulas)) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                (
+                    if formulas == 0 {
+                        Msg::TableViewCopied
+                    } else {
+                        Msg::TableViewCopiedFormulas
+                    },
+                    false,
+                )
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                (Msg::TableViewCopyLimit, true)
+            }
+            Err(_) => (Msg::TableViewCopyInvalid, true),
+        };
+        self.set_status(self.locale.label(message), failed);
+        cx.notify();
+        true
     }
 
     fn copy_open_result(&mut self, cx: &mut Context<Self>) {

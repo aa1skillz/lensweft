@@ -528,7 +528,7 @@ fn review_commas_inside_a_key_of_two_columns(app: &mut TestAppContext) {
         "{:#?}",
         heard(cx)
     );
-    crate::studio::results::tests::saves_no_table(cx, true);
+    crate::studio::results::tests::saves_no_table(cx);
 }
 
 /// A cell that one side cannot read as a number is a difference. Two cells that
@@ -698,7 +698,7 @@ fn review_a_column_renamed_after_saving(app: &mut TestAppContext) {
         Terminal::Failed(runtime_v1::Failure::MissingColumn)
     );
     assert!(hears(cx, "amount_minor"));
-    crate::studio::results::tests::saves_no_table(cx, true);
+    crate::studio::results::tests::saves_no_table(cx);
 
     select_step(cx, "#1");
     // The results have the right side after a run.
@@ -736,7 +736,7 @@ fn review_files_without_rows(app: &mut TestAppContext) {
     let other = dir.path().join("two.csv");
     let ended = run_with(&studio, cx, Some([&empty, &other]));
     assert!(matches!(ended, Terminal::Failed(_)), "{ended:?}");
-    crate::studio::results::tests::saves_no_table(cx, true);
+    crate::studio::results::tests::saves_no_table(cx);
 }
 
 /// What the closed lists of the window say.

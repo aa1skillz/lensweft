@@ -68,7 +68,7 @@ fn export(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &Path, rows
 }
 
 fn no_new_table(cx: &mut VisualTestContext) {
-    crate::studio::results::tests::saves_no_table(cx, true);
+    crate::studio::results::tests::saves_no_table(cx);
     assert!(cx.debug_bounds("result-rows").is_none());
     // What the run before it gave is still there, among all results.
     if cx.debug_bounds("results-list").is_none() {
