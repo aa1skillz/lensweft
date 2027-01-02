@@ -310,3 +310,94 @@ fn undo_in_the_field_takes_back_only_what_is_being_written(app: &mut TestAppCont
     keys(cx, "ctrl-shift-z");
     assert_eq!(saved(&studio, cx, "many"), seven);
 }
+
+#[gpui::test]
+fn hidden_saved_input_can_be_cleared_without_disclosing_it(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    write(cx, "CANARY918");
+    keys(cx, "enter");
+    click(cx, "data-rename");
+    cx.simulate_input("API token");
+    settle(cx);
+    keys(cx, "enter");
+    assert!(saved(&studio, cx, "note").is_some());
+    assert!(!says(cx, "CANARY918"));
+    assert!(cx.debug_bounds("data-saved").is_none());
+    studio.update_in(cx, |s, w, c| {
+        w.focus(
+            &s.data.0.as_ref().unwrap().saved.as_ref().unwrap().first(c),
+            c,
+        )
+    });
+    settle(cx);
+    keys(cx, "enter");
+    cx.update(|w, c| {
+        assert!(
+            studio
+                .read(c)
+                .data
+                .0
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .any(|(item, f)| *item == id("note") && f.is_focused(w))
+        )
+    });
+    assert_eq!(saved(&studio, cx, "note"), None);
+    keys(cx, "ctrl-z");
+    assert!(saved(&studio, cx, "note").is_some());
+    assert!(!says(cx, "CANARY918"));
+}
+
+#[gpui::test]
+fn changed_input_shows_current_default_separately_from_last_answer(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    write(cx, "500");
+    keys(cx, "enter ctrl-f5");
+    wait(&studio, cx);
+    studio.update_in(cx, |s, w, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![run_results::SentInput::capture(
+                id("note"),
+                "Note",
+                "Text",
+                "500",
+            )]);
+        s.bring_data(w, c);
+    });
+    settle(cx);
+    look_at(cx, "data-item-note");
+    write(cx, "700");
+    keys(cx, "enter");
+    assert_eq!(
+        saved(&studio, cx, "note"),
+        Some(SavedValue::Text("700".into()))
+    );
+    assert!(says(cx, "700") && says(cx, "500"));
+    assert!(cx.debug_bounds("data-old-row-note").is_none());
+    assert!(cx.debug_bounds("data-last-clock").is_some());
+    click(cx, "data-explore");
+    assert!(says(cx, "700") && says(cx, "500"));
+}
+
+#[gpui::test]
+fn saved_json_is_preserved_without_reopening_its_private_source(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    let raw = r#"{"name":"Authorization","value":"Bearer CANARY918"}"#;
+    write(cx, raw);
+    keys(cx, "enter");
+    assert_eq!(
+        saved(&studio, cx, "note"),
+        Some(SavedValue::Text(raw.into()))
+    );
+    assert!(cx.debug_bounds("data-saved").is_none());
+    assert!(!says(cx, "CANARY918"));
+    click(cx, "data-explore");
+    assert!(!says(cx, "CANARY918"));
+}
