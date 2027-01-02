@@ -3474,6 +3474,32 @@ impl BindingForm {
             return q.controls(cx);
         }
         let mut controls = Vec::new();
+        if one_field::lists()
+            && self.batch.is_none()
+            && row.field.role == FieldRole::Input
+            && row.input.is_some()
+        {
+            match (self.entry.id, self.entry.version, row.field.key) {
+                ("file.read_text", 1, "encoding") => return vec![row.focus.clone()],
+                ("excel.read_file", 1, "sheet")
+                    if self
+                        .workbook_sheets(cx)
+                        .is_some_and(|sheets| !sheets.is_empty()) =>
+                {
+                    return vec![row.focus.clone()];
+                }
+                ("excel.read_file", 1, "range") => {
+                    if !self.shows_workbook_range(row, cx) {
+                        return vec![row.focus.clone()];
+                    }
+                    // The range menu holds both the literal choices and data.
+                    return std::iter::once(row.focus.clone())
+                        .chain(row.shown_input().map(|input| input.focus_handle(cx)))
+                        .collect();
+                }
+                _ => {}
+            }
+        }
         if let Some(stage) = &self.date_stage
             && index == 1
         {
@@ -3540,6 +3566,15 @@ impl BindingForm {
             controls.extend(focuses.iter().cloned());
         }
         controls
+    }
+
+    fn shows_workbook_range(&self, row: &Row, cx: &App) -> bool {
+        self.path_browse.range_open
+            || row.selected().is_some()
+            || row.literal().is_some_and(|input| {
+                let input = input.read(cx);
+                !input.is_composing() && !input.value().is_empty()
+            })
     }
 
     pub(super) fn navigated(&self, window: &Window, cx: &mut Context<Studio>) {

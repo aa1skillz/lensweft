@@ -468,9 +468,7 @@ fn workbook_choices(ui: &Instrument<'_, '_>) -> Option<Div> {
     let all = say("All used cells", "Tất cả ô đã dùng");
     let partial = say("Only some cells", "Chỉ một vùng ô");
     let (_, row) = ui.row("range")?;
-    let show_range = ui.form.path_browse.range_open
-        || row.selected().is_some()
-        || ui.text("range").is_some_and(|text| !text.is_empty());
+    let show_range = ui.form.shows_workbook_range(row, ui.cx);
     let range = literal_menu(
         ui,
         "range",
@@ -483,13 +481,18 @@ fn workbook_choices(ui: &Instrument<'_, '_>) -> Option<Div> {
             ("partial".into(), partial.into()),
         ],
     )?;
+    let range_input = row.shown_input().filter(|_| show_range).map(|input| {
+        div()
+            .children(ui.form.exact_control_reveal(&input.focus_handle(ui.cx)))
+            .child(input.clone())
+    });
     Some(
         instrument::column()
             .gap_1()
             .child(sheet_choice)
             .child(range)
             .children(ui.errors.at("sheet"))
-            .children(show_range.then(|| ui.field("range")).flatten())
+            .children(range_input)
             .children(ui.errors.at("range")),
     )
 }

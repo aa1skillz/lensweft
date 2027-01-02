@@ -6354,7 +6354,10 @@ mod tests {
             // The way back to a new value comes after the list of those there.
             let output = form.controls(c).into_iter().rev().nth(1);
             let output = output.expect("existing Output control");
-            assert!(output.is_rendered(w) && output.is_focused(w));
+            assert!(
+                output.is_rendered(w) && output.is_focused(w),
+                "{action}: keyboard route must reach the existing Output control"
+            );
             let d = s.document.editable().unwrap();
             (
                 s.configuration_back_focus(w, c)

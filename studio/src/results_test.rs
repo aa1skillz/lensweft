@@ -63,11 +63,12 @@ pub(in crate::studio) fn capture_replacement(
         cx.debug_bounds("prompt-card")
             .expect("mounted Results prompt")
     });
+    let keys = cx.update(|w, c| (w.focused(c), w.context_stack()));
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(
-        cx.debug_bounds("prompt-card").is_none(),
-        "Escape must dismiss {prompt}"
+        !cx.update(|w, _| w.has_active_prompt()),
+        "Escape must dismiss {prompt}; focus before Escape: {keys:?}"
     );
 }
 
