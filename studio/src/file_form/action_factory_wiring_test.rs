@@ -10526,11 +10526,10 @@ fn c75_csv_write_says_what_it_needs_beside_a_wrong_type_or_scope(cx: &mut TestAp
         if has_table {
             makes_a_value_for(&studio, cx, &before);
         } else {
-            // Nothing here is a table: one line says what is needed. This step
-            // takes no table of an earlier step, so none is offered, and Add
-            // changes nothing.
+            // Without an eligible table, the form offers to add the producer.
+            // Trying to save Write CSV without a source still changes nothing.
             assert!(cx.debug_bounds("needed-first-0").is_some());
-            assert!(cx.debug_bounds("add-first-0").is_none());
+            assert!(cx.debug_bounds("add-first-0").is_some());
             click(cx, "commit-insert");
             studio.read_with(cx, |s, _| {
                 assert!(s.picker.as_ref().unwrap().error.is_some());
