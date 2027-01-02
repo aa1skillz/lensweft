@@ -634,7 +634,7 @@ impl Studio {
                     None => rows,
                 }
             }
-            None => type_words(variable.ty, self.locale).into(),
+            None => type_words(self.data_kind(variable), self.locale).into(),
         }
     }
 
@@ -809,13 +809,21 @@ impl Studio {
         };
         // The rows are of a run from before a change.
         let before = self.data_run() != DataRun::Current
-            && (last.is_some() || sample.is_some() || self.data_rows(&variable.id).is_some());
+            && (last.is_some()
+                || sample.is_some()
+                || self.data_rows(&variable.id).is_some()
+                || report.is_some_and(|(r, _)| r.outputs.iter().any(|(output, _)| *output == id)));
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
             Some(_) => format!(
-                "{}, {caption}, {}",
+                "{}, {caption}, {}{}",
                 variable.name,
-                say(self.locale, "saved in the workflow", "lưu trong quy trình")
+                say(self.locale, "saved in the workflow", "lưu trong quy trình"),
+                if before {
+                    self.about_the_last_run(&id)
+                } else {
+                    String::new()
+                }
             ),
             None if before => format!(
                 "{}, {caption}{}",
