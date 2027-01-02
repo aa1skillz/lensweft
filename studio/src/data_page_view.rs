@@ -770,8 +770,8 @@ impl Studio {
         let on = page.chosen.as_ref() == Some(&id);
         let opened = on && page.detail;
         // The one stop for Tab: the chosen one, or the first when it is hidden.
-        let hidden = page.chosen.as_ref().is_none_or(|id| !order.contains(id));
-        let stop = on || (hidden && at == 0);
+        let offscreen = page.chosen.as_ref().is_none_or(|id| !order.contains(id));
+        let stop = on || (offscreen && at == 0);
         let caption = self.data_caption(variable);
         let shown = self.data_saved(variable);
         let sample = page
