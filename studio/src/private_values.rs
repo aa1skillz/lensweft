@@ -21,6 +21,7 @@ fn oversized(locale: Locale) -> &'static str {
 /// followed by lowercase, and on both sides of digits and punctuation.
 /// Keep accents intact so that “mặt mã” cannot match “mật mã”.
 fn words(name: &str) -> Vec<String> {
+    let name = icu_normalizer::ComposingNormalizer::new_nfc().normalize(name);
     let mut parts = Vec::new();
     let mut word = String::new();
     let mut chars = name.chars().peekable();
@@ -119,7 +120,7 @@ fn private_assignment(text: &str) -> bool {
         next.push_str(rest);
         decoded = next;
     }
-    // Only the final three words before the first separator in each
+    // Only the final three words before each separator in a
     // segment form a key. A named header protects its following value.
     let trim = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`');
     let mut named = false;
@@ -128,21 +129,27 @@ fn private_assignment(text: &str) -> bool {
         if segment.is_empty() {
             continue;
         }
-        let Some((key, value)) = segment.split_once([':', '=']) else {
+        let mut fields = segment.split([':', '=']).peekable();
+        if !segment.contains([':', '=']) {
             named = false;
             continue;
-        };
-        let key = key.strip_prefix("- ").unwrap_or(key).trim_matches(trim);
-        let parts = words(key);
-        if private_words(&parts[parts.len().saturating_sub(3)..], key.is_ascii())
-            || named && key.eq_ignore_ascii_case("value")
-        {
-            return true;
         }
-        named = ["name", "key", "header"]
-            .iter()
-            .any(|n| key.eq_ignore_ascii_case(n))
-            && is_secret(value.trim_matches(trim));
+        while let Some(raw) = fields.next() {
+            let Some(value) = fields.peek() else {
+                break;
+            };
+            let key = raw.strip_prefix("- ").unwrap_or(raw).trim_matches(trim);
+            let parts = words(key);
+            if private_words(&parts[parts.len().saturating_sub(3)..], key.is_ascii())
+                || named && key.eq_ignore_ascii_case("value")
+            {
+                return true;
+            }
+            named = ["name", "key", "header"]
+                .iter()
+                .any(|n| key.eq_ignore_ascii_case(n))
+                && is_secret(value.trim_matches(trim));
+        }
     }
     false
 }
@@ -351,6 +358,11 @@ mod tests {
             (Name("otpCode"), Hidden),
             (Name("APIToken"), Hidden),
             (Text("access_token=x"), Hidden),
+            (Text("host=a user=b password=c"), Hidden),
+            (Text("Login: password=abc"), Hidden),
+            (Text("10:30 token=abc"), Hidden),
+            (Text("Server=x;Uid=y;Pwd=z"), Hidden),
+            (Text("Ma\u{323}\u{302}t kha\u{302}\u{309}u: x"), Hidden),
             (Text(r#"HTTP 200 {"access_token":"x"}"#), Hidden),
             (
                 Text("[{'name': 'Authorization', 'value': 'Bearer X'}]"),
