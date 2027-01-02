@@ -441,7 +441,16 @@ impl Studio {
                     );
                 }
                 if let Some(saved) = self.data_saved(v) {
-                    details = details.item(say(locale, "Saved value", "Giá trị lưu sẵn"), saved, 1);
+                    details = details.item(
+                        say(locale, "Saved value", "Giá trị lưu sẵn"),
+                        div()
+                            .id("data-page-saved")
+                            .role(Role::Label)
+                            .aria_label(saved.clone())
+                            .child(saved)
+                            .into_any_element(),
+                        1,
+                    );
                 }
                 if self.hidden_data(&v.id) {
                     details = details.item(say(locale, "Value", "Giá trị"), hidden(locale), 1);
@@ -487,7 +496,16 @@ impl Studio {
                         );
                     }
                 } else if let Some(value) = self.data_last_value(&v.id) {
-                    details = details.item(say(locale, "Last value", "Giá trị gần nhất"), value, 1);
+                    details = details.item(
+                        say(locale, "Last value", "Giá trị gần nhất"),
+                        div()
+                            .id("data-page-last")
+                            .role(Role::Label)
+                            .aria_label(value.clone())
+                            .child(value)
+                            .into_any_element(),
+                        1,
+                    );
                 }
                 body = body.child(
                     div()

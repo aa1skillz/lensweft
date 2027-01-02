@@ -310,3 +310,55 @@ fn undo_in_the_field_takes_back_only_what_is_being_written(app: &mut TestAppCont
     keys(cx, "ctrl-shift-z");
     assert_eq!(saved(&studio, cx, "many"), seven);
 }
+
+#[gpui::test]
+fn hidden_saved_input_can_be_cleared_without_disclosing_it(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    write(cx, "CANARY918");
+    keys(cx, "enter");
+    click(cx, "data-rename");
+    cx.simulate_input("API token");
+    settle(cx);
+    keys(cx, "enter");
+    assert!(saved(&studio, cx, "note").is_some());
+    assert!(!says(cx, "CANARY918"));
+    assert!(cx.debug_bounds("data-saved").is_none());
+    click(cx, "data-saved-ask");
+    assert_eq!(saved(&studio, cx, "note"), None);
+    keys(cx, "ctrl-z");
+    assert!(saved(&studio, cx, "note").is_some());
+    assert!(!says(cx, "CANARY918"));
+}
+
+#[gpui::test]
+fn changed_input_shows_current_default_separately_from_last_answer(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    write(cx, "500");
+    keys(cx, "enter ctrl-f5");
+    wait(&studio, cx);
+    studio.update_in(cx, |s, w, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![run_results::SentInput::capture(
+                id("note"),
+                "Note",
+                "Text",
+                "500",
+            )]);
+        s.bring_data(w, c);
+    });
+    settle(cx);
+    look_at(cx, "data-item-note");
+    write(cx, "700");
+    keys(cx, "enter");
+    assert_eq!(
+        saved(&studio, cx, "note"),
+        Some(SavedValue::Text("700".into()))
+    );
+    assert!(says(cx, "700") && says(cx, "500"));
+    click(cx, "data-explore");
+    assert!(says(cx, "700") && says(cx, "500"));
+}

@@ -1056,12 +1056,16 @@ impl Studio {
         let count = self
             .data_rows(&variable.id)
             .map(|n| results::row_words(n, locale));
-        let scalar = matches!(
+        let last_scalar = matches!(
             self.data_kind(variable),
             Scalar::Boolean | Scalar::Date | Scalar::Integer | Scalar::Text
         )
         .then(|| self.data_last_value(&variable.id))
         .flatten();
+        let current = (self.data_run() != DataRun::Current)
+            .then(|| self.data_saved(variable))
+            .flatten();
+        let scalar = current.clone().or_else(|| last_scalar.clone());
         let writes = self.data_rename(page, &variable.id, theme, cx);
         let rows = page.kept.then(|| {
             let masked = page.look.names.iter().any(|name| sensitive(name));
@@ -1146,8 +1150,15 @@ impl Studio {
                     || (!note.is_empty()
                         && matches!(self.data_kind(variable), Scalar::DataTable | Scalar::Record)),
                 |group| {
-                    let status =
-                        format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note);
+                    let status = match (&current, &last_scalar) {
+                        (Some(_), Some(old)) => format!(
+                            "{}{} · {old}",
+                            say(locale, "Last value", "Giá trị gần nhất"),
+                            note
+                        ),
+                        (Some(_), None) => say(locale, "Saved value", "Giá trị lưu sẵn").into(),
+                        _ => format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note),
+                    };
                     group.child(
                         parts
                             .caption(status.clone())
