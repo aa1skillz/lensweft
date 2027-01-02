@@ -470,7 +470,7 @@ impl Studio {
                 };
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new(theme, hint, label, cx).for_a_form(12.);
-                    input.set_inline_slot(form.ty != Scalar::Date);
+                    input.set_inline_slot(true);
                     input
                 });
                 let watch = TextInput::observe_committed_changes(&input, cx, |s, cx| {
@@ -1307,7 +1307,24 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().flex_1().min_w_0().child(field.input.clone()))
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .flex_1()
+                                .min_w_0()
+                                .child(field.input.clone())
+                                .when(field.input.read(cx).value().is_empty(), |slot| {
+                                    slot.child(
+                                        parts
+                                            .caption("YYYY-MM-DD")
+                                            .absolute()
+                                            .left_0()
+                                            .debug_selector(|| "data-date-hint".into()),
+                                    )
+                                }),
+                        )
                         .child(popover)
                         .into_any_element(),
                 )

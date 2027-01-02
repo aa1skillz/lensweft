@@ -439,7 +439,15 @@ impl Studio {
                 div()
                     .flex()
                     .flex_col()
-                    .child(parts.caption(hidden(locale)))
+                    .child(parts.caption(if sensitive(&variable.name) {
+                        hidden(locale)
+                    } else {
+                        field
+                            .was
+                            .as_ref()
+                            .map(|v| shown(v, locale))
+                            .unwrap_or_default()
+                    }))
                     .children(ask),
             );
         }

@@ -1946,6 +1946,9 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
             pick_port_kind(cx, kind);
         }
         click(cx, "data-port-default-set");
+        if kind == "data-port-kind-6" {
+            assert!(cx.debug_bounds("data-date-hint").is_some());
+        }
         if value.is_none() {
             click(cx, "data-port-default-set");
             assert!(cx.debug_bounds("data-port-default-value").is_none());
@@ -1958,6 +1961,7 @@ fn data_page_add_input_saves_explicit_defaults_in_one_undo(app: &mut TestAppCont
             cx.simulate_input(text);
             settle(cx);
         }
+        assert!(cx.debug_bounds("data-date-hint").is_none());
         click(cx, "data-port-apply");
         let input = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
