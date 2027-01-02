@@ -1523,7 +1523,9 @@ impl Render for TextInput {
             .when_some(self.stage.as_ref(), |el, ink| {
                 el.bg(rgb(theme.panel))
                     .border_color(gpui::transparent_black())
-                    .when(!matches!(ink, StageInk::Plain), |el| el.text_size(px(16.)))
+                    .when(!matches!(ink, StageInk::Plain), |el| {
+                        el.text_size(px(metrics::TITLE))
+                    })
                     .when(
                         self.navigation_focus
                             && self.focus_handle.is_focused(window)

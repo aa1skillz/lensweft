@@ -13,25 +13,16 @@ pub(in crate::studio) fn export_menu(studio: &Studio) -> &FocusHandle {
 
 /// An entry of one of the two menus in the head of Results.
 pub(in crate::studio) fn choose_entry(cx: &mut VisualTestContext, entry: &'static str) {
-    open_entry(cx, entry);
-    if matches!(entry, "run-export-save" | "run-export-workbook") {
-        let locale = cx.update(|w, app| w.root::<Studio>().flatten().unwrap().read(app).locale);
-        cx.simulate_prompt_answer(locale.label(result_export::CHOOSE_RESULT_PATH));
-        settle(cx);
-    }
-}
-
-fn open_entry(cx: &mut VisualTestContext, entry: &'static str) {
     // The full view has its few as buttons, and the entries of an open menu
     // are there to press.
-    if cx.debug_bounds(entry).is_none() {
-        let menu = if entry.starts_with("run-export") {
-            "results-export-menu"
-        } else {
-            "results-view-menu"
-        };
-        click(cx, menu);
+    if cx.debug_bounds(entry).is_some() {
+        return click(cx, entry);
     }
+    let menu = match entry.starts_with("run-export") {
+        true => "results-export-menu",
+        false => "results-view-menu",
+    };
+    click(cx, menu);
     click(cx, entry);
 }
 
@@ -49,65 +40,15 @@ pub(in crate::studio) fn capture_export(
     });
 }
 
-#[gpui::test]
-fn mounted_w2_export_csv(app: &mut TestAppContext) {
-    use crate::ui::form_controls::field::gallery::draw;
-    #[cfg(target_os = "linux")]
-    let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    app.update(crate::ui::prompt::install);
-    let (studio, cx) = ran(app, (1366., 720.));
-    cx.simulate_scale_factor_change(1.);
-    let csv = b"Order,Customer,Amount\n1001,North,420\n1002,South,1120\n1004,West,640\n";
-    give(
-        &studio,
-        cx,
-        vec![("first", Value::Table(result_export::tests::read_table(csv)))],
-    );
-    open_entry(cx, "run-export-save");
-    assert!(says(cx, "Save result as CSV"));
-    capture_export(&studio, cx, "export-csv");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    draw(cx);
-    let folder = tempfile::tempdir().unwrap();
-    let existing = folder.path().join("orders.csv");
-    std::fs::write(&existing, b"existing contents").unwrap();
-    let capture = cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some();
-    if capture {
-        let path = existing.clone();
-        cx.update(|_, app| app.set_global(result_export::GalleryExportPath(path)));
-    }
-    click(cx, "prompt-answer-1");
-    if !capture {
-        assert!(cx.did_prompt_for_new_path());
-        cx.simulate_new_path_selection(|_| Some(existing.clone()));
-    }
-    for _ in 0..60 {
-        if says(cx, "Replace this CSV file?") {
-            break;
-        }
-        cx.executor().advance_clock(Duration::from_millis(20));
-        draw(cx);
-    }
-    assert!(says(cx, "Replace this CSV file?"));
-    capture_export(&studio, cx, "replace-csv");
-    click(cx, "prompt-answer-0");
-    settle(cx);
-    assert_eq!(std::fs::read(existing).unwrap(), b"existing contents");
-}
-
-/// There is nothing here to save as a table. The menu is opened to see it: a
-/// closed one has no entry of any kind.
-pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext, copies: bool) {
-    let menu = cx.debug_bounds("results-export-menu");
-    assert_eq!(menu.is_some(), copies, "the menu is there for what it has");
-    if copies {
-        click(cx, "results-export-menu");
-        assert!(cx.debug_bounds("run-export-copy").is_some(), "it is open");
-    }
-    assert!(cx.debug_bounds("run-export-save").is_none());
-    if copies {
-        click(cx, "results-export-menu");
-        assert!(cx.debug_bounds("run-export-copy").is_none(), "it is closed");
+/// A failure or an ordinary previous table has no current value to copy.
+pub(in crate::studio) fn saves_no_table(cx: &mut VisualTestContext) {
+    for id in [
+        "results-export-menu",
+        "run-export-save",
+        "run-export-copy",
+        "run-export-workbook",
+    ] {
+        assert!(cx.debug_bounds(id).is_none(), "unexpected action: {id}");
     }
 }
 
@@ -757,7 +698,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     assert!(cx.debug_bounds("result-rows").is_some());
     assert!(says(cx, "Previous run, 3 rows"));
     // Earlier comparisons can label their workbook. Ordinary tables offer no export here.
-    saves_no_table(cx, false);
+    saves_no_table(cx);
 }
 
 /// Results of a part never look like those of all, not even after the next run.
@@ -1480,7 +1421,7 @@ fn a_call_in_an_earlier_loop_round_owns_the_result_even_without_a_preview() {
         }
         assert!(current_table(&report, &id("table")).is_none());
         assert_eq!(
-            rounds(&Draft::new(flow), &report)[&id("table")],
+            origins(&Draft::new(flow), &report)[&id("table")].1.unwrap(),
             Round::Earlier
         );
     }
@@ -1553,7 +1494,7 @@ fn caught_table_round(jump: &str, nested: bool) {
         attempts + 1
     );
     assert_eq!(
-        rounds(&Draft::new(flow), &report)[&id("table")],
+        origins(&Draft::new(flow), &report)[&id("table")].1.unwrap(),
         Round::Earlier
     );
 }
@@ -1779,7 +1720,7 @@ fn full_table_view_opens_by_keyboard_and_returns_to_the_same_result(app: &mut Te
 }
 
 #[gpui::test]
-fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppContext) {
+fn full_table_csv_follows_visible_order_without_changing_report(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     let csv = b"Amount,Customer\n9.20,Nguyen\n1.10,Tran\n2.30,Pham\n";
     give(
@@ -1802,9 +1743,27 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
         }
         assert!(path.is_file());
     };
+    // The kit places the sort button immediately after the header text.
+    // Its first click sorts descending, its second ascending.
+    for _ in 0..2 {
+        let head = cx.debug_bounds("result-row-header-1").unwrap();
+        cx.simulate_click(
+            gpui::point(head.right() + gpui::px(7.), head.center().y),
+            Default::default(),
+        );
+        settle(cx);
+    }
+    click(cx, "copy-result");
+    let dock = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(dock.lines().nth(1), Some("1.10\tTran"));
+    click(cx, "result-open-full-view");
+    assert!(says(cx, "A1 · 9.20"));
     choose_entry(cx, "run-export-save");
     finish(cx, &before);
-    click(cx, "result-open-full-view");
+    assert_eq!(
+        std::fs::read_to_string(&before).unwrap(),
+        "\u{feff}Amount,Customer\r\n9.20,Nguyen\r\n1.10,Tran\r\n2.30,Pham\r\n"
+    );
     click(cx, "table-view-sort-0");
     settle(cx);
     assert!(says(cx, "Ascending in this view"));
@@ -1816,8 +1775,8 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
     choose_entry(cx, "run-export-save");
     finish(cx, &after);
     assert_eq!(
-        std::fs::read(&before).unwrap(),
-        std::fs::read(&after).unwrap()
+        std::fs::read_to_string(&after).unwrap(),
+        "\u{feff}Amount,Customer\r\n9.20,Nguyen\r\n2.30,Pham\r\n1.10,Tran\r\n"
     );
     assert_eq!(
         studio.read_with(cx, |s, _| {
@@ -1828,8 +1787,16 @@ fn full_table_view_sort_cycles_without_changing_csv_or_report(app: &mut TestAppC
         }),
         "9.20"
     );
-    click(cx, "table-view-sort-0");
-    assert!(says(cx, "Sort this view"));
+    click(cx, "result-close-full-view");
+    click(cx, "copy-result");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), dock);
+    choose_entry(cx, "run-export-visible");
+    let returned = folder.path().join("returned.csv");
+    finish(cx, &returned);
+    assert_eq!(
+        std::fs::read_to_string(returned).unwrap(),
+        "\u{feff}Amount,Customer\r\n1.10,Tran\r\n2.30,Pham\r\n9.20,Nguyen\r\n"
+    );
 }
 
 #[gpui::test]
@@ -1955,4 +1922,58 @@ fn a_subflow_opens_the_table_that_its_steps_would_open() {
     // Steps that stand the other way round.
     let card = report([("run", "joined"), ("run", "unmatched"), ("run", "raw")]);
     assert_eq!(shown_first::table(&draft, &card), Some(0));
+}
+
+#[gpui::test]
+fn scalar_source_follows_the_completed_writer(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1366., 720.));
+    studio.read_with(cx, |s, _| {
+        let result = s.results.as_ref().unwrap();
+        assert_eq!(result.shown_step(), Some(&id("trim")));
+        assert_eq!(result.item_of(&id("trim")), Some(Item::Output(0)));
+    });
+    assert!(cx.debug_bounds("result-source").is_some());
+    give(&studio, cx, vec![("first", Value::Integer(6640))]);
+    studio.read_with(cx, |s, _| {
+        let result = s.results.as_ref().unwrap();
+        assert_eq!(result.shown_step(), None);
+        assert_eq!(result.output_title(0, Locale::En), "6,640");
+    });
+}
+
+#[gpui::test]
+fn usual_answers_keep_their_full_width_at_1280(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1280., 720.));
+    let date = Value::Date(lensweft_editor::Date::new(2027, 2, 14).unwrap());
+    for (value, title) in [(table(6, 4), "6 outstanding orders"), (date, "14 Feb 2027")] {
+        give(&studio, cx, vec![("first", value)]);
+        studio.update(cx, |s, c| {
+            let results = s.results.as_mut().unwrap();
+            results
+                .names
+                .insert(id("first"), "outstanding orders".into());
+            assert_eq!(results.output_title(0, Locale::En), title);
+            c.notify();
+        });
+        let mut full = None;
+        for width in [1800., 1366., 1280.] {
+            cx.simulate_resize(size(px(width), px(720.)));
+            settle(cx);
+            let answer = cx.debug_bounds("run-answer").unwrap();
+            let menu = cx.debug_bounds("results-view-menu").unwrap();
+            assert!(answer.right() <= menu.left());
+            // Only the table title changes from 20 to 17 px on the smallest screen.
+            let scale = if width < 1366. && title.starts_with('6') {
+                17. / 20.
+            } else {
+                1.
+            };
+            let shown = f32::from(answer.size.width);
+            let natural = *full.get_or_insert(shown);
+            assert!(
+                shown + 3. >= natural * scale,
+                "{title} at {width}: {shown} of {natural}"
+            );
+        }
+    }
 }

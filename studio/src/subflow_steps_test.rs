@@ -119,8 +119,7 @@ fn the_call_that_failed_is_marked(app: &mut gpui::TestAppContext) {
     ]));
     assert_eq!(report.terminal, Terminal::Failed(Failure::EmptyPattern));
     assert_eq!(logged(&report), ["one", "two"]);
-    let summary = app
-        .update(|c| in_memory_run::run_summary::Summary::capture(&draft, &report, Locale::En, c));
+    let summary = app.update(|c| in_memory_run::run_summary::Summary::capture(&draft, &report, c));
     assert_eq!(summary.failed_step(), Some(&Id::new("two").unwrap()));
 }
 

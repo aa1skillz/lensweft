@@ -346,13 +346,25 @@ fn window_of<'a>(
     gpui::Entity<super::super::Studio>,
     &'a mut gpui::VisualTestContext,
 ) {
+    let (draft, report) = fixture(a, b, vec![comparison("all")]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    report_window(app, draft, report)
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn report_window(
+    app: &mut gpui::TestAppContext,
+    draft: Draft,
+    report: RunReport,
+) -> (
+    gpui::Entity<super::super::Studio>,
+    &mut gpui::VisualTestContext,
+) {
     use super::super::{Document, DraftPin, Studio, results::Ended};
     use gpui::{px, size};
     use lensweft_runtime::run_control::RunIdentity;
     use std::{num::NonZeroU64, time::Duration};
 
-    let (draft, report) = fixture(a, b, vec![comparison("all")]);
-    assert_eq!(report.terminal, Terminal::Succeeded);
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -404,7 +416,10 @@ fn draw(cx: &mut gpui::VisualTestContext) {
 #[gpui::test]
 fn crossed_threads_open_the_row_at_the_pointer(app: &mut gpui::TestAppContext) {
     use gpui::{point, px};
-    let (_, cx) = comparison_window(app);
+    let (studio, cx) = comparison_window(app);
+    draw(cx);
+    assert!(cx.debug_bounds("difference-cloth").is_none());
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     draw(cx);
@@ -438,7 +453,7 @@ fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
     };
     let (studio, cx) = window_of(app, &rows(""), &rows("-"));
     draw(cx);
-    assert!(cx.debug_bounds("difference-cloth").is_some());
+    assert!(cx.debug_bounds("difference-head-0").is_some());
     let press = |cx: &mut gpui::VisualTestContext, id: &'static str| {
         let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         cx.simulate_click(at.center(), Default::default());
@@ -486,8 +501,436 @@ fn a_new_language_leaves_every_table_as_it_was(app: &mut gpui::TestAppContext) {
         studio.update_in(cx, |s, w, c| s.choose_results_page(Page::Results, w, c));
         draw(cx);
         assert_eq!(studio.read_with(cx, looked), before);
-        assert_eq!(cx.debug_bounds("difference-cloth").is_some(), !plain);
+        assert_eq!(cx.debug_bounds("difference-head-0").is_some(), !plain);
         let says = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert_eq!(says.contains("khác nhau"), locale == Locale::Vi);
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[allow(dead_code, reason = "Shared runtime fixture builders")]
+#[rustfmt::skip]
+#[path = "../../crates/lensweft-runtime/tests/support/typed.rs"]
+mod filter_fixture;
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn results_missing_column_offers_one_typed_change_and_one_undo(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let condition = rule("a", "Total", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[condition], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nSO-7,1100\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let snapshot = |s: &super::super::Studio, _: &gpui::App| {
+        let draft = s.document.editable().unwrap();
+        (draft.editor().undo_depth(), draft.document().clone())
+    };
+    let (depth, before) = studio.read_with(cx, snapshot);
+    assert!(cx.debug_bounds("results-export-menu").is_none());
+    let button = cx
+        .debug_bounds("result-repair")
+        .expect("unique numeric replacement");
+    cx.simulate_click(button.center(), Default::default());
+    draw(cx);
+    let (now, changed) = studio.read_with(cx, snapshot);
+    assert_eq!(now, depth + 1);
+    assert_ne!(changed.body(), before.body());
+    assert!(cx.debug_bounds("result-repair").is_none());
+    studio.update_in(cx, |s, w, c| s.undo(w, c));
+    draw(cx);
+    let (after, restored) = studio.read_with(cx, snapshot);
+    assert_eq!(after, depth);
+    assert_eq!(restored.body(), before.body());
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn results_compare_keeps_four_numeric_rows_above_the_footer(app: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let mut node = comparison("all");
+    let number = filter_fixture::number(".", "");
+    node["inputs"]["options"]["value"]["value"]["values"][0]["compare"] =
+        json!({"left":number,"right":number,"ignore_spaces":false});
+    let (draft, report) = fixture(
+        "key,value\nA,1150\nB,980\nC,610\n",
+        "key,value\nA,1250\nB,890\nD,720\n",
+        vec![node],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    for (width, height) in [(1280., 720.), (1366., 768.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for dark in [false, true] {
+            studio.update(cx, |s, c| s.apply_theme(dark, c));
+            draw(cx);
+            let footer = cx.debug_bounds("result-pages").unwrap();
+            let grid = cx.debug_bounds("result-rows").unwrap();
+            let last = cx.debug_bounds("difference-row-3").unwrap();
+            assert!(grid.bottom() <= footer.top(), "{grid:?} {footer:?}");
+            assert!(last.bottom() <= footer.top(), "{last:?} {footer:?}");
+            assert!(cx.debug_bounds("difference-head-3").is_some());
+            assert!(cx.debug_bounds("difference-chosen").is_none());
+            let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+            assert!(words.contains("+100") && words.contains("−90"), "{words}");
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn wide_comparison_headers_follow_the_full_view(app: &mut gpui::TestAppContext) {
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
+    let mut node = comparison("different");
+    let values = &mut node["inputs"]["options"]["value"]["value"]["values"];
+    let mut header = vec!["key".to_owned()];
+    let mut row = vec!["0002".to_owned()];
+    let mut pairs = Vec::new();
+    for i in 2..14 {
+        let mut pair = values[0].clone();
+        let name = format!("Remaining balance after payment {i}");
+        for side in ["left", "right"] {
+            pair[side]["column_id"] = json!(format!("column_p_{i:016x}:{name}"));
+            pair[format!("{side}_name")] = json!(format!("{side} {i}"));
+        }
+        pair["label"] = json!(name);
+        pairs.push(pair);
+        header.push(name);
+        row.push(i.to_string());
+    }
+    *values = json!(pairs);
+    let a = format!("{}\n{}\n", header.join(","), row.join(","));
+    let b = a.replace("0002,2,", "0002,3,");
+    let (draft, report) = fixture(&a, &b, vec![node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let (studio, cx) = report_window(app, draft, report);
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    }
+    draw(cx);
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    draw(cx);
+    if let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") {
+        cx.update(|w, _| w.render_to_image())
+            .unwrap()
+            .save(std::path::PathBuf::from(dir).join("wide-comparison.png"))
+            .unwrap();
+    }
+    let full = cx.debug_bounds("result-full-table").unwrap();
+    let right = (0..14)
+        .filter_map(|i| {
+            let id: &'static str = format!("difference-head-{i}").leak();
+            cx.debug_bounds(id).map(|head| head.right())
+        })
+        .max()
+        .unwrap();
+    assert!(right >= full.right() - gpui::px(40.), "{right:?} {full:?}");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn direct_copy_uses_only_visible_differences(app: &mut gpui::TestAppContext) {
+    let (_studio, cx) = window_of(
+        app,
+        "key,value\nA,đổi\nB,kept\nC,=1+1\n",
+        "key,value\nA,khác\nB,kept\n",
+    );
+    draw(cx);
+    for id in ["difference-kind-0", "copy-result"] {
+        let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        cx.simulate_click(at.center(), Default::default());
+        draw(cx);
+    }
+    let spoken = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(
+        spoken.contains("1 row copied.") && spoken.contains("matched by key, 1 row"),
+        "{spoken}"
+    );
+    let got = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(got.lines().next(), Some("key\ta\tb\tstatus"));
+    assert!(
+        got.contains("đổi") && !got.contains("kept") && !got.contains("1+1"),
+        "{got:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn left_out_changes_language_and_copies_only_checked_rows(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let condition = rule("a", "Amount", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[condition], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nA,1100\nB,200\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let at = cx.debug_bounds("result-check").unwrap();
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+    let before = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    studio.update_in(cx, |s, w, c| {
+        s.locale = super::super::Locale::Vi;
+        s.results_change_language(w, c);
+    });
+    draw(cx);
+    let after = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(before.contains("Left out, 1 row"), "{before}");
+    let button = cx.debug_bounds("copy-result").unwrap();
+    cx.simulate_click(button.center(), Default::default());
+    draw(cx);
+    let text = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(
+        text.contains("Kiểm tra quy tắc") && text.contains("B\t200") && !text.contains("1100"),
+        "{text}"
+    );
+    assert!(
+        after.contains("Kiểm tra quy tắc") && !after.contains("Rule check"),
+        "{before} => {after}"
+    );
+}
+
+#[test]
+fn comparison_counts_empty_and_one_sided_outputs() {
+    for (a, b) in [("", ""), ("A,01\n", "A,1\n"), ("A,1\n", ""), ("", "A,1\n")] {
+        let (draft, report) = fixture(
+            &format!("key,value\n{a}"),
+            &format!("key,value\n{b}"),
+            vec![comparison("all")],
+        );
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let facts = capture(&draft, &report);
+        let f = &facts[&0];
+        assert_eq!(
+            (f.different, f.only_first, f.only_second),
+            (
+                usize::from(!a.is_empty() && !b.is_empty()),
+                usize::from(!a.is_empty() && b.is_empty()),
+                usize::from(a.is_empty() && !b.is_empty())
+            )
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn one_pair_speaks_a_space_and_a_tab(app: &mut gpui::TestAppContext) {
+    let (_studio, cx) = window_of(app, "key,value\nA,A B\n", "key,value\nA,A\tB\n");
+    draw(cx);
+    let words = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    assert!(words.contains("space against tab"), "{words}");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn compare_scroll_and_switch_on_one_thousand_by_thirty(app: &mut gpui::TestAppContext) {
+    let mut node = comparison("all");
+    let values = &mut node["inputs"]["options"]["value"]["value"]["values"];
+    let mut header = vec!["key".to_owned()];
+    let mut row = vec!["0002".to_owned()];
+    let mut pairs = Vec::new();
+    for i in 2..16 {
+        let mut pair = values[0].clone();
+        let name = format!("Remaining balance after payment {i}");
+        for side in ["left", "right"] {
+            pair[side]["column_id"] = json!(format!("column_p_{i:016x}:{name}"));
+            pair[format!("{side}_name")] = json!(format!("{side} {i}"));
+        }
+        pair["label"] = json!(name);
+        pairs.push(pair);
+        header.push(name);
+        row.push(i.to_string());
+    }
+    *values = json!(pairs);
+
+    let mut a = header.join(",") + "\n";
+    let mut b = a.clone();
+    for i in 0..1000 {
+        row[0] = format!("key{i}");
+        row[1] = "2".into();
+        a += &(row.join(",") + "\n");
+        if i % 2 == 0 {
+            row[1] = "3".into();
+        }
+        b += &(row.join(",") + "\n");
+    }
+    let (draft, report) = fixture(&a, &b, vec![node]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let Value::Table(t) = &report.outputs[0].1 else {
+        panic!()
+    };
+    assert_eq!((t.rows().len(), t.columns().len()), (1000, 30));
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    let start = std::time::Instant::now();
+    studio.update(cx, |s, c| {
+        s.results
+            .as_ref()
+            .unwrap()
+            .differences()
+            .unwrap()
+            .scroll_to(900, c)
+    });
+    draw(cx);
+    let scroll = start.elapsed();
+    let at = cx.debug_bounds("difference-kind-0").unwrap();
+    let start = std::time::Instant::now();
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+    let elapsed = start.elapsed();
+    assert_eq!(
+        studio.read_with(cx, |s, c| s
+            .results
+            .as_ref()
+            .unwrap()
+            .differences()
+            .unwrap()
+            .visible_count(c)),
+        500
+    );
+    eprintln!("1000 x 30, three frames per action: scroll {scroll:?}, filter {elapsed:?}");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn press_result(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+    cx.simulate_click(at.center(), Default::default());
+    draw(cx);
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn comparison_copy_and_csv_distinguish_missing_from_empty(app: &mut gpui::TestAppContext) {
+    let (_, cx) = window_of(
+        app,
+        "key,value\nA,\" \"\nB,\" \"\nC,ok\n",
+        "key,value\nB,\"\"\nC,ok\n",
+    );
+    draw(cx);
+    press_result(cx, "copy-result");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("view.csv");
+    press_result(cx, "results-export-menu");
+    press_result(cx, "run-export-visible");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        draw(cx);
+        if path.is_file() {
+            break;
+        }
+    }
+    let saved = std::fs::read_to_string(path).unwrap();
+    for (data, sep) in [(&copied, "\t"), (&saved, ",")] {
+        assert!(
+            data.lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("{sep}status")),
+            "{data}"
+        );
+        for (key, state) in [("A", "Only in a"), ("B", "Different"), ("C", "Same")] {
+            assert!(
+                data.lines()
+                    .any(|r| r.starts_with(key) && r.ends_with(&format!("{sep}{state}"))),
+                "{data}"
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn comparison_text_stays_distinct_in_grid_and_detail(app: &mut gpui::TestAppContext) {
+    let mut csv = String::from("key,value\n");
+    for i in 0..40 {
+        csv += &format!("k{i},12345\n");
+    }
+    for (i, gap) in ['\u{2009}', '\u{a0}', '\u{202f}'].into_iter().enumerate() {
+        csv += &format!("x{i},12{gap}345\n");
+    }
+    let (studio, cx) = window_of(app, &csv, &csv);
+    for locale in [super::super::Locale::En, super::super::Locale::Vi] {
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.results_change_language(w, c)
+        });
+        draw(cx);
+        studio.read_with(cx, |s, c| {
+            s.results
+                .as_ref()
+                .unwrap()
+                .differences()
+                .unwrap()
+                .assert_text_values(c)
+        });
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn full_comparison_speaks_the_selected_kind_and_count(app: &mut gpui::TestAppContext) {
+    let (studio, cx) = window_of(app, "key,value\nA,1\nB,2\n", "key,value\nA,3\nB,2\n");
+    draw(cx);
+    press_result(cx, "difference-kind-0");
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    draw(cx);
+    let label = accessible_label(cx, "table");
+    assert_eq!(label, "Different, a and b, matched by key, 1 row");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn accessible_label(cx: &mut gpui::VisualTestContext, id: &str) -> String {
+    let ax = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let tree: Json = serde_json::from_str(&ax).unwrap();
+    let element = format!("Name({id:?})");
+    let node = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["element_id"] == element)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    node["aria"]["label"].as_str().unwrap().to_owned()
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn switching_language_relabels_finished_action_chips(app: &mut gpui::TestAppContext) {
+    use filter_fixture::{number, rule, typed, typed_filter};
+    let rule = rule("a", "Amount", &number(".", ""), "gt", &[typed("500")]);
+    let filter = typed_filter("filter", "a", ["all", "keep"], &[rule], "out");
+    let (draft, report) = fixture(
+        "Order,Amount\nA,1100\nB,200\n",
+        "key,value\n1,200\n",
+        vec![filter],
+    );
+    let (studio, cx) = report_window(app, draft, report);
+    draw(cx);
+    for (name, translated) in [("Filter rows", "Lọc hàng"), ("Read CSV", "Đọc CSV")] {
+        if name == "Read CSV" {
+            press_result(cx, "result-check");
+        }
+        for locale in [super::super::Locale::En, super::super::Locale::Vi] {
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.results_change_language(w, c)
+            });
+            draw(cx);
+            let expected = if locale == super::super::Locale::En {
+                name
+            } else {
+                translated
+            };
+            assert_eq!(accessible_label(cx, "result-source"), expected);
+        }
     }
 }

@@ -2,7 +2,7 @@
 //! and one line says so; a value that is there already is the exception.
 use super::*;
 
-use crate::ui::form_controls::save_as;
+const TITLE: Msg = Msg::Source("Save as", "Lưu với tên");
 
 /// What the result of an action is called when nobody says otherwise.
 pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
@@ -66,7 +66,7 @@ pub(super) fn ready_name(entry: &Entry, field: &Field) -> Msg {
         ("number.subtract", _) => ("difference", "hiệu"),
         ("pdf.extract_pages", _) => ("PDF pages", "các trang PDF"),
         ("pdf.merge", _) => ("merged PDF", "PDF đã ghép"),
-        ("pdf.split", _) => ("PDF files", "các tệp PDF"),
+        ("pdf.split", _) => ("PDF parts", "các phần PDF"),
         ("system.choose_file", _) => ("chosen file", "tệp đã chọn"),
         ("system.choose_folder", _) => ("chosen folder", "thư mục đã chọn"),
         ("system.confirm", _) => ("confirmed", "đã xác nhận"),
@@ -136,7 +136,7 @@ impl NewLocal {
                     _ => crate::style::Family::Text,
                 })
                 .with_offered_value(&name)
-                .with_accessible_name(locale.label(save_as::TITLE).into())
+                .with_accessible_name(locale.label(TITLE).into())
         });
         Some(Self {
             declaration,
@@ -251,7 +251,6 @@ impl Studio {
             FieldType::Date | FieldType::DateTime => (Family::Table, Icon::Calendar),
             FieldType::DataTable => (Family::Table, Icon::Table),
             FieldType::FilePath | FieldType::FolderPath => (Family::File, Icon::File),
-            FieldType::List if form.entry.id == "pdf.split" => (Family::File, Icon::List),
             _ => (Family::Text, Icon::FormatText),
         };
         let tone = ui.0.tone(family);
@@ -270,7 +269,7 @@ impl Studio {
             let (theme, locale) = ui;
             let offered = self.offered(form, index, locale);
             let (_, value) = offered.iter().find(|(pick, _)| *pick == row.picked())?;
-            let title = locale.label(save_as::TITLE);
+            let title = locale.label(TITLE);
             let trigger = button(theme, &row.focus)
                 .debug_selector(move || format!("r4-config-choice-{index}"))
                 .track_focus(&row.focus)
@@ -280,7 +279,7 @@ impl Studio {
                 .px_2()
                 .gap_1()
                 .border_0()
-                .rounded_md()
+                .rounded(px(metrics::CHIP_RADIUS))
                 .bg(rgb(tone.fill))
                 .text_color(rgb(tone.ink))
                 .child(icon.glyph(tone.ink))
@@ -296,7 +295,12 @@ impl Studio {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_color(rgb(theme.muted)).child(title))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("r4-field-heading-{index}"))
+                                    .text_color(rgb(theme.muted))
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -314,37 +318,65 @@ impl Studio {
         let locale = ui.1;
         let several = form.rows.iter().filter(|row| row.active_local().is_some());
         let title = match several.count() {
-            1 => locale.label(save_as::TITLE).to_owned(),
+            1 => locale.label(TITLE).to_owned(),
             _ => match locale {
                 Locale::En => format!("Save the {} as", name.to_lowercase()),
                 Locale::Vi => format!("Lưu {} với tên", name.to_lowercase()),
             },
         };
-        let name = own.name.read(cx).value();
+        let name = own.name.read(cx).value().to_owned();
         Some(
             field_anatomy::row()
                 .mt(px(10.))
                 .debug_selector(move || format!("r4-config-field-row-{index}"))
-                .child(save_as::row(
-                    locale,
-                    Some(title),
+                .child(
                     div()
                         .flex()
                         .items_center()
-                        .min_w_0()
-                        .child(save_as::chip(
-                            name,
-                            (family, icon),
-                            ui.0,
-                            0.,
+                        .justify_between()
+                        .gap_2()
+                        .child(
                             div()
-                                .debug_selector(move || format!("r4-config-local-name-{index}"))
-                                .children(form.exact_control_reveal(&own.name.focus_handle(cx)))
-                                .child(own.name.clone()),
-                        ))
-                        .children(self.result_switch(index, form, ui, cx)),
-                    ui.0,
-                )),
+                                .min_w_0()
+                                .text_color(rgb(ui.0.muted))
+                                .debug_selector(move || format!("own-result-title-{index}"))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .rounded(px(metrics::CHIP_RADIUS))
+                                .bg(rgb(tone.fill))
+                                .pl_2()
+                                .child(icon.glyph(tone.ink))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .min_w(px(46.))
+                                        .max_w(px(178.))
+                                        .h(px(28.))
+                                        .children(
+                                            form.exact_control_reveal(&own.name.focus_handle(cx)),
+                                        )
+                                        .debug_selector(move || {
+                                            format!("r4-config-local-name-{index}")
+                                        })
+                                        .child(
+                                            div()
+                                                .opacity(0.)
+                                                .px(px(11.))
+                                                .whitespace_nowrap()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name),
+                                        )
+                                        .child(div().absolute().inset_0().child(own.name.clone())),
+                                )
+                                .children(self.result_switch(index, form, ui, cx)),
+                        ),
+                ),
         )
     }
 
@@ -378,6 +410,15 @@ impl Studio {
             let trigger = button(theme, &painted)
                 .debug_selector(|| "r4-switch-result-destination".into())
                 .track_focus(&painted)
+                // Kit resolves both Enter and Space to Confirm on a popover.
+                // Run the same command as the pointer menu, before the parent
+                // can open a second menu and leave the new destination active.
+                .on_action(
+                    cx.listener(move |s, _: &gpui_component::dialog::Confirm, w, c| {
+                        c.stop_propagation();
+                        stage(s, &key, w, c);
+                    }),
+                )
                 .aria_label(label)
                 .size(px(24.))
                 .p_0()

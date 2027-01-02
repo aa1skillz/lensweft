@@ -129,10 +129,12 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                     ended,
                     runtime_v1::Terminal::Failed(runtime_v1::Failure::MissingColumn)
                 );
-                assert!(cx.debug_bounds("run-results-refused-column").is_some());
+                // The answer names the column once, in the live status heading.
+                assert!(cx.debug_bounds("run-answer").is_some());
+                assert!(cx.debug_bounds("run-results-status").is_some());
                 assert!(says(
                     cx,
-                    locale.label(Msg::Source("Column: Region", "Cột: Region"))
+                    locale.label(Msg::Source("Column Region is missing", "Thiếu cột Region"))
                 ));
                 assert!(
                     !says(cx, "Zone") && !says(cx, "East"),

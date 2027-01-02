@@ -22,6 +22,16 @@ use gpui_component::{
 };
 use kit_jiff::civil::{self, Weekday};
 
+pub(crate) fn result_tag(t: Theme, name: SharedString) -> Tag {
+    Tag::custom(
+        rgb(t.selection).into(),
+        rgb(t.accent).into(),
+        transparent_black(),
+    )
+    .max_w_full()
+    .child(div().truncate().child(name))
+}
+
 pub(crate) fn segment_track<T: Styled>(t: Theme, track: T) -> T {
     track.rounded_md().bg(rgb(t.panel)).p(px(3.))
 }
@@ -612,14 +622,7 @@ impl Render for FieldEditor {
                 .clone();
             let remove = self.id("remove");
             return root.child(
-                Tag::custom(
-                    rgb(t.selection).into(),
-                    rgb(t.accent).into(),
-                    transparent_black(),
-                )
-                .max_w_full()
-                .child(div().truncate().child(name.clone()))
-                .child(
+                result_tag(t, name.clone()).child(
                     Button::new(remove.clone())
                         .ghost()
                         .small()

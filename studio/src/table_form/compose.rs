@@ -770,7 +770,7 @@ impl Studio {
                 .child(locale.label(NOTHING))
         } else {
             div()
-                .text_size(px(22.))
+                .text_size(px(metrics::HEADING))
                 .line_height(px(30.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(sketch_view((text, places), theme))
