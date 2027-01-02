@@ -109,6 +109,8 @@ impl Cells {
 
 struct Grid {
     masked: Vec<bool>,
+    // A private Results list retains the original snapshot for explicit export.
+    hide_list: bool,
     preview: Option<fn(&str, Locale) -> String>,
     // Native labels and painted cells share only sanitized text. Key by
     // source position so changing the sort order cannot mix up two rows.
@@ -308,6 +310,7 @@ impl Grid {
             .collect(),
             counts,
             masked,
+            hide_list: false,
             preview: None,
             previews: Default::default(),
             reader: None,
@@ -339,6 +342,9 @@ impl Grid {
     }
 
     fn visible(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
+        if self.hide_list {
+            return self.locale.label(Msg::Source("Hidden", "Đã ẩn")).into();
+        }
         let cell = self.raw(row, column);
         match self.preview {
             Some(preview) => {
@@ -836,6 +842,11 @@ impl RowsView {
                     .collect::<Vec<_>>()
             }),
         )
+    }
+
+    pub(crate) fn hide_list_values(&self, cx: &mut App) {
+        self.table
+            .update(cx, |table, _| table.delegate_mut().hide_list = true);
     }
 
     pub(crate) fn rename(&self, name: &str, cx: &mut App) {

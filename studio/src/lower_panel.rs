@@ -595,14 +595,19 @@ impl Studio {
                 .results_summary()
                 .is_some_and(|summary| summary.has_marks());
         let line = line
-            .when(open && !self.canvas_run_active(), |line| {
-                line.child(self.result_tabs(results, !timeline, theme, cx))
+            .when(open, |line| {
+                line.child(self.result_tabs(
+                    results,
+                    !timeline && !self.canvas_run_active(),
+                    theme,
+                    cx,
+                ))
             })
             .map(|line| {
                 if open
+                    && !self.canvas_run_active()
                     && (results.page == results::Page::Earlier
-                        || (results.status() != in_memory_run::ExecutionStatus::Succeeded
-                            && !self.canvas_run_active()))
+                        || results.status() != in_memory_run::ExecutionStatus::Succeeded)
                 {
                     line.child(div().flex_1())
                 } else {

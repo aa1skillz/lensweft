@@ -1129,6 +1129,7 @@ impl Studio {
                     .role(Role::Status)
                     .aria_label(words.clone())
                     .p_4()
+                    .pl(px(INSET))
                     .child(words)
             }
             None => div()
@@ -1495,22 +1496,11 @@ impl Studio {
                 None => {
                     let held = results.held();
                     let hidden = locale.label(Msg::Source("Hidden", "Đã ẩn"));
-                    let private = held.as_ref().is_some_and(|(report, at)| {
-                        let id = &report.outputs[*at].0;
-                        let names = match item {
-                            Item::Previous(_) => results.previous.as_ref().map(|old| &old.names),
-                            _ => Some(&results.names),
-                        };
-                        private_values::is_secret(id.as_str())
-                            || names
-                                .and_then(|names| names.get(id))
-                                .is_some_and(|name| private_values::is_secret(name))
-                    });
-                    let preview = |text: &str| preview_text(text, locale);
+                    let private = results.private_output();
                     let text = if private {
                         hidden.to_owned()
                     } else {
-                        preview(&results.text)
+                        results.text.clone()
                     };
                     let value = held.as_ref().map(|(report, at)| &report.outputs[*at].1);
                     let main = self.last_width >= 900
@@ -1608,7 +1598,7 @@ impl Studio {
                                         if private_values::is_secret(key) {
                                             hidden.to_owned()
                                         } else {
-                                            preview(&shown_text(value, locale))
+                                            whole_text(value, locale)
                                         },
                                     ))
                             }))
@@ -1626,7 +1616,9 @@ impl Studio {
                                             .text_color(rgb(theme.muted))
                                             .child(locale.quantity(at + 1)),
                                     )
-                                    .child(run_results::readable(&preview(item)))
+                                    .child(run_results::readable(&private_values::result_text(
+                                        item, locale,
+                                    )))
                             }))
                         }
                         _ => content.child(text),

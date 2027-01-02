@@ -175,6 +175,69 @@ fn private_assignment(text: &str) -> bool {
     false
 }
 
+/// The reader owns a complete result, not a bounded preview. Preserve the
+/// original spelling and whitespace whenever no field needs to be hidden.
+pub(in crate::studio) fn result_text(text: &str, locale: Locale) -> String {
+    fn redact(value: &mut Value, locale: Locale, depth: usize) -> bool {
+        let mut changed = false;
+        match value {
+            Value::Object(fields) => {
+                let named = names_secret(fields);
+                for (name, field) in fields {
+                    if is_secret(name) || (named && name.eq_ignore_ascii_case("value")) {
+                        *field = Value::String(hidden(locale).into());
+                        changed = true;
+                    } else {
+                        changed |= redact(field, locale, depth);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    changed |= redact(item, locale, depth);
+                }
+            }
+            Value::String(text) if text.len() <= MAX_PARSE => {
+                if depth < 6
+                    && text.trim_start().starts_with(['{', '[', '"'])
+                    && let Ok(mut inner) = serde_json::from_str::<Value>(text)
+                {
+                    if redact(&mut inner, locale, depth + 1) {
+                        *text = inner.to_string();
+                        changed = true;
+                    }
+                } else if private_assignment(text) {
+                    *text = hidden(locale).into();
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    if text.trim_start().starts_with(['{', '[', '"'])
+        && let Ok(mut value) = serde_json::from_str::<Value>(text)
+    {
+        if redact(&mut value, locale, 0) {
+            return serde_json::to_string_pretty(&value).expect("JSON value");
+        }
+    } else if text.len() <= MAX_PARSE && private_assignment(text) {
+        return hidden(locale).into();
+    }
+    text.to_owned()
+}
+
+fn names_secret(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.iter().any(|(key, v)| {
+        ["name", "key", "header"]
+            .iter()
+            .any(|n| key.eq_ignore_ascii_case(n))
+            && v.as_str()
+                .is_some_and(|s| s.len() > MAX_PARSE || is_secret(s))
+    })
+}
+
 /// A byte budget includes the ellipsis. Stop walking as soon as it is spent.
 struct Preview {
     text: String,
@@ -214,13 +277,7 @@ impl Preview {
                     self.protected = true;
                     return self.push(&format!("\"{}\"", oversized(self.locale)));
                 }
-                let named_secret = fields.iter().any(|(key, v)| {
-                    ["name", "key", "header"]
-                        .iter()
-                        .any(|n| key.eq_ignore_ascii_case(n))
-                        && v.as_str()
-                            .is_some_and(|s| s.len() > MAX_PARSE || is_secret(s))
-                });
+                let named_secret = names_secret(fields);
                 self.push("{")?;
                 for (index, (key, child)) in fields.iter().enumerate() {
                     if index > 0 {
@@ -332,6 +389,28 @@ pub(in crate::studio) fn safe_json_text(text: &str, limit: usize, locale: Locale
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn full_results_preserve_large_fields_and_only_hide_private_parts() {
+        let large = "Plain text with spaces  ".repeat(512);
+        assert_eq!(result_text(&large, Locale::En), large);
+        let clean = json!({"city":"Hà Nội","story":large});
+        let text = serde_json::to_string_pretty(&clean).unwrap();
+        assert_eq!(result_text(&text, Locale::Vi), text);
+        let mixed = json!({
+            "rows":clean,
+            "nested":json!({"pwd":"CANARY","order":42}).to_string(),
+            "headers":[{"name":"Authorization","value":"CANARY"}],
+            "mật khẩu":"CANARY"
+        });
+        let shown = result_text(&mixed.to_string(), Locale::Vi);
+        assert!(!shown.contains("CANARY"));
+        assert!(shown.contains("Đã ẩn") && shown.contains("42"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&shown).unwrap()["rows"],
+            clean
+        );
+    }
+
     #[test]
     fn masks_nested_fields_and_encoded_objects() {
         let inner = json!({"rows":[{"access_token":"CANARY","city":"Paris"}]});

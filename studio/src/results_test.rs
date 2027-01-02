@@ -1967,28 +1967,40 @@ fn usual_answers_keep_their_full_width_at_1280(app: &mut TestAppContext) {
 #[gpui::test]
 fn secret_list_grid_hides_cells_but_keeps_export_values(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
-    for (name, locale, hidden) in [("tokens",Locale::En,"Hidden"),("Mật khẩu",Locale::Vi,"Đã ẩn")] {
+    for (name, locale, hidden) in [
+        ("tokens", Locale::En, "Hidden"),
+        ("Mật khẩu", Locale::Vi, "Đã ẩn"),
+    ] {
         studio.update_in(cx, |s, w, c| {
-            s.locale=locale;
+            s.locale = locale;
             let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
             let texts = ["private-one", "private-two"].map(Into::into);
-            report.outputs.push((id("texts"), Value::ListText(texts.into())));
+            report
+                .outputs
+                .push((id("texts"), Value::ListText(texts.into())));
             report.tables.clear();
             s.replace_report(report, w, c);
-            s.results.as_mut().unwrap().names.insert(id("texts"), name.into());
-            s.results.as_mut().unwrap().open_rows(locale,w,c);
+            s.results
+                .as_mut()
+                .unwrap()
+                .names
+                .insert(id("texts"), name.into());
+            s.results.as_mut().unwrap().open_rows(locale, w, c);
             s.open_result_named("texts", w, c);
         });
         settle(cx);
         assert!(cx.debug_bounds("result-rows").is_some());
-        let tree = cx.update(|w,_|w.debug_a11y_tree_json().unwrap());
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
         assert!(!tree.contains("private-one") && !tree.contains("private-two"));
         assert!(tree.contains(hidden));
         #[cfg(all(target_os = "linux", debug_assertions))]
-        assert_eq!(studio.read_with(cx, |s,c| s.open_rows_text(c)), [hidden, hidden]);
-        studio.read_with(cx,|s,c|{
-            let rows=s.results.as_ref().unwrap().rows.as_ref().unwrap();
-            assert_eq!(rows.snapshot(c).1.next().unwrap(),["private-one"]);
+        assert_eq!(
+            studio.read_with(cx, |s, c| s.open_rows_text(c)),
+            [hidden, hidden]
+        );
+        studio.read_with(cx, |s, c| {
+            let rows = s.results.as_ref().unwrap().rows.as_ref().unwrap();
+            assert_eq!(rows.snapshot(c).1.next().unwrap(), ["private-one"]);
         });
     }
 }

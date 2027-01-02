@@ -803,6 +803,21 @@ impl Results {
         });
     }
 
+    fn private_output(&self) -> bool {
+        let Some((report, at)) = self.held() else {
+            return false;
+        };
+        let id = &report.outputs[at].0;
+        let names = match self.item {
+            Some(Item::Previous(_)) => self.previous.as_ref().map(|old| &old.names),
+            _ => Some(&self.names),
+        };
+        private_values::is_secret(id.as_str())
+            || names
+                .and_then(|names| names.get(id))
+                .is_some_and(|name| private_values::is_secret(name))
+    }
+
     /// The output that is shown, with the run that has it.
     fn held(&self) -> Option<(Arc<RunReport>, usize)> {
         match self.item {
@@ -873,7 +888,11 @@ impl Results {
                         names: vec![name],
                         rows: rows.collect(),
                     };
-                    of(cells, window, cx)
+                    let rows = RowsView::of(cells, None, locale, window, cx);
+                    if self.private_output() {
+                        rows.hide_list_values(cx);
+                    }
+                    Some(rows)
                 }
                 _ => None,
             },
@@ -1035,7 +1054,7 @@ const LIST_HEAD: Msg = Msg::Source("Text", "Văn bản");
 fn whole_text(value: &Value, locale: Locale) -> String {
     match value {
         Value::Table(_) | Value::ListText(_) => String::new(),
-        value => view::shown_text(value, locale),
+        value => private_values::result_text(&view::shown_text(value, locale), locale),
     }
 }
 
@@ -1594,6 +1613,11 @@ impl Studio {
             page => results.focus.pages[page as usize].clone(),
         };
         window.focus(&focus, cx);
+    }
+
+    pub(super) fn result_page_focus(&self) -> Option<&FocusHandle> {
+        let results = self.results.as_ref()?;
+        Some(&results.focus.pages[results.page as usize])
     }
 
     pub(super) fn choose_results_page(
