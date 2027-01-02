@@ -13,6 +13,7 @@ include!(concat!(env!("OUT_DIR"), "/log_metadata.rs"));
 
 #[path = "i18n.rs"]
 mod i18n;
+pub(crate) mod drawings;
 pub use i18n::{Locale, Msg, Pattern};
 
 // Properties wiring is separately owned; this API is qualified in isolation.

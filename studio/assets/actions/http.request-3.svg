@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="30" viewBox="0 0 44 30">
+  <rect x="3" y="3" width="38" height="24" rx="4" fill="rgb(217, 224, 221)" opacity="1" />
+  <rect x="5" y="10" width="34" height="15" rx="2" fill="rgb(255, 255, 255)" opacity="1" />
+  <circle cx="7" cy="6.5" r="1" fill="rgb(96, 104, 102)" />
+  <circle cx="10" cy="6.5" r="1" fill="rgb(96, 104, 102)" />
+  <circle cx="13" cy="6.5" r="1" fill="rgb(96, 104, 102)" />
+  <g transform="translate(10 10) scale(0.54)">
+    <rect x="4" y="2" width="36" height="26" rx="3" fill="rgb(217, 224, 221)" opacity="1" />
+    <rect x="5.5" y="3.5" width="10" height="5" rx="1" fill="rgb(8, 127, 91)" opacity="1" />
+    <rect x="5.5" y="10" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="5.5" y="16" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="5.5" y="22" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="17" y="3.5" width="10" height="5" rx="1" fill="rgb(8, 127, 91)" opacity="1" />
+    <rect x="17" y="10" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="17" y="16" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="17" y="22" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="28.5" y="3.5" width="10" height="5" rx="1" fill="rgb(8, 127, 91)" opacity="1" />
+    <rect x="28.5" y="10" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="28.5" y="16" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+    <rect x="28.5" y="22" width="10" height="4.5" rx="1" fill="rgb(255, 255, 255)" opacity="1" />
+  </g>
+</svg>

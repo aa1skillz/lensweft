@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="30" viewBox="0 0 44 30">
+  <g transform="translate(-1 4) scale(0.53)">
+    <rect x="11" y="1" width="22" height="28" rx="3" fill="rgb(217, 224, 221)" opacity="1" />
+    <rect x="15" y="6" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="11" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="16" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="21" width="8" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+  </g>
+  <g transform="translate(21 10) scale(0.53)">
+    <rect x="11" y="1" width="22" height="28" rx="3" fill="rgb(217, 224, 221)" opacity="1" />
+    <rect x="15" y="6" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="11" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="16" width="14" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+    <rect x="15" y="21" width="8" height="2" rx="1" fill="rgb(96, 104, 102)" opacity="0.8" />
+  </g>
+</svg>

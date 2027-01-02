@@ -614,7 +614,7 @@ macro_rules! assets {
                     "icons/minus.svg" => Some(Cow::Borrowed(include_bytes!(
                         "../../.gpui-kit/crates/assets/assets/icons/minus.svg"
                     ))),
-                    _ => None,
+                    _ => crate::catalog::drawings::load(path).map(Cow::Borrowed),
                 })
             }
 
