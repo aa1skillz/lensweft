@@ -1077,3 +1077,29 @@ fn a_new_workflow_has_an_id_of_its_own() {
     let (first, second) = (id(Example::Blank), id(Example::Blank));
     assert_ne!(first, second);
 }
+
+#[gpui::test]
+fn earlier_runs_keeps_keyboard_and_status_while_running_or_lost(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (1366., 720.), vec![]);
+    replace_with_log(&studio, cx);
+    settle(cx);
+    press(cx, "runtime-v1-run");
+    wait_for_log_report(&studio, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    studio.update_in(cx,|s,w,c|s.run_and_hold(w,c));
+    for lost in [false,true] {
+        if lost {
+            studio.update_in(cx,|s,w,c|s.disconnect_held_run(w,c));
+        }
+        settle(cx);
+        studio.update_in(cx, |s,w,c|s.choose_results_page(results::Page::Earlier,w,c));
+        settle(cx);
+        assert!(cx.debug_bounds("result-page-2").is_some());
+        assert!(cx.debug_bounds("run-results-running").is_some());
+        for (key,page) in [("right",results::Page::Results),("left",results::Page::Earlier),("right",results::Page::Results)] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert!(studio.read_with(cx,|s,_|s.results.as_ref().unwrap().page==page));
+        }
+    }
+}

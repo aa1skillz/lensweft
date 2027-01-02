@@ -668,6 +668,13 @@ impl Studio {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn disconnect_held_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let a = self.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let (receipt, run) = (a.receipt.clone(), a.identity.run);
+        assert!(!self.apply_in_memory_observation(&receipt, run, (vec![], 0), (None, true), w, c));
+    }
+
     /// Start a run whose report waits until `let_run_end`.
     #[cfg(test)]
     pub(super) fn run_and_hold(&mut self, w: &mut Window, c: &mut Context<Self>) {
