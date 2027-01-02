@@ -76,6 +76,7 @@ pub(super) struct BrowserTargetDraft {
     scope_focus: FocusHandle,
     scope_expanded: Cell<Option<bool>>,
     reuse: Option<reuse::Reuse>,
+    place_first: bool,
     _watches: Vec<gpui::Subscription>,
 }
 
@@ -174,6 +175,7 @@ impl BrowserTargetDraft {
             scope_focus: cx.focus_handle().tab_stop(true),
             scope_expanded: Cell::new(Some(true)),
             reuse: None,
+            place_first: false,
             _watches: Vec::new(),
         };
         draft._watches = draft
@@ -282,13 +284,15 @@ impl BrowserTargetDraft {
     pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         self.reuse
             .iter()
+            .filter(|reuse| reuse.visible.get())
             .map(|reuse| reuse.active_focus().clone())
-            .chain(std::iter::once(self.strategy_focus().clone()))
+            .chain((!self.place_first).then(|| self.strategy_focus().clone()))
             .chain(
                 self.match_inputs()
                     .into_iter()
                     .map(|(input, _, _)| input.focus_handle(cx)),
             )
+            .chain(self.place_first.then(|| self.strategy_focus().clone()))
             .chain(std::iter::once(self.scope_focus.clone()))
             .chain(
                 self.scope_expanded(cx)
@@ -408,6 +412,7 @@ impl BrowserTargetDraft {
 
     pub(super) fn render(
         &self,
+        studio: &Studio,
         form: &BindingForm,
         index: usize,
         locale: Locale,
@@ -432,6 +437,15 @@ impl BrowserTargetDraft {
                 .child(control.clone())
         };
         let expanded = self.scope_expanded(cx);
+        let page = self.place_first;
+        let reuse = self.reuse.as_ref().and_then(|reuse| {
+            let caption = if page {
+                Some(reuse.caption(studio, form, self, locale, cx)?)
+            } else {
+                None
+            };
+            Some(reuse.render(caption, form, index, parts, locale, cx))
+        });
         let match_width = match self.kind.get() {
             LocatorKind::RoleName => ROLE_WIDTH + NAME_WIDTH + 8.,
             _ => 192.,
@@ -442,46 +456,48 @@ impl BrowserTargetDraft {
             .flex_col()
             .min_w_0()
             .gap_2()
-            .children(
-                self.reuse
-                    .as_ref()
-                    .map(|reuse| reuse.render(form, index, parts, locale, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        self.strategy_field(form, index, parts, locale, cx)
-                            .flex_basis(px(164.))
-                            .min_w(px(144.))
-                            .flex_grow_1(),
-                    )
-                    .child(
+            .children(reuse)
+            .when_else(
+                page,
+                |group| group.child(self.place(form, index, parts, locale, cx)),
+                |group| {
+                    group.child(
                         div()
                             .flex()
                             .flex_wrap()
+                            .items_start()
                             .gap_2()
-                            .flex_basis(px(match_width))
-                            .min_w(px(144.))
-                            .flex_grow(2.)
-                            .children(self.match_inputs().into_iter().map(
-                                |(input, caption, selector)| {
-                                    let control = field(input, caption, selector);
-                                    match selector {
-                                        "browser-target-role" => {
-                                            control.flex_basis(px(ROLE_WIDTH)).flex_grow_1()
-                                        }
-                                        "browser-target-name" => {
-                                            control.flex_basis(px(NAME_WIDTH)).flex_grow_1()
-                                        }
-                                        _ => control.flex_1().min_w(px(112.)),
-                                    }
-                                },
-                            )),
-                    ),
+                            .child(
+                                self.strategy_field(form, index, parts, locale, cx)
+                                    .flex_basis(px(164.))
+                                    .min_w(px(144.))
+                                    .flex_grow_1(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .flex_basis(px(match_width))
+                                    .min_w(px(144.))
+                                    .flex_grow(2.)
+                                    .children(self.match_inputs().into_iter().map(
+                                        |(input, caption, selector)| {
+                                            let control = field(input, caption, selector);
+                                            match selector {
+                                                "browser-target-role" => {
+                                                    control.flex_basis(px(ROLE_WIDTH)).flex_grow_1()
+                                                }
+                                                "browser-target-name" => {
+                                                    control.flex_basis(px(NAME_WIDTH)).flex_grow_1()
+                                                }
+                                                _ => control.flex_1().min_w(px(112.)),
+                                            }
+                                        },
+                                    )),
+                            ),
+                    )
+                },
             )
             .child(
                 div()
@@ -499,16 +515,32 @@ impl BrowserTargetDraft {
                     .when(expanded, |scope| {
                         scope
                             .gap_2()
-                            .child(field(&self.origin, ORIGIN, "browser-target-origin"))
+                            .child(field(
+                                &self.origin,
+                                if page {
+                                    Msg::Source("Website", "Trang web")
+                                } else {
+                                    ORIGIN
+                                },
+                                "browser-target-origin",
+                            ))
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
                                     .child(
-                                        field(&self.tab, TAB, "browser-target-tab")
-                                            .flex_1()
-                                            .min_w(px(112.)),
+                                        field(
+                                            &self.tab,
+                                            if page {
+                                                Msg::Source("Tab name", "Tên tab")
+                                            } else {
+                                                TAB
+                                            },
+                                            "browser-target-tab",
+                                        )
+                                        .flex_1()
+                                        .min_w(px(112.)),
                                     )
                                     .child(
                                         field(&self.frame, FRAME, "browser-target-frame")
@@ -531,7 +563,12 @@ impl BrowserTargetDraft {
     ) -> Div {
         const SELECTOR: &str = "browser-target-scope-disclosure";
         let (origin, tab, frame) = self.read_parts(cx);
-        let label = locale.label(PAGE_SCOPE);
+        let page = self.place_first;
+        let label = locale.label(if page {
+            Msg::Source("Page details", "Chi tiết trang")
+        } else {
+            PAGE_SCOPE
+        });
         let origin = origin.to_owned();
         let scope = if frame.is_empty() {
             locale.label(TOP_LEVEL).to_owned()
@@ -563,13 +600,16 @@ impl BrowserTargetDraft {
                             .flex_1()
                             .min_w_0()
                             .gap_x_2()
+                            .justify_end()
                             .child(parts.caption(origin).min_w_0().truncate())
-                            .child(
-                                parts
-                                    .caption(format!("{tab} · {scope}"))
-                                    .min_w_0()
-                                    .truncate(),
-                            ),
+                            .when(!page, |el| {
+                                el.child(
+                                    parts
+                                        .caption(format!("{tab} · {scope}"))
+                                        .min_w_0()
+                                        .truncate(),
+                                )
+                            }),
                     )
             })
             .key_context("ActivateChoice")
@@ -668,8 +708,22 @@ impl BrowserTargetDraft {
                 s.set_browser_strategy(index, &backtab_out, StrategyAction::Close, w, c);
                 c.propagate();
             }))
-            .child(div().text_size(px(metrics::CAPTION)).child(label))
-            .child(trigger)
+            .map(|group| {
+                if self.place_first {
+                    group.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(parts.caption(label))
+                            .child(trigger.border_0().h(px(28.)).w(px(174.))),
+                    )
+                } else {
+                    group
+                        .child(div().text_size(px(metrics::CAPTION)).child(label))
+                        .child(trigger)
+                }
+            })
             .when_some(cursor, |group, current| {
                 group.child(
                     parts
@@ -930,3 +984,162 @@ impl Studio {
 #[cfg(all(test, debug_assertions))]
 #[path = "browser_target_dismiss_test.rs"]
 mod dismiss_test;
+
+pub(super) fn page_form(entry: &Entry) -> bool {
+    matches!(
+        (entry.id, entry.version),
+        ("browser.navigate" | "browser.get_text", 1)
+    )
+}
+
+pub(super) fn prepare(form: &mut BindingForm, locale: Locale, cx: &mut Context<Studio>) {
+    use crate::input::StageInk;
+    let insert = !form.editing();
+    for row in &mut form.rows {
+        if row.field.key == "url"
+            && let Some(input) = &row.input
+        {
+            input.entity().update(cx, |input, _| {
+                input.stage_ink(StageInk::WebAddress);
+                input.say(
+                    locale.label(Msg::Source("Address", "Địa chỉ")),
+                    locale.label(Msg::Source("Enter a web address", "Nhập địa chỉ trang web")),
+                );
+            });
+        }
+        if let Some(target) = &mut row.browser_target {
+            target.place_first = true;
+            if insert {
+                target.kind.set(LocatorKind::RoleName);
+            }
+            target
+                .scope_expanded
+                .set(Some(target.scope_error(cx).is_some()));
+            for input in [&target.name, &target.value, &target.text] {
+                input.update(cx, |input, _| input.stage_ink(StageInk::Main));
+            }
+            target.role.update(cx, |input, _| {
+                input.say(
+                    locale.label(Msg::Source("Kind", "Loại")),
+                    locale.label(Msg::Source(
+                        "Kind · heading, link, button…",
+                        "Loại · heading, link, button…",
+                    )),
+                );
+                input.stage_ink(StageInk::Plain);
+            });
+            target.name.update(cx, |input, _| {
+                input.say(
+                    locale.label(NAME),
+                    locale.label(Msg::Source("Words on the page", "Chữ trên trang")),
+                )
+            });
+            if let Some(reuse) = &target.reuse {
+                reuse.visible.set(false);
+            }
+        }
+    }
+}
+
+pub(super) fn session(
+    studio: &Studio,
+    form: &BindingForm,
+    index: usize,
+    (locale, theme): (Locale, Theme),
+    offered: Vec<(one_field::Picked, SharedString)>,
+    cx: &Context<Studio>,
+) -> Div {
+    let row = &form.rows[index];
+    let label = locale.label(Msg::Source("Browser", "Trình duyệt"));
+    let value = stages::selected_label(studio, row).unwrap_or_else(|| {
+        locale
+            .label(Msg::Source("Choose a browser", "Chọn trình duyệt"))
+            .to_owned()
+    });
+    let trigger = button_base(theme, ("web-window", index))
+        .debug_selector(move || format!("r4-config-choice-{index}"))
+        .track_focus(&row.focus)
+        .aria_label(format!("{label} · {value}"))
+        .border_0()
+        .h_auto()
+        .min_h(px(30.))
+        .min_w_0()
+        .gap_1()
+        .child(field_anatomy::held(
+            value,
+            row.selected().map(|_| Scalar::BrowserSession),
+            theme,
+        ))
+        .child("⌄");
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .debug_selector(|| "web-window-row".into())
+        .child(
+            div()
+                .text_color(rgb(theme.muted))
+                .child(locale.label(Msg::Source("In", "Trong"))),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .child(studio.field_list(form, index, trigger, offered, cx)),
+        )
+}
+
+impl BrowserTargetDraft {
+    fn place(
+        &self,
+        form: &BindingForm,
+        index: usize,
+        parts: Parts<'_>,
+        locale: Locale,
+        cx: &Context<Studio>,
+    ) -> Div {
+        let theme = parts.theme;
+        let hint = locale.label(Msg::Source(
+            "Checked on the page when the workflow runs.",
+            "Kiểm tra trên trang khi chạy quy trình.",
+        ));
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(9.))
+            .p_1()
+            .min_w_0()
+            .bg(rgb(theme.panel))
+            .debug_selector(|| "web-place".into())
+            .children(self.match_inputs().into_iter().map(|(input, _, selector)| {
+                div()
+                    .relative()
+                    .min_w_0()
+                    .debug_selector(move || selector.into())
+                    .children(form.exact_control_reveal(&input.focus_handle(cx)))
+                    .child(input.clone())
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(locale.label(Msg::Source("What to read", "Nội dung cần đọc")))
+                    .child(
+                        div()
+                            .id("web-place-info")
+                            .role(Role::Label)
+                            .aria_label(hint)
+                            .tooltip(commands::tip(theme, hint))
+                            .child(Icon::Info.glyph(theme.muted).size(px(16.))),
+                    ),
+            )
+            .child(card)
+            .child(self.strategy_field(form, index, parts, locale, cx))
+    }
+}

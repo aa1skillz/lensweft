@@ -33,6 +33,7 @@ pub(super) struct Reuse {
     menu: RefCell<Option<Menu>>,
     scroll: ScrollHandle,
     stale: Cell<bool>,
+    pub(super) visible: Cell<bool>,
 }
 
 struct Menu {
@@ -99,6 +100,7 @@ impl Reuse {
             menu: RefCell::default(),
             scroll: ScrollHandle::new(),
             stale: Cell::new(false),
+            visible: Cell::new(true),
         }
     }
 
@@ -220,8 +222,33 @@ impl Reuse {
         })
     }
 
+    pub(super) fn caption(
+        &self,
+        studio: &Studio,
+        form: &BindingForm,
+        target: &BrowserTargetDraft,
+        locale: Locale,
+        cx: &App,
+    ) -> Option<String> {
+        let offer = studio
+            .picker
+            .as_ref()
+            .and_then(|p| self.offer(studio, p, form, target, cx));
+        let choice = offer.as_ref().and_then(|o| o.choices.first());
+        self.visible
+            .set(choice.is_some() || self.is_open() || self.stale.get());
+        self.visible.get().then(|| match choice {
+            Some(Choice { number, .. }) => match locale {
+                Locale::En => format!("Same place as in step {number} · Wait"),
+                Locale::Vi => format!("Cùng vị trí ở bước {number} · Chờ"),
+            },
+            None => locale.label(COPY).to_owned(),
+        })
+    }
+
     pub(super) fn render(
         &self,
+        caption: Option<String>,
         form: &BindingForm,
         index: usize,
         parts: Parts<'_>,
@@ -229,7 +256,7 @@ impl Reuse {
         cx: &Context<Studio>,
     ) -> Div {
         const TRIGGER: &str = "browser-target-copy";
-        let words = locale.label(COPY);
+        let words = caption.unwrap_or_else(|| locale.label(COPY).to_owned());
         let menu = self.menu.borrow();
         let open = menu.is_some();
         let click = self.trigger.clone();

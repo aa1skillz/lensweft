@@ -722,3 +722,7 @@ fn browser_copy_rejects_retired_visit_and_respects_composition(app: &mut TestApp
     assert_eq!(state(&studio, cx), before);
     studio.read_with(cx, |s, _| assert!(s.no_open_form()));
 }
+
+#[cfg(target_os = "linux")]
+#[path = "browser_page_test.rs"]
+mod page;

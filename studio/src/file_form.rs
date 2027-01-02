@@ -7792,6 +7792,9 @@ impl Studio {
             }
         }
         form.watch_for_data(window, cx);
+        if one_field::lists() && !batch && browser_target::page_form(entry) {
+            browser_target::prepare(&mut form, locale, cx);
+        }
         stages::prepare(&form, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
@@ -9505,6 +9508,12 @@ impl Studio {
                 && row.input.is_none()
                 && row.choices.is_empty()
                 && row.field.role == FieldRole::Input;
+            let page = lists && !batch && browser_target::page_form(form.entry);
+            let show_heading = if form.editing() {
+                form.rows.len() > 1
+            } else {
+                !page || row.field.role == FieldRole::Output || row.waits_for_a_value()
+            };
             let mut line = field_anatomy::row()
                 .when(setting, |line| {
                     line.flex_row().items_center().justify_between().gap_2()
@@ -9551,7 +9560,7 @@ impl Studio {
                             .child(title),
                     )
                 })
-                .when(!form.editing() || form.rows.len() > 1, |line| {
+                .when(show_heading, |line| {
                     let heading = if browser_target::supports_wait_target_reuse(form.entry) {
                         field_anatomy::property_heading(
                             i,
@@ -9582,6 +9591,17 @@ impl Studio {
                 });
             if let Some(needed) = self.needed_first(i, row, (theme, locale), cx) {
                 body = body.child(line.child(needed));
+                continue;
+            }
+            if page
+                && !form.editing()
+                && row.field.ty == FieldType::BrowserSession
+                && !offered.is_empty()
+            {
+                let session = browser_target::session(self, form, i, (locale, theme), offered, cx);
+                body = body.child(line.child(session).children(current_refusal.map(
+                    |(_, reason)| inline_configuration_refusal::field_refusal(i, reason, theme),
+                )));
                 continue;
             }
             if row.goes_without_saying(cx) {
@@ -10314,7 +10334,7 @@ impl Studio {
                     );
                 }
             } else if let Some(target) = &row.browser_target {
-                line = line.child(target.render(form, i, locale, theme, cx));
+                line = line.child(target.render(self, form, i, locale, theme, cx));
             } else if row.input.is_none() && row.projection.is_none() {
                 line = line.child(div().text_color(rgb(theme.danger)).child(
                     if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {
@@ -10449,6 +10469,16 @@ impl Studio {
                     .id(("binding-literal", i))
                     .relative()
                     .flex_none()
+                    .when(
+                        page && row.field.key == "url"
+                            && !input.focus_handle(cx).is_focused(window),
+                        |editor| {
+                            let full = input.read(cx).value();
+                            editor.when(!full.is_empty(), |editor| {
+                                editor.tooltip(super::commands::tip(theme, full))
+                            })
+                        },
+                    )
                     .when(saved_csv_read_path_field(form.entry, row.field), |editor| {
                         let full = input.read(cx).value();
                         editor

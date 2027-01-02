@@ -59,6 +59,7 @@ fn inserted_text(text: &str, multiline: bool) -> Cow<'_, str> {
 /// The marked ranges are derived from the current draft, never stored in it.
 pub(crate) enum StageInk {
     Plain,
+    WebAddress,
     Main,
     Trim,
     Pattern(gpui::WeakEntity<TextInput>),
@@ -1395,10 +1396,16 @@ impl Render for TextInput {
         // The system can change its colours while someone is typing here.
         self.theme = crate::ui::shown_theme(cx).unwrap_or(self.theme);
         let theme = self.theme;
-        if self.names_file && self.path_focus.is_none() {
+        let web = matches!(self.stage, Some(StageInk::WebAddress));
+        if (self.names_file || web) && self.path_focus.is_none() {
             self.names_file(window, cx);
         }
-        let summary = (self.path_focus.is_some()
+        let address = (web && !self.focus_handle.is_focused(window) && !self.is_composing())
+            .then(|| address_parts(&self.content))
+            .flatten();
+        let show_address = address.is_some();
+        let summary = (self.names_file
+            && self.path_focus.is_some()
             && !self.focus_handle.is_focused(window)
             && !self.content.is_empty())
         .then(|| path_summary(&self.content));
@@ -1493,9 +1500,10 @@ impl Render for TextInput {
             .when_some(self.stage.as_ref(), |el, ink| {
                 el.bg(rgb(theme.panel))
                     .border_color(gpui::transparent_black())
-                    .when(!matches!(ink, StageInk::Plain), |el| {
-                        el.text_size(px(metrics::TITLE))
-                    })
+                    .when(
+                        !matches!(ink, StageInk::Plain | StageInk::WebAddress),
+                        |el| el.text_size(px(metrics::TITLE)),
+                    )
                     .when(
                         self.navigation_focus
                             && self.focus_handle.is_focused(window)
@@ -1534,6 +1542,28 @@ impl Render for TextInput {
                         |el| el.border_color(rgb(theme.focus)),
                     )
             })
+            .when_some(address, |input, (host, path)| {
+                input
+                    .h(px(68.))
+                    .debug_selector(|| "web-address-summary".into())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().truncate().text_color(rgb(theme.muted)).child(host))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(21.))
+                                    .line_height(px(26.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(path),
+                            ),
+                    )
+            })
             .when_else(
                 summary.is_some(),
                 |input| {
@@ -1545,9 +1575,24 @@ impl Render for TextInput {
                             .child(summary.unwrap_or_default()),
                     )
                 },
-                |input| input.child(TextElement { input: cx.entity() }),
+                |input| {
+                    input.when(!show_address, |el| {
+                        el.child(TextElement { input: cx.entity() })
+                    })
+                },
             )
     }
+}
+
+/// Display only. Never normalize, parse into bindings or replace the address buffer.
+fn address_parts(text: &str) -> Option<(String, String)> {
+    let (scheme, rest) = text.split_once("://")?;
+    let at = rest.find(['/', '?', '#'])?;
+    if scheme.is_empty() || at == 0 {
+        return None;
+    }
+    let (host, path) = text.split_at(text.len() - rest.len() + at);
+    Some((host.to_owned(), path.to_owned()))
 }
 
 /// Display a native or authored Windows path without letting its folder hide the file.

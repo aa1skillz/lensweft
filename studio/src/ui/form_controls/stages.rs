@@ -846,7 +846,7 @@ fn stage_label(variables: &[Variable], (id, fallback): &(Id, String)) -> String 
     )
 }
 
-fn selected_label(studio: &Studio, row: &Row) -> Option<String> {
+pub(super) fn selected_label(studio: &Studio, row: &Row) -> Option<String> {
     let selected = row.selected()?;
     let draft = studio.document.editable()?;
     Some(stage_label(draft.document().variables(), selected))
