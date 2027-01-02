@@ -1686,8 +1686,8 @@ impl Studio {
                 save.tooltip(rail::status_tip(
                     theme,
                     say(
-                        "Save the whole table in the original order. Spreadsheet apps may run formula-like values.",
-                        "Lưu toàn bộ bảng theo thứ tự gốc. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                        "Save the rows and columns shown here, in this order. Spreadsheet apps may run formula-like values.",
+                        "Lưu các hàng và cột đang hiện, theo thứ tự này. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
                     ),
                 ))
             })
