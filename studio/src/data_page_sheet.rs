@@ -99,38 +99,6 @@ fn column_facts(cells: &Cells, locale: Locale) -> Cells {
     }
 }
 
-// Keep ordinary tables by reference. For mixed tables build a safe projection
-// before Kit measures, sorts or exposes any cell.
-fn display_cells(cells: Cells, locale: Locale) -> Cells {
-    let names = cells.names();
-    let mask = names.iter().map(|name| sensitive(name)).collect::<Vec<_>>();
-    if !mask.iter().any(|v| *v) {
-        return cells;
-    }
-    let names = names.into_iter().map(str::to_owned).collect();
-    let project = |row: &[String]| {
-        row.iter()
-            .zip(&mask)
-            .map(|(cell, secret)| {
-                if *secret {
-                    hidden(locale)
-                } else {
-                    run_results::excerpt(cell, false)
-                }
-            })
-            .collect()
-    };
-    let rows = match &cells {
-        Cells::Few { rows, .. } => rows.iter().map(|row| project(row)).collect(),
-        Cells::Result(report, i) => match &report.outputs[*i].1 {
-            Value::Table(t) => t.rows().iter().map(|r| project(r.cells())).collect(),
-            _ => vec![],
-        },
-        Cells::Table(t) => t.rows().iter().map(|r| project(r.cells())).collect(),
-    };
-    Cells::Few { names, rows }
-}
-
 impl Studio {
     pub(super) fn open_data_overview(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.variables.is_some() || self.saved_value_holds(w, c) {
@@ -299,7 +267,11 @@ impl Studio {
                 w,
                 c,
             ));
-            RowsView::of(display_cells(cells, locale), None, locale, w, c)
+            let mut mask = cells.names().into_iter().map(sensitive).collect::<Vec<_>>();
+            if !mask.contains(&true) {
+                mask.clear();
+            }
+            RowsView::with_mask(cells, None, locale, mask, w, c)
         });
         c.notify();
     }
@@ -509,7 +481,8 @@ impl Studio {
                                 .role(Role::Label)
                                 .aria_label(format!("{label} ({name}) {text}"))
                                 .tooltip(commands::tip(theme, *name))
-                                .child(text),
+                                .child(text)
+                                .into_any_element(),
                             1,
                         );
                     }

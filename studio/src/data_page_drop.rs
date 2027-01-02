@@ -12,7 +12,13 @@ pub(super) struct ValueDrag {
     kind: Scalar,
 }
 
-pub(super) struct Preview(ValueDrag, Theme, String);
+pub(super) struct Eligible {
+    target: BindingTarget,
+    value: Id,
+    fields: Vec<(usize, &'static Field)>,
+}
+
+pub(super) struct Preview(ValueDrag, Theme, String, Pixels);
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -22,6 +28,7 @@ impl Render for Preview {
             .flex()
             .items_center()
             .gap_2()
+            .ml(self.3)
             .px_2()
             .py_1()
             .rounded(px(metrics::CHIP_RADIUS))
@@ -131,8 +138,9 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child("⠿"),
             )
-            .on_drag(drag, move |drag, _, _, c| {
-                let preview = c.new(|_| Preview(drag.clone(), theme, name.clone()));
+            .on_drag(drag, move |drag, offset, _, c| {
+                let preview =
+                    c.new(|_| Preview(drag.clone(), theme, name.clone(), offset.x + px(10.)));
                 owner.update(c, |s, c| {
                     if let Some(page) = &mut s.data.0 {
                         page.dragged = Some(preview.downgrade());
@@ -145,7 +153,9 @@ impl Studio {
                 if !e.is_held
                     && e.keystroke.modifiers.control
                     && e.keystroke.key == "enter"
-                    && key.fields(s, c).is_some()
+                    && key.fields(s, c).is_some_and(|fields| {
+                        fields.iter().any(|(_, f)| key.binding(s, f, c).is_some())
+                    })
                 {
                     s.choose_data(&key.value, w, c);
                     s.show_detail(true, w, c);
@@ -187,10 +197,26 @@ impl Studio {
             value: variable.id.clone(),
             kind: self.data_kind(variable),
         };
-        let choices = drag
-            .fields(self, cx)?
-            .into_iter()
-            .filter(|(_, f)| drag.binding(self, f, cx).is_some())
+        let fields = drag.fields(self, cx)?;
+        let mut eligible = page.eligible.borrow_mut();
+        if eligible
+            .as_ref()
+            .is_none_or(|e| e.value != drag.value || e.target != drag.target)
+        {
+            *eligible = Some(Eligible {
+                target: drag.target.clone(),
+                value: drag.value.clone(),
+                fields: fields
+                    .into_iter()
+                    .filter(|(_, f)| drag.binding(self, f, cx).is_some())
+                    .collect(),
+            });
+        }
+        let choices = eligible
+            .as_ref()?
+            .fields
+            .iter()
+            .copied()
             .filter_map(|(i, f)| {
                 let label = file_form::step_field_name(draft, i, self.locale)?;
                 Some(Some(menu::Choice {

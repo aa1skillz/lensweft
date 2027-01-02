@@ -298,6 +298,7 @@ const VIRTUAL_AT: usize = 40;
 struct Page {
     visible: std::cell::RefCell<Option<Rc<view::Visible>>>,
     long_list: gpui::ListState,
+    eligible: std::cell::RefCell<Option<drop_value::Eligible>>,
     use_menu: bool,
     use_focus: FocusHandle,
     dragged: Option<gpui::WeakEntity<drop_value::Preview>>,
@@ -622,6 +623,7 @@ impl Studio {
         let (find, watch) = search(self.theme(), self.locale, &filter, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
+            eligible: Default::default(),
             use_menu: false,
             use_focus: stop(),
             dragged: None,
@@ -764,6 +766,7 @@ impl Studio {
             let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
             (variable.id.clone(), focus)
         });
+        page.eligible.get_mut().take();
         page.items = items.collect();
         (page.pin, page.run) = (pin, run);
         let there = |id: &Id| page.items.iter().any(|(item, _)| item == id);

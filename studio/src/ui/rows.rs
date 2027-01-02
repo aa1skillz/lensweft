@@ -108,6 +108,7 @@ impl Cells {
 }
 
 struct Grid {
+    masked: Vec<bool>,
     // Only the current final output has a reader. Preview cells never enter clipboard code.
     reader: Option<Arc<dyn crate::studio::table_view::Source>>,
     sorting: Option<Task<()>>,
@@ -263,18 +264,26 @@ pub(crate) fn spaces_line(locale: Locale, cx: &App) -> Stateful<Div> {
 }
 
 impl Grid {
-    fn new(cells: Cells, rows: Option<Vec<usize>>, locale: Locale) -> Self {
+    fn new(cells: Cells, rows: Option<Vec<usize>>, locale: Locale, masked: Vec<bool>) -> Self {
         let names = cells.names().into_iter();
         let names: Vec<SharedString> = names.map(|name| one_line(name).into()).collect();
         let mut longest: Vec<_> = names.iter().map(|name| name.chars().count()).collect();
         for row in 0..cells.count().min(MEASURED) {
-            for (longest, cell) in longest.iter_mut().zip(cells.row(row)) {
+            for (at, (longest, cell)) in longest.iter_mut().zip(cells.row(row)).enumerate() {
+                if masked.get(at) == Some(&true) {
+                    *longest = (*longest).max(8);
+                    continue;
+                }
                 *longest = (*longest).max(cell.chars().take(SHOWN_TEXT).count());
             }
         }
         let width = |letters| (letters as f32 * 7.5 + 24.).clamp(NARROWEST, WIDEST);
         let measured = (0..cells.count()).map(|row| cells.row(row));
-        let counts = cells.whole_numbers();
+        let counts = if masked.is_empty() {
+            cells.whole_numbers()
+        } else {
+            Vec::new()
+        };
         // Room for the signs between the thousands.
         for (longest, _) in longest.iter_mut().zip(&counts).filter(|(_, count)| **count) {
             *longest += *longest / 3;
@@ -284,12 +293,17 @@ impl Grid {
             measure: None,
             natural: longest.iter().copied().map(width).collect(),
             widths: longest.into_iter().map(width).collect(),
-            numbers: number_columns(names.len(), measured)
-                .into_iter()
-                .enumerate()
-                .map(|(at, looks)| looks || counts.get(at) == Some(&true))
-                .collect(),
+            numbers: if masked.is_empty() {
+                number_columns(names.len(), measured)
+            } else {
+                vec![false; names.len()]
+            }
+            .into_iter()
+            .enumerate()
+            .map(|(at, looks)| looks || counts.get(at) == Some(&true))
+            .collect(),
             counts,
+            masked,
             reader: None,
             sorting: None,
             origins: Vec::new(),
@@ -310,6 +324,9 @@ impl Grid {
 
     /// The cell as it is in the table. The first column of the view is not of it.
     fn raw(&self, row: usize, column: usize) -> &str {
+        if self.masked.get(column) == Some(&true) {
+            return self.locale.label(Msg::Source("Hidden", "Đã ẩn"));
+        }
         let place = self.place(row);
         let cell = place.and_then(|place| self.cells.row(place).get(column));
         cell.map_or("", String::as_str)
@@ -335,8 +352,11 @@ impl Grid {
         let rows = count.min(LOOKED_AT / self.names.len().max(1));
         let mut rows = (0..rows).filter_map(|row| self.place(row));
         rows.any(|place| {
-            let mut cells = self.cells.row(place).iter();
-            cells.any(|cell| has_outer_spaces(cell))
+            self.cells
+                .row(place)
+                .iter()
+                .enumerate()
+                .any(|(i, cell)| self.masked.get(i) != Some(&true) && has_outer_spaces(cell))
         })
     }
 }
@@ -577,7 +597,18 @@ impl RowsView {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let grid = Grid::new(cells, rows, locale);
+        Self::with_mask(cells, rows, locale, Vec::new(), window, cx)
+    }
+
+    pub(crate) fn with_mask(
+        cells: Cells,
+        rows: Option<Vec<usize>>,
+        locale: Locale,
+        masked: Vec<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let grid = Grid::new(cells, rows, locale, masked);
         let marks = grid.marks_spaces();
         let table = cx.new(|cx| {
             TableState::new(grid, window, cx)
@@ -744,11 +775,25 @@ impl RowsView {
         let grid = self.table.read(cx).delegate();
         let cells = grid.cells.clone();
         let order = grid.rows.clone();
+        let mask = grid.masked.clone();
+        let hidden = grid.locale.label(Msg::Source("Hidden", "Đã ẩn"));
         let names = cells.names().into_iter().map(str::to_owned).collect();
         (
             names,
-            (0..grid.rows_count(cx))
-                .map(move |row| cells.row(order.as_ref().map_or(row, |v| v[row])).to_vec()),
+            (0..grid.rows_count(cx)).map(move |row| {
+                cells
+                    .row(order.as_ref().map_or(row, |v| v[row]))
+                    .iter()
+                    .enumerate()
+                    .map(|(i, value)| {
+                        if mask.get(i) == Some(&true) {
+                            hidden.to_owned()
+                        } else {
+                            value.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            }),
         )
     }
 
@@ -861,7 +906,7 @@ mod tests {
                     names: vec!["Amount".into()],
                     rows,
                 };
-                let mut grid = Grid::new(cells, None, locale);
+                let mut grid = Grid::new(cells, None, locale, vec![]);
                 grid.counts = vec![grid.cells.whole_column(0)];
                 let distinct: std::collections::HashSet<_> = (0..grid.cells.count())
                     .map(|row| grid.shown(row, 0))
@@ -873,7 +918,7 @@ mod tests {
                     names: vec!["Amount".into()],
                     rows: vec![vec!["1250".into()], vec![other.into()]],
                 };
-                let mut grid = Grid::new(cells, None, locale);
+                let mut grid = Grid::new(cells, None, locale, vec![]);
                 grid.measure = Some((0, 1251.));
                 grid.counts = vec![grid.cells.whole_column(0)];
                 assert_ne!(grid.shown(0, 0), grid.shown(1, 0));
