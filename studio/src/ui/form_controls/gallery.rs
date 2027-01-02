@@ -517,12 +517,21 @@ fn duration_preserves_milliseconds_and_rejects_overflow() {
     assert_eq!(Unit::Seconds.milliseconds("1.5"), None);
 }
 
+pub(crate) fn w2_locales() -> &'static [Locale] {
+    if cfg!(target_os = "linux") && std::env::var_os("LENSWEFT_FORM_GALLERY").is_some() {
+        &[Locale::En, Locale::Vi]
+    } else {
+        &[Locale::En]
+    }
+}
+
 /// Save the real Studio window and its form bounds for the W2 gallery.
 pub(crate) fn w2_frame(
     cx: &mut VisualTestContext,
-    name: &str,
+    (name, locale): (&str, Locale),
     mut paint: impl FnMut(bool, &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels>,
 ) {
+    let suffix = if locale == Locale::Vi { "-vi" } else { "" };
     for dark in [false, true] {
         let bounds = paint(dark, cx);
         #[cfg(target_os = "linux")]
@@ -530,16 +539,16 @@ pub(crate) fn w2_frame(
             let image = cx.update(|window, _| window.render_to_image()).unwrap();
             let tone = if dark { "dark" } else { "light" };
             println!(
-                "W2 FRAME {name}-{tone} {} {} {} {}",
+                "W2 FRAME {name}{suffix}-{tone} {} {} {} {}",
                 f32::from(bounds.right()),
                 f32::from(bounds.top()),
                 f32::from(bounds.bottom()),
                 f32::from(bounds.left())
             );
             image
-                .save(std::path::PathBuf::from(path).join(format!("{name}-{tone}.png")))
+                .save(std::path::PathBuf::from(path).join(format!("{name}{suffix}-{tone}.png")))
                 .unwrap();
         }
-        let _ = (bounds, name);
+        let _ = (bounds, name, suffix);
     }
 }

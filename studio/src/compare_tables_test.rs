@@ -1724,15 +1724,23 @@ fn mounted_w2_export_workbook(app: &mut TestAppContext) {
     let path = directory.path().join("Order comparison.xlsx");
     let original = b"existing workbook";
     std::fs::write(&path, original).unwrap();
-    crate::studio::results::tests::capture_replacement(
-        &studio,
-        cx,
-        "run-export-workbook",
-        &path,
-        "Replace this Excel file?",
-        "replace-workbook",
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), original);
+    use crate::ui::form_controls::field::gallery::w2_locales;
+    for &locale in w2_locales() {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        crate::studio::results::tests::capture_replacement(
+            &studio,
+            cx,
+            "run-export-workbook",
+            &path,
+            locale.label(Msg::Source("Replace this Excel file?", "Thay thế tệp Excel này?")),
+            "replace-workbook",
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
 }
 
 #[gpui::test]

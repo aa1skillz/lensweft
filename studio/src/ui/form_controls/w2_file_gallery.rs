@@ -1,6 +1,6 @@
 //! Exercise the staged file forms through Actions and the real picker callbacks.
 use super::*;
-use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+use crate::ui::form_controls::field::gallery::{draw, w2_frame, w2_locales};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use std::{path::PathBuf, time::Duration};
 
@@ -9,7 +9,8 @@ mod workbook {
 }
 
 fn frame(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
-    w2_frame(cx, name, |dark, cx| {
+    let locale = studio.read_with(cx, |s, _| s.locale);
+    w2_frame(cx, (name, locale), |dark, cx| {
         studio.update_in(cx, |s, w, c| {
             w.focus(&s.focus, c);
             s.apply_theme(dark, c);
@@ -82,6 +83,12 @@ fn wait_for_sample(cx: &mut VisualTestContext) {
 fn mounted_w2_excel_read(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        excel_read_case(app, locale);
+    }
+}
+
+fn excel_read_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Dispatch.xlsx");
     let rows = workbook::rows(&[
@@ -91,7 +98,7 @@ fn mounted_w2_excel_read(app: &mut TestAppContext) {
         &["1004", "640", "Ready"],
     ]);
     std::fs::write(&file, workbook::xlsx(&[("Dispatch", &rows)], &[])).unwrap();
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "excel.read_file");
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "excel.read_file", locale, None);
     fill(&studio, cx, &[("sheet", "Dispatch")]);
     pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
@@ -102,10 +109,16 @@ fn mounted_w2_excel_read(app: &mut TestAppContext) {
 fn mounted_w2_text_read(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        text_read_case(app, locale);
+    }
+}
+
+fn text_read_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Dispatch notes.txt");
     std::fs::write(&file, "1001 · Packed\n1002 · Sent\n1004 · Ready\n").unwrap();
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "file.read_text");
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "file.read_text", locale, None);
     pick(&studio, cx, vec![file]);
     wait_for_sample(cx);
     click(cx, "file-text-encoding");
@@ -120,10 +133,16 @@ fn mounted_w2_text_read(app: &mut TestAppContext) {
 fn mounted_w2_exists(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        exists_case(app, locale);
+    }
+}
+
+fn exists_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("orders.csv");
     std::fs::write(&file, "Order,Amount\nA-1,20\n").unwrap();
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "file.exists");
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "file.exists", locale, None);
     fill(&studio, cx, &[("path", file.to_str().unwrap())]);
     assert!(cx.debug_bounds("file-stage-sample").is_none());
     pick(&studio, cx, vec![file]);
@@ -135,7 +154,13 @@ fn mounted_w2_exists(app: &mut TestAppContext) {
 fn mounted_w2_merge(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "pdf.merge");
+    for &locale in w2_locales() {
+        merge_case(app, locale);
+    }
+}
+
+fn merge_case(app: &mut TestAppContext, locale: Locale) {
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "pdf.merge", locale, None);
     let dir = tempfile::tempdir().unwrap();
     let paths = [
         ("invoice-1002.pdf", 2),
@@ -234,7 +259,13 @@ fn gallery_pdf(count: usize) -> String {
 fn mounted_w2_split(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "pdf.split");
+    for &locale in w2_locales() {
+        split_case(app, locale);
+    }
+}
+
+fn split_case(app: &mut TestAppContext, locale: Locale) {
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "pdf.split", locale, None);
     fill(
         &studio,
         cx,
@@ -253,7 +284,20 @@ fn mounted_w2_split(app: &mut TestAppContext) {
 fn mounted_w2_csv_write(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    let (studio, cx) = pdf_pages_stage::mount_file(app, "csv.write");
+    for &locale in w2_locales() {
+        csv_write_case(app, locale);
+    }
+}
+
+fn csv_write_case(app: &mut TestAppContext, locale: Locale) {
+    let directory = tempfile::tempdir().unwrap();
+    let orders = directory.path().join("Orders.csv");
+    std::fs::write(
+        &orders,
+        "Order,City,Amount,State\nA-1024,Hue,750,Paid\nA-1025,Hanoi,320,Open\n\
+         A-1026,Da Nang,880,Paid\nA-1027,Hue,410,Open\nA-1028,Hanoi,900,Paid\nA-1029,Hue,760,Paid\n",
+    ).unwrap();
+    let (studio, cx) = pdf_pages_stage::mount_file(app, "csv.write", locale, Some(&orders));
     fill(&studio, cx, &[("path", "/orders/orders export.csv")]);
     for (key, variable) in [("table", "orders_table"), ("file", "export_path")] {
         studio.update_in(cx, |s, w, c| {
@@ -286,5 +330,10 @@ fn mounted_w2_csv_write(app: &mut TestAppContext) {
     }
     draw(cx);
     confirm_stop(cx);
+    let sample = locale.label(Msg::Source(
+        "6 rows, 4 columns will be written",
+        "Sẽ ghi 6 hàng, 4 cột",
+    ));
+    cx.update(|w, _| assert!(crate::ui::spoken(w.debug_a11y_tree_json()).contains(sample)));
     frame(&studio, cx, "write-csv");
 }

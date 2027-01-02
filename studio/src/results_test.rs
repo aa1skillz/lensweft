@@ -56,7 +56,8 @@ pub(in crate::studio) fn capture_replacement(
         cx.executor().advance_clock(Duration::from_millis(50));
     }
     assert!(says(cx, prompt));
-    w2_frame(cx, frame, |dark, cx| {
+    let locale = studio.read_with(cx, |s, _| s.locale);
+    w2_frame(cx, (frame, locale), |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         draw(cx);
         cx.debug_bounds("prompt-card")
@@ -64,7 +65,10 @@ pub(in crate::studio) fn capture_replacement(
     });
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(cx.debug_bounds("prompt-card").is_none());
+    assert!(
+        cx.debug_bounds("prompt-card").is_none(),
+        "Escape must dismiss {prompt}"
+    );
 }
 
 /// A failure or an ordinary previous table has no current value to copy.
@@ -1701,15 +1705,26 @@ fn mounted_w2_export_csv(app: &mut TestAppContext) {
     let path = directory.path().join("Orders.csv");
     let original = b"Order,Amount\nA1,9\n";
     std::fs::write(&path, original).unwrap();
-    capture_replacement(
-        &studio,
-        cx,
-        "run-export-save",
-        &path,
-        "Replace this CSV file?",
-        "replace-csv",
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), original);
+    use crate::ui::form_controls::field::gallery::w2_locales;
+    for &locale in w2_locales() {
+        studio.update(cx, |s, c| {
+            s.locale = locale;
+            c.notify();
+        });
+        settle(cx);
+        capture_replacement(
+            &studio,
+            cx,
+            "run-export-save",
+            &path,
+            locale.label(Msg::Source(
+                "Replace this CSV file?",
+                "Thay thế tệp CSV này?",
+            )),
+            "replace-csv",
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
 }
 
 #[gpui::test]

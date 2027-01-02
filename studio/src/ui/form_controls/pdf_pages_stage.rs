@@ -260,6 +260,8 @@ pub(super) fn render(ui: &instrument::Instrument<'_, '_>, window: &Window) -> Op
 pub(super) fn mount_file<'a>(
     app: &'a mut gpui::TestAppContext,
     action: &str,
+    locale: Locale,
+    orders: Option<&std::path::Path>,
 ) -> (Entity<Studio>, &'a mut gpui::VisualTestContext) {
     use crate::ui::form_controls::field::gallery::draw;
     app.update(|cx| {
@@ -276,7 +278,13 @@ pub(super) fn mount_file<'a>(
         "resources": [], "subflows": [], "layout": {"positions": {}}, "body": [],
         "variables": [{"id":"orders_table","name":"Orders","type":"DataTable","scope":"input"}],
     });
-    if action == "csv.write" {
+    if let Some(path) = orders {
+        seed["variables"][0]["scope"] = "output".into();
+        seed["body"] = serde_json::json!([{
+            "id":"read_orders","kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
+            "outputs":{"table":"orders_table"},
+        }]);
         seed["variables"]
             .as_array_mut()
             .unwrap()
@@ -290,7 +298,7 @@ pub(super) fn mount_file<'a>(
         panic!("editable");
     };
     studio.update_in(cx, |s, w, c| {
-        s.locale = Locale::En;
+        s.locale = locale;
         s.library_show_all = true;
         s.apply_theme(false, c);
         s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
@@ -301,6 +309,34 @@ pub(super) fn mount_file<'a>(
         c.notify();
     });
     draw(cx);
+    if orders.is_some() {
+        cx.simulate_keystrokes("ctrl-f5");
+        draw(cx);
+        let confirm = cx
+            .debug_bounds("run-file-confirm-0")
+            .expect("permission for Orders");
+        cx.simulate_click(confirm.center(), gpui::Modifiers::default());
+        cx.executor().allow_parking();
+        draw(cx);
+        let run = cx.debug_bounds("runtime-v1-submit").expect("Run");
+        cx.simulate_click(run.center(), gpui::Modifiers::default());
+        cx.executor().allow_parking();
+        for _ in 0..40 {
+            draw(cx);
+            if studio.read_with(cx, |s, _| s.last_run().is_some()) {
+                break;
+            }
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        studio.read_with(cx, |s, _| {
+            let id = Id::new("orders_table").unwrap();
+            let table = s
+                .file_form_table(&id)
+                .expect("the completed run filled Orders");
+            assert_eq!((table.rows().len(), table.columns().len()), (6, 4));
+        });
+    }
     if !cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
         cx.simulate_keystrokes("ctrl-k");
         cx.simulate_input("view.actions");
@@ -325,10 +361,18 @@ pub(super) fn mount_file<'a>(
 #[cfg(test)]
 #[gpui::test]
 fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
-    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+    use crate::ui::form_controls::field::gallery::w2_locales;
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    let (studio, cx) = mount_file(app, "pdf.extract_pages");
+    for &locale in w2_locales() {
+        pdf_case(app, locale);
+    }
+}
+
+#[cfg(test)]
+fn pdf_case(app: &mut gpui::TestAppContext, locale: Locale) {
+    use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+    let (studio, cx) = mount_file(app, "pdf.extract_pages", locale, None);
     studio.update_in(cx, |s, w, c| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("expected the PDF binding form");
@@ -384,7 +428,7 @@ fn mounted_w2_pdf(app: &mut gpui::TestAppContext) {
         );
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
     });
-    w2_frame(cx, "extract-pdf", |dark, cx| {
+    w2_frame(cx, ("extract-pdf", locale), |dark, cx| {
         studio.update_in(cx, |s, w, c| {
             w.focus(&s.focus, c);
             s.apply_theme(dark, c);

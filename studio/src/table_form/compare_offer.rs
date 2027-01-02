@@ -142,7 +142,7 @@ impl Join {
         &mut self,
         advice: &Rc<Advice>,
         edit: Edit,
-        (locale, completed): (Locale, bool),
+        locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Option<FocusHandle> {
         let compare = self.comparison.as_ref()?;
@@ -192,7 +192,7 @@ impl Studio {
         &self,
         join: &Join,
         compare: &CompareForm,
-        locale: Locale,
+        (locale, completed): (Locale, bool),
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Div {
@@ -200,7 +200,14 @@ impl Studio {
         let heading = say("Match rows by", "Ghép hàng theo");
         let mut group = div().flex().flex_col().flex_none().when_else(
             completed,
-            |group| group.role(Role::Group).aria_label(heading),
+            |group| {
+                group.child(
+                    div()
+                        .id("compare-key-heading")
+                        .role(Role::Label)
+                        .aria_label(heading),
+                )
+            },
             |group| group.child(parts.section("compare-key-heading", heading)),
         );
         let Some(advice) = &compare.advice else {

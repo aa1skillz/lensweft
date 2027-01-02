@@ -1,20 +1,11 @@
 //! Mounted witnesses for the staged table forms.
 use super::*;
-use crate::ui::form_controls::field::gallery::{draw, w2_frame};
+use crate::ui::form_controls::field::gallery::{draw, w2_frame, w2_locales};
 
 const ORDERS: &str =
     "Order,Customer,Amount\nA-1,North,1500\nA-3,North,20\nA-2,South,20\nA-4,West,3\n";
 const PAYMENTS: &str =
     "Order,Amount,Paid on\nA-1,1500,2026-12-01\nA-4,2,2026-12-02\nB-9,5,2026-12-03\n";
-
-fn open<'a>(
-    app: &'a mut TestAppContext,
-    folder: &std::path::Path,
-    selector: &'static str,
-    one_source: bool,
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
-    open_in(app, folder, selector, one_source, Locale::En)
-}
 
 fn open_in<'a>(
     app: &'a mut TestAppContext,
@@ -58,7 +49,8 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
     cx.executor().advance_clock(Duration::from_secs(7));
     settle(cx);
     studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
-    w2_frame(cx, name, |dark, cx| {
+    let locale = form(studio, cx, |form, _| form.place.locale);
+    w2_frame(cx, (name, locale), |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         draw(cx);
         let fields = cx.debug_bounds("table-form-fields").unwrap();
@@ -71,8 +63,14 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
 fn mounted_w2_sort(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        sort_case(app, locale);
+    }
+}
+
+fn sort_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-sort-authorized", true);
+    let (studio, cx) = open_in(app, dir.path(), "picker-sort-authorized", true, locale);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     choose(&studio, cx, part(0, Part::Column), 2);
     choose(&studio, cx, part(0, Part::Reading), 2);
@@ -80,7 +78,14 @@ fn mounted_w2_sort(app: &mut TestAppContext) {
     click(cx, "sort-add-key");
     choose(&studio, cx, part(1, Part::Column), 0);
     assert_eq!(sort_tests::rows(&studio, cx).0[1], "A-2,South,20");
-    assert_eq!(sort_tests::rows(&studio, cx).1, "4 rows in the new order");
+    let words = sort_tests::rows(&studio, cx).1;
+    assert_eq!(
+        words,
+        locale.label(Msg::Source(
+            "4 rows in the new order",
+            "4 hàng theo thứ tự mới"
+        ))
+    );
     capture(&studio, cx, "sort-rows");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 }
@@ -89,8 +94,14 @@ fn mounted_w2_sort(app: &mut TestAppContext) {
 fn mounted_w2_group(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        group_case(app, locale);
+    }
+}
+
+fn group_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-group-authorized", true);
+    let (studio, cx) = open_in(app, dir.path(), "picker-group-authorized", true, locale);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     choose(&studio, cx, part(0, Part::Column), 1);
     presses::press(cx, "group-add-work");
@@ -108,8 +119,14 @@ fn mounted_w2_group(app: &mut TestAppContext) {
 fn mounted_w2_join(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        join_case(app, locale);
+    }
+}
+
+fn join_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-join-authorized", false);
+    let (studio, cx) = open_in(app, dir.path(), "picker-join-authorized", false, locale);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     wait(cx);
     assert_eq!(
@@ -121,43 +138,17 @@ fn mounted_w2_join(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn mounted_w2_table_forms_in_vietnamese(app: &mut TestAppContext) {
-    #[cfg(target_os = "linux")]
-    let _head = crate::ui::form_controls::field::gallery::renderer(app);
-    let dir = tempfile::tempdir().unwrap();
-    for (selector, name, one_source) in [
-        ("picker-sort-authorized", "sort-rows-vi", true),
-        ("picker-group-authorized", "group-rows-vi", true),
-        ("picker-join-authorized", "join-tables-vi", false),
-    ] {
-        let (studio, cx) = open_in(app, dir.path(), selector, one_source, Locale::Vi);
-        match selector {
-            "picker-sort-authorized" => {
-                choose(&studio, cx, part(0, Part::Column), 2);
-                choose(&studio, cx, part(0, Part::Reading), 2);
-                choose(&studio, cx, Open::Option(0), 1);
-                click(cx, "sort-add-key");
-                choose(&studio, cx, part(1, Part::Column), 0);
-            }
-            "picker-group-authorized" => {
-                choose(&studio, cx, part(0, Part::Column), 1);
-                presses::press(cx, "group-add-work");
-                choose(&studio, cx, part(2, Part::Column), 2);
-                choose(&studio, cx, part(2, Part::Reading), 1);
-            }
-            _ => wait(cx),
-        }
-        capture(&studio, cx, name);
-        assert!(cx.debug_bounds("table-form-effect").is_some());
-    }
-}
-
-#[gpui::test]
 fn mounted_w2_compare(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        compare_case(app, locale);
+    }
+}
+
+fn compare_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-compare-authorized", false);
+    let (studio, cx) = open_in(app, dir.path(), "picker-compare-authorized", false, locale);
     let before = studio.read_with(cx, |s, _| snapshot(s));
     wait(cx);
     form(&studio, cx, |form, _| assert!(form.preview.shown.is_some()));
@@ -169,22 +160,46 @@ fn mounted_w2_compare(app: &mut TestAppContext) {
 fn mounted_w2_map_columns(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in w2_locales() {
+        map_columns_case(app, locale);
+    }
+}
+
+fn map_columns_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
-    let (studio, cx) = open(app, dir.path(), "picker-choose-columns-authorized", true);
+    let (studio, cx) = open_in(
+        app,
+        dir.path(),
+        "picker-choose-columns-authorized",
+        true,
+        locale,
+    );
     let before = studio.read_with(cx, |s, _| snapshot(s));
     presses::press(cx, "shape-source-tick-1");
     assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,1500");
     capture(&studio, cx, "choose-columns");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 
-    let (studio, cx) = open(app, dir.path(), "picker-rename-columns-authorized", true);
+    let (studio, cx) = open_in(
+        app,
+        dir.path(),
+        "picker-rename-columns-authorized",
+        true,
+        locale,
+    );
     let before = studio.read_with(cx, |s, _| snapshot(s));
     shape_tests::write_in(&studio, cx, |shape| &shape.items[2].name, "Order total");
     assert_eq!(sort_tests::rows(&studio, cx).0[0], "A-1,North,1500");
     capture(&studio, cx, "rename-columns");
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 
-    let (studio, cx) = open(app, dir.path(), "picker-add-column-authorized", true);
+    let (studio, cx) = open_in(
+        app,
+        dir.path(),
+        "picker-add-column-authorized",
+        true,
+        locale,
+    );
     let before = studio.read_with(cx, |s, _| snapshot(s));
     choose(&studio, cx, part(0, Part::Column), 3);
     choose(&studio, cx, part(1, Part::Column), 0);

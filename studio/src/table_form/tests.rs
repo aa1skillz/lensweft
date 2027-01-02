@@ -1075,6 +1075,12 @@ fn form_switch_filter_closes_after_restoring_incomplete_defaults(app: &mut TestA
 fn mounted_w2_filter(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in crate::ui::form_controls::field::gallery::w2_locales() {
+        filter_case(app, locale);
+    }
+}
+
+fn filter_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orders.csv");
     std::fs::write(
@@ -1097,6 +1103,7 @@ A-10,90
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     studio.update(cx, |s, c| {
+        s.locale = locale;
         s.workbench.prefs[Side::Right as usize].open = true;
         s.workbench.prefs[Side::Right as usize].size = 340;
         c.notify();
@@ -1115,7 +1122,7 @@ A-10,90
     settle(cx);
     assert_eq!(count(&studio, cx), [Some(10), Some(6), Some(4), None]);
     studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
-    crate::ui::form_controls::field::gallery::w2_frame(cx, "filter-rows", |dark, cx| {
+    crate::ui::form_controls::field::gallery::w2_frame(cx, ("filter-rows", locale), |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         crate::ui::form_controls::field::gallery::draw(cx);
         cx.debug_bounds("table-form").unwrap()

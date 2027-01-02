@@ -1272,6 +1272,12 @@ fn form_switch_read_connection_is_not_blank_canvas(app: &mut TestAppContext) {
 fn mounted_w2_csv(app: &mut TestAppContext) {
     #[cfg(target_os = "linux")]
     let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    for &locale in crate::ui::form_controls::field::gallery::w2_locales() {
+        csv_case(app, locale);
+    }
+}
+
+fn csv_case(app: &mut TestAppContext, locale: Locale) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orders.csv");
     std::fs::write(
@@ -1290,7 +1296,7 @@ A-1033,Hanoi,90,Open
 ",
     )
     .unwrap();
-    let (studio, cx) = open_read(app, Locale::En);
+    let (studio, cx) = open_read(app, locale);
     cx.simulate_resize(size(px(1366.), px(720.)));
     cx.simulate_scale_factor_change(1.);
     studio.update(cx, |s, c| {
@@ -1307,15 +1313,14 @@ A-1033,Hanoi,90,Open
     });
     cx.executor().allow_parking();
     wait(cx);
-    assert_eq!(total(&studio, cx), "10 rows, 4 columns");
-    let tile = cx.debug_bounds("read-file-tile").unwrap();
-    cx.simulate_click(
-        point(tile.left() - px(5.), tile.center().y),
-        Modifiers::default(),
+    assert_eq!(
+        total(&studio, cx),
+        locale.label(Msg::Source("10 rows, 4 columns", "10 hàng, 4 cột"))
     );
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
     settle(cx);
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
-    crate::ui::form_controls::field::gallery::w2_frame(cx, "read-csv", |dark, cx| {
+    crate::ui::form_controls::field::gallery::w2_frame(cx, ("read-csv", locale), |dark, cx| {
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         crate::ui::form_controls::field::gallery::draw(cx);
         cx.debug_bounds("table-form").unwrap()
