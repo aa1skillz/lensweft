@@ -891,6 +891,20 @@ impl Studio {
             .relative()
             .key_context("StepName")
             .track_focus(&form.group)
+            // Plain stage inputs have their own Undo. Keep both directions
+            // in the same local history for this draft.
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                let m = e.keystroke.modifiers;
+                if m.control
+                    && !m.alt
+                    && !m.platform
+                    && e.keystroke.key == "z"
+                    && s.add_port_history(m.shift, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
             .role(Role::Group)
             .aria_label(heading)
             .aria_description(details)

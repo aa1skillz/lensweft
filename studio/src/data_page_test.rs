@@ -1833,7 +1833,7 @@ fn data_page_type_picker_keeps_keyboard_focus_and_cancels_separately(app: &mut T
         cx.simulate_input("Delivery reference");
         settle(cx);
         assert!(says(cx, "ComboBox") && says(cx, label));
-        assert!(says(cx, "CheckBox"));
+        assert!(cx.debug_bounds("data-port-default-set").is_some());
         assert!(cx.debug_bounds("data-port-kind-0").is_none());
         keys(cx, "tab");
         let trigger = cx.update(|w, c| w.focused(c).unwrap());

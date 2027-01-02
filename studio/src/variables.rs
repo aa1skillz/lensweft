@@ -2789,7 +2789,11 @@ impl Studio {
     /// The dialog keeps the workbench in sight, as Settings and Search do,
     /// unless it was opened from a view that covers the workbench itself.
     pub(super) fn variables_over_workbench(&self) -> bool {
-        self.variables.is_some()
+        // A retained Results grid behind Data would also be exposed to
+        // accessibility, including cells masked in the Data grid.
+        self.variables
+            .as_ref()
+            .is_some_and(|form| form.overview.is_none())
             && self.binding_lens.is_none()
             && self.live_presentation.is_none()
             && self.test_panel.is_none()
@@ -2804,7 +2808,19 @@ impl Studio {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         if let Some(page) = &form.overview {
-            return self.overview_view(page, theme, cx).into_any_element();
+            let shell = self.measure_shell(window, cx.text_scale_factor());
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.shell_bar(&shell, theme, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.overview_view(page, theme, cx)),
+                )
+                .into_any_element();
         }
         if let Some(schema) = &form.schema_columns {
             return self
