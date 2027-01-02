@@ -187,7 +187,8 @@ fn mounted_wave(app: &mut TestAppContext) {
     ];
     for (id, name, a, b) in cases
         .into_iter()
-        .take(if out.is_some() { cases.len() } else { 4 })
+        .enumerate()
+        .filter_map(|(i, case)| (out.is_some() || i < 4 || case.1 == "ask").then_some(case))
     {
         if std::env::var_os("LENSWEFT_W1_REVIEW").is_some()
             && !matches!(
@@ -312,13 +313,17 @@ fn mounted_wave(app: &mut TestAppContext) {
             crate::studio::table_form::presses::choose_subject(&studio, cx, 2);
         } else if name == "ask" {
             settle(cx);
-            for key in ["question-add-0", "question-kind-1", "question-required-1"] {
+            for key in ["question-add-0", "question-kind-1", "question-more-1"] {
                 let bounds = cx.debug_bounds(key).unwrap();
                 cx.simulate_click(bounds.center(), Default::default());
                 settle(cx);
-                if key == "question-kind-1" {
+                if key != "question-add-0" {
                     assert!(cx.debug_bounds("dropdown-menu").is_some());
-                    cx.simulate_keystrokes("home down enter");
+                    cx.simulate_keystrokes(if key == "question-kind-1" {
+                        "home down enter"
+                    } else {
+                        "home enter"
+                    });
                     cx.executor()
                         .advance_clock(std::time::Duration::from_millis(300));
                     settle(cx);

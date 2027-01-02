@@ -235,8 +235,16 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                 scale = Some((pos(*lo), pos(*hi)));
                 let mark = pos(*v).clamp(0.16, 0.84);
                 layout = layout.gap(px(5.)).child(
-                    div().relative().h(px(38.)).child(
-                        ui.field("value")?
+                    div().relative().h(px(61.)).child(
+                        column()
+                            .gap_1()
+                            .child(ui.field("value")?)
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_color(rgb(t.muted))
+                                    .child(say("Value", "Giá trị")),
+                            )
                             .absolute()
                             .w(px(88.))
                             .left(gpui::relative(mark))
@@ -244,7 +252,11 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                     ),
                 );
             } else {
-                layout = layout.child(ui.field("value")?);
+                layout = layout.child(
+                    line()
+                        .child(say("Value", "Giá trị"))
+                        .child(ui.field("value")?.flex_1()),
+                );
             }
             layout = layout.child(
                 strip.child(

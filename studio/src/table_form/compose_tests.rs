@@ -104,7 +104,7 @@ fn words_and_values_are_one_step_that_comes_back_as_it_was(app: &mut TestAppCont
     assert_eq!(problem(&studio, cx), Some((Some(1), "Chọn giá trị")));
     // Text, whole number and date; the Boolean is not offered.
     choose(&studio, cx, part(1, Part::Column), 0);
-    presses::press(cx, "compose-add-text");
+    presses::press(cx, "compose-end");
     cx.simulate_input(",");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("hạn ");

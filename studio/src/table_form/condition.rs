@@ -571,10 +571,7 @@ impl Studio {
                 .child(locale.label(Msg::Source("is", "là")))
                 .child(
                     div()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(metrics::CONTROL_RADIUS))
-                        .bg(rgb(parts.theme.tone(crate::style::Family::Logic).fill))
+                        .font_weight(FontWeight::BOLD)
                         .child(locale.label(Msg::Source("Yes", "Có"))),
                 );
         }

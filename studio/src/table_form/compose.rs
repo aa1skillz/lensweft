@@ -161,9 +161,10 @@ impl Compose {
             Some(Piece::Typed(text)) => {
                 let name = locale.label(Msg::Source("Text", "Chữ"));
                 let field = ValueField::lines(&text, name, name, cx);
-                field
-                    .input
-                    .update(cx, |input, _| input.stage_ink(crate::input::StageInk::Main));
+                field.input.update(cx, |input, _| {
+                    input.stage_ink(crate::input::StageInk::Main);
+                    input.set_inline_slot(true);
+                });
                 What::Typed(field)
             }
             Some(piece) => What::Value {
@@ -480,11 +481,45 @@ impl Studio {
             .flex_wrap()
             .items_center()
             .flex_none()
-            .gap_1()
-            .p_1()
+            .gap(px(3.))
+            .px_2()
+            .py_1()
             .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(theme.panel))
-            .children(rows.map(|(at, row)| self.compose_part(form, at, row, &values, parts, cx)));
+            .children(rows.map(|(at, row)| self.compose_part(form, at, row, &values, parts, cx)))
+            .child(
+                div()
+                    .id("compose-end")
+                    .debug_selector(|| "compose-end".into())
+                    .flex_1()
+                    .h(px(32.))
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.change_table_form(w, c, |form, w, c| {
+                            let Some(compose) = form.compose_mut() else {
+                                return;
+                            };
+                            if compose.is_composing(c) {
+                                return;
+                            }
+                            if !matches!(
+                                compose.parts.last().map(|p| &p.what),
+                                Some(What::Typed(_))
+                            ) && compose.parts.len() < MAX_PIECES
+                            {
+                                compose.add(Some(Piece::Typed(String::new())), locale, c);
+                            }
+                            if let Some(What::Typed(field)) = compose.parts.last().map(|p| &p.what)
+                            {
+                                w.focus(&field.input.focus_handle(c), c);
+                                field.input.update(c, |input, c| {
+                                    input.caret_to_end();
+                                    c.notify();
+                                });
+                            }
+                        });
+                    })),
+            );
         let mut blocks = vec![field.into_any_element()];
         let full = (compose.parts.len() >= MAX_PIECES).then(|| {
             say(
@@ -618,16 +653,35 @@ impl Studio {
         let field = match &row.what {
             What::Typed(field) => {
                 let text = field.input.read(cx).value();
-                let longest = text
+                let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+                width = (text
                     .lines()
-                    .map(|line| line.chars().count())
-                    .max()
-                    .unwrap_or(0);
-                width = if text.is_empty() {
-                    115.
-                } else {
-                    (longest as f32 * 9. + 26.).clamp(49., 254.)
-                };
+                    .map(|line| {
+                        if line.len() > 512 {
+                            return 254.;
+                        }
+                        let run = gpui::TextRun {
+                            len: line.len(),
+                            font: crate::style::interface_font(),
+                            color: rgb(theme.ink).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        f32::from(
+                            system
+                                .shape_line(
+                                    line.to_owned().into(),
+                                    px(metrics::TITLE),
+                                    &[run],
+                                    None,
+                                )
+                                .width,
+                        )
+                    })
+                    .fold(0_f32, f32::max)
+                    + 5.)
+                    .clamp(26., 254.);
                 let selector = format!("compose-{key}-text");
                 div()
                     .id(SharedString::from(selector.clone()))
@@ -796,7 +850,7 @@ impl Studio {
             .role(Role::Group)
             .aria_label(accessible)
             .group(group)
-            .w(px(width + 31.))
+            .w(px(width))
             .flex()
             .flex_col()
             .flex_none()
@@ -831,9 +885,23 @@ impl Studio {
                 div()
                     .flex()
                     .items_center()
-                    .child(grip)
+                    .relative()
                     .child(div().flex_1().min_w_0().child(field))
-                    .child(remove),
+                    .child(
+                        grip.absolute()
+                            .left(px(-5.))
+                            .top(px(-5.))
+                            .h(px(15.))
+                            .bg(rgb(theme.panel)),
+                    )
+                    .child(
+                        remove
+                            .absolute()
+                            .right(px(-4.))
+                            .top(px(-5.))
+                            .h(px(15.))
+                            .bg(rgb(theme.panel)),
+                    ),
             )
             .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))
     }
