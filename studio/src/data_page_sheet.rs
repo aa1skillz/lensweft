@@ -271,7 +271,15 @@ impl Studio {
             if !mask.contains(&true) {
                 mask.clear();
             }
-            RowsView::with_mask(cells, None, locale, mask, w, c)
+            RowsView::with_mask(
+                cells,
+                None,
+                locale,
+                mask,
+                Some(|cell, locale| private_values::safe_json_text(cell, 8192, locale)),
+                w,
+                c,
+            )
         });
         c.notify();
     }

@@ -470,7 +470,7 @@ impl Studio {
                 };
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new(theme, hint, label, cx).for_a_form(12.);
-                    input.set_inline_slot(true);
+                    input.set_inline_slot(form.ty != Scalar::Date);
                     input
                 });
                 let watch = TextInput::observe_committed_changes(&input, cx, |s, cx| {
@@ -1311,6 +1311,7 @@ impl Studio {
                         .child(popover)
                         .into_any_element(),
                 )
+                .aria_description("YYYY-MM-DD")
             }
             Some(PortDefault::Typed(field)) => line(field.input.clone().into_any_element()),
             Some(PortDefault::Boolean(value)) => {

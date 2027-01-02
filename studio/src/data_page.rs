@@ -227,7 +227,12 @@ pub(super) fn readings(
     Some(days.map(CellCompare::Date).collect())
 }
 
-fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option<Facts> {
+fn facts(
+    table: &DataTable,
+    column: usize,
+    locale: Locale,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Facts> {
     let of = |compare| column_summary(table, column, compare, stopped).ok();
     let text = of(CellCompare::Text { ignore_case: false });
     // A few cells that do not fit are what the user wants to know about.
@@ -252,7 +257,7 @@ fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option
     let cell = |row: usize| {
         let cell = table.rows()[row].cells().get(column);
         let cell = cell.map_or("", |cell| cell.as_ref());
-        results::with_dots(cell, |cell| run_results::excerpt(cell, false))
+        results::with_dots(&safe_excerpt(cell, locale), str::to_owned)
     };
     Some(Facts {
         reading,
@@ -534,7 +539,13 @@ impl Look {
         }
     }
 
-    fn of(report: Arc<RunReport>, at: usize, names: Vec<String>, cx: &mut Context<Studio>) -> Self {
+    fn of(
+        report: Arc<RunReport>,
+        at: usize,
+        names: Vec<String>,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let mut look = Self::none(names);
         let stop = look.stop.clone();
         let count = look.facts.len();
@@ -552,7 +563,7 @@ impl Look {
                     {
                         return None;
                     }
-                    facts(table, column, &|| control.check().is_err())
+                    facts(table, column, locale, &|| control.check().is_err())
                 });
                 let found = found.await;
                 let told = studio.update(cx, |s, cx| {
@@ -759,7 +770,7 @@ impl Studio {
         let mut old: HashMap<Id, FocusHandle> = page.items.drain(..).collect();
         page.visible.get_mut().take();
         page.use_menu = false;
-        page.structure = Structure::new(draft, report.as_deref());
+        page.structure = Structure::new(draft, report.as_deref(), self.locale);
         let items = page.structure.order.iter().map(|&(_, i)| {
             let variable = &draft.document().variables()[i];
             let focus = old.remove(&variable.id);
@@ -827,7 +838,7 @@ impl Studio {
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect();
         let look = match whole {
-            Some((report, at)) => Look::of(report, at, names, cx),
+            Some((report, at)) => Look::of(report, at, names, self.locale, cx),
             None => Look::none(names),
         };
         if let Some(page) = &mut self.data.0 {
@@ -1064,23 +1075,22 @@ fn hidden(locale: Locale) -> String {
     view::say(locale, "Hidden", "Đã ẩn").to_owned()
 }
 
+fn safe_excerpt(text: &str, locale: Locale) -> String {
+    run_results::excerpt(&private_values::safe_json_text(text, 512, locale), false)
+}
+
+fn preview_text(text: &str, locale: Locale) -> String {
+    results::shown_text(&Value::Text(safe_excerpt(text, locale)), locale)
+}
+
 fn preview_value(name: &str, value: &Value, locale: Locale) -> String {
     if sensitive(name) {
         return hidden(locale);
     }
     match value {
         Value::Json(json) => private_values::safe_json(json.as_value(), 512, locale),
-        Value::Text(text)
-            if text[..text.floor_char_boundary(text.len().min(128))]
-                .trim_start()
-                .starts_with(['{', '[']) =>
-        {
-            private_values::safe_json_text(text, 512, locale)
-        }
-        Value::Text(text) if !text.is_empty() => {
-            results::with_dots(&run_results::excerpt(text, false), str::to_owned)
-        }
-        Value::FilePath(text) | Value::FolderPath(text) => run_results::excerpt(text, false),
+        Value::Text(text) => preview_text(text, locale),
+        Value::FilePath(text) | Value::FolderPath(text) => safe_excerpt(text, locale),
         Value::ListText(items) => format!(
             "{} {}",
             locale.quantity(items.len()),

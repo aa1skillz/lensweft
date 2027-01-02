@@ -384,3 +384,20 @@ fn changed_input_shows_current_default_separately_from_last_answer(app: &mut Tes
     click(cx, "data-explore");
     assert!(says(cx, "700") && says(cx, "500"));
 }
+
+#[gpui::test]
+fn saved_json_is_preserved_without_reopening_its_private_source(app: &mut TestAppContext) {
+    let (studio, cx) = opened(app, (1440., 900.));
+    click(cx, "data-item-note");
+    let raw = r#"{"name":"Authorization","value":"Bearer CANARY918"}"#;
+    write(cx, raw);
+    keys(cx, "enter");
+    assert_eq!(
+        saved(&studio, cx, "note"),
+        Some(SavedValue::Text(raw.into()))
+    );
+    assert!(cx.debug_bounds("data-saved").is_none());
+    assert!(!says(cx, "CANARY918"));
+    click(cx, "data-explore");
+    assert!(!says(cx, "CANARY918"));
+}

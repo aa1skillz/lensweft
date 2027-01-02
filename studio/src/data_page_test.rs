@@ -872,7 +872,7 @@ fn a_column_is_read_only_as_what_it_is_for_sure() {
         let Value::Table(table) = table(&csv) else {
             unreachable!()
         };
-        facts(&table, 0, &|| false).unwrap()
+        facts(&table, 0, Locale::En, &|| false).unwrap()
     };
     assert_eq!(read("1|2|30").reading, Reading::Number);
     assert_eq!(read("1.5|2.25").reading, Reading::Number);
@@ -920,6 +920,7 @@ fn a_column_is_read_only_as_what_it_is_for_sure() {
             _ => unreachable!(),
         },
         0,
+        Locale::En,
         &|| false,
     );
     assert_eq!(nothing.unwrap().rows, 0);

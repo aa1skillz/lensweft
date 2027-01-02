@@ -111,6 +111,7 @@ struct Preview {
     text: String,
     limit: usize,
     locale: Locale,
+    protected: bool,
 }
 
 impl Preview {
@@ -135,11 +136,13 @@ impl Preview {
             return None;
         }
         if depth >= 24 {
+            self.protected = true;
             return self.push(&format!("\"{}\"", oversized(self.locale)));
         }
         match value {
             Value::Object(fields) => {
                 if fields.len() > MAX_PARSE {
+                    self.protected = true;
                     return self.push(&format!("\"{}\"", oversized(self.locale)));
                 }
                 let named_secret = fields.iter().any(|(key, v)| {
@@ -160,6 +163,7 @@ impl Preview {
                     self.push(&Value::String(key.clone()).to_string())?;
                     self.push(": ")?;
                     if is_secret(key) || (named_secret && key.eq_ignore_ascii_case("value")) {
+                        self.protected = true;
                         self.push(&format!("\"{}\"", hidden(self.locale)))?;
                     } else {
                         self.value(child, depth + 1)?;
@@ -179,6 +183,7 @@ impl Preview {
             }
             Value::String(text) => {
                 if text.len() > MAX_PARSE {
+                    self.protected = true;
                     return self.push(&format!("\"{}\"", oversized(self.locale)));
                 }
                 if text.trim_start().starts_with(['{', '[', '"'])
@@ -187,6 +192,7 @@ impl Preview {
                     return self.value(&inner, depth + 1);
                 }
                 if private_assignment(text) {
+                    self.protected = true;
                     return self.push(&format!("\"{}\"", hidden(self.locale)));
                 }
                 if text.len() > self.limit - self.text.len() {
@@ -204,9 +210,30 @@ pub(in crate::studio) fn safe_json(value: &Value, limit: usize, locale: Locale) 
         text: String::new(),
         limit,
         locale,
+        protected: false,
     };
     let clipped = preview.value(value, 0).is_none();
     preview.finish(clipped)
+}
+
+/// A saved editor would reveal the original source, including duplicate keys.
+/// Inspect the source as well as the parsed object before offering that editor.
+pub(in crate::studio) fn needs_mask(text: &str) -> bool {
+    if text.len() > MAX_PARSE || private_assignment(text) {
+        return true;
+    }
+    if text.trim_start().starts_with(['{', '[', '"'])
+        && let Ok(value) = serde_json::from_str::<Value>(text)
+    {
+        let mut preview = Preview {
+            text: String::new(),
+            limit: MAX_PARSE * 6,
+            locale: Locale::En,
+            protected: false,
+        };
+        return preview.value(&value, 0).is_none() || preview.protected;
+    }
+    false
 }
 
 pub(in crate::studio) fn safe_json_text(text: &str, limit: usize, locale: Locale) -> String {
@@ -227,6 +254,7 @@ pub(in crate::studio) fn safe_json_text(text: &str, limit: usize, locale: Locale
         text: String::new(),
         limit,
         locale,
+        protected: false,
     };
     let clipped = preview.push(shown).is_none();
     preview.finish(clipped)
@@ -282,6 +310,9 @@ mod tests {
                 200,
                 Locale::En,
             );
+            assert!(needs_mask(
+                &json!([{(field):"Authorization","value":"Bearer CANARY"}]).to_string()
+            ));
             assert!(text.contains("Authorization") && !text.contains("CANARY"));
         }
     }

@@ -204,8 +204,23 @@ pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualT
     let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") else {
         return;
     };
+    let states = std::env::var("LENSWEFT_DATA_STATES").ok();
+    if let Some(states) = &states
+        && !states
+            .split(',')
+            .any(|s| s.split('-').next() == Some(name) || s == name)
+    {
+        return;
+    }
     let previous = studio.read_with(cx, |s, _| (s.locale, s.theme().ink));
     for (locale, lang) in [(Locale::En, "en"), (Locale::Vi, "vi")] {
+        if let Some(states) = &states
+            && !states
+                .split(',')
+                .any(|s| s == name || s == format!("{name}-{lang}"))
+        {
+            continue;
+        }
         if matches!(name, "page" | "facts" | "wide" | "record") {
             studio.update_in(cx, |s, w, c| {
                 s.close_variables(w, c);

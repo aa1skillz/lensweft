@@ -99,7 +99,7 @@ pub(in crate::studio) fn shown(value: &SavedValue, locale: Locale) -> String {
         }
         value => {
             let text = if let SavedValue::Text(text) = value {
-                run_results::excerpt(text, false)
+                safe_excerpt(text, locale)
             } else {
                 typed(value)
             };
@@ -162,8 +162,9 @@ impl Studio {
             }
             return;
         };
-        let masked = sensitive(&variable.name);
         let was = document.saved_value(&variable.id).cloned();
+        let masked = sensitive(&variable.name)
+            || matches!(&was, Some(SavedValue::Text(text)) if private_values::needs_mask(text));
         let mut old = page.saved.as_mut().filter(|old| old.is_of(&variable.id));
         if let Some(old) = old
             .as_mut()
@@ -420,12 +421,16 @@ impl Studio {
                 .flex_none()
                 .track_focus(&field.ask);
             in_memory_run::pressed(ask, cx, |s, w, c| {
-                let first = { s.data.0.as_ref() }
-                    .and_then(|page| page.saved.as_ref())
-                    .map(|field| field.first(c));
-                s.save_value(None, w, c);
-                if let Some(first) = first {
-                    w.focus(&first, c);
+                let id = s
+                    .data
+                    .0
+                    .as_ref()
+                    .and_then(|p| p.saved.as_ref())
+                    .map(|f| f.id.clone());
+                if s.save_value(None, w, c)
+                    && let Some(id) = id
+                {
+                    s.focus_data_item(&id, w, c);
                 }
             })
         });

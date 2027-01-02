@@ -687,7 +687,7 @@ impl Studio {
             if sensitive(name) {
                 hidden(self.locale)
             } else {
-                run_results::excerpt(cell, false)
+                safe_excerpt(cell, self.locale)
             }
         };
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
@@ -821,9 +821,10 @@ impl Studio {
                     })
                     .or_else(|| self.last_answer(&id))
                     .map(|path| {
-                        path.rsplit(['/', '\\'])
+                        safe_excerpt(path, self.locale)
+                            .rsplit(['/', '\\'])
                             .find(|s| !s.is_empty())
-                            .unwrap_or(path)
+                            .unwrap_or_default()
                             .to_owned()
                     }),
                 _ => self.data_last_value(&id),
@@ -954,7 +955,14 @@ impl Studio {
                     div()
                         .debug_selector(|| "data-from-before".into())
                         .flex_none()
-                        .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let key = id.clone();
+                                    move || format!("data-old-row-{}", key.as_str())
+                                })
+                                .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                        ),
                 )
             })
             .when_some(shown, |line, value| {
@@ -1158,12 +1166,27 @@ impl Studio {
                         _ => format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note),
                     };
                     group.child(
-                        parts
-                            .caption(status.clone())
-                            .id("data-run-status")
-                            .role(Role::Label)
-                            .aria_label(status)
-                            .whitespace_normal(),
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_1()
+                            .when(current.is_some() && last_scalar.is_some(), |line| {
+                                line.child(
+                                    div()
+                                        .debug_selector(|| "data-last-clock".into())
+                                        .flex_none()
+                                        .child(Icon::Clock.glyph(theme.muted).size(px(12.))),
+                                )
+                            })
+                            .child(
+                                parts
+                                    .caption(status.clone())
+                                    .id("data-run-status")
+                                    .role(Role::Label)
+                                    .aria_label(status)
+                                    .min_w_0()
+                                    .whitespace_normal(),
+                            ),
                     )
                 },
             )
@@ -1490,10 +1513,7 @@ impl Studio {
             if self.hidden_data(id) {
                 return Some(hidden(self.locale));
             }
-            return Some(results::shown_text(
-                &Value::Text(run_results::excerpt(answer, false)),
-                self.locale,
-            ));
+            return Some(preview_text(answer, self.locale));
         }
         let (report, _) = self.last_run()?;
         let (_, value) = report.outputs.iter().find(|(output, _)| output == id)?;

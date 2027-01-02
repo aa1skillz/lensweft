@@ -109,6 +109,7 @@ impl Cells {
 
 struct Grid {
     masked: Vec<bool>,
+    preview: Option<fn(&str, Locale) -> String>,
     // Only the current final output has a reader. Preview cells never enter clipboard code.
     reader: Option<Arc<dyn crate::studio::table_view::Source>>,
     sorting: Option<Task<()>>,
@@ -304,6 +305,7 @@ impl Grid {
             .collect(),
             counts,
             masked,
+            preview: None,
             reader: None,
             sorting: None,
             origins: Vec::new(),
@@ -332,12 +334,20 @@ impl Grid {
         cell.map_or("", String::as_str)
     }
 
+    fn visible(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
+        let cell = self.raw(row, column);
+        match self.preview {
+            Some(preview) => preview(cell, self.locale).into(),
+            None => cell.into(),
+        }
+    }
+
     /// The cell as it is read here. What is saved or copied is `raw`.
     fn shown(&self, row: usize, column: usize) -> std::borrow::Cow<'_, str> {
-        let cell = self.raw(row, column);
+        let cell = self.visible(row, column);
         match self.counts.get(column) {
-            Some(true) => self.locale.grouped(cell).into(),
-            _ => cell.into(),
+            Some(true) => self.locale.grouped(&cell).into(),
+            _ => cell,
         }
     }
 
@@ -524,7 +534,7 @@ impl TableDelegate for Grid {
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         let words = match column.checked_sub(1) {
             None => self.number(row),
-            Some(at) => cell_words(self.raw(row, at), self.locale),
+            Some(at) => cell_words(&self.visible(row, at), self.locale),
         };
         Some(words.into())
     }
@@ -597,7 +607,7 @@ impl RowsView {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        Self::with_mask(cells, rows, locale, Vec::new(), window, cx)
+        Self::with_mask(cells, rows, locale, Vec::new(), None, window, cx)
     }
 
     pub(crate) fn with_mask(
@@ -605,10 +615,12 @@ impl RowsView {
         rows: Option<Vec<usize>>,
         locale: Locale,
         masked: Vec<bool>,
+        preview: Option<fn(&str, Locale) -> String>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let grid = Grid::new(cells, rows, locale, masked);
+        let mut grid = Grid::new(cells, rows, locale, masked);
+        grid.preview = preview;
         let marks = grid.marks_spaces();
         let table = cx.new(|cx| {
             TableState::new(grid, window, cx)
@@ -776,6 +788,8 @@ impl RowsView {
         let cells = grid.cells.clone();
         let order = grid.rows.clone();
         let mask = grid.masked.clone();
+        let preview = grid.preview;
+        let locale = grid.locale;
         let hidden = grid.locale.label(Msg::Source("Hidden", "Đã ẩn"));
         let names = cells.names().into_iter().map(str::to_owned).collect();
         (
@@ -788,6 +802,8 @@ impl RowsView {
                     .map(|(i, value)| {
                         if mask.get(i) == Some(&true) {
                             hidden.to_owned()
+                        } else if let Some(preview) = preview {
+                            preview(value, locale)
                         } else {
                             value.clone()
                         }
@@ -879,7 +895,7 @@ impl RowsView {
     pub(crate) fn cells(&self, row: usize, cx: &App) -> Vec<String> {
         let grid = self.table.read(cx).delegate();
         (1..=grid.names.len())
-            .map(|at| one_line(grid.raw(row, at - 1)))
+            .map(|at| one_line(&grid.visible(row, at - 1)))
             .collect()
     }
 }

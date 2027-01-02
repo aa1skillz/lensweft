@@ -18,7 +18,7 @@ pub(super) struct LoopRow {
 }
 
 impl Structure {
-    pub(super) fn new(draft: &Draft, report: Option<&RunReport>) -> Self {
+    pub(super) fn new(draft: &Draft, report: Option<&RunReport>, locale: Locale) -> Self {
         let document = draft.document();
         let vars = document.variables();
         let by_id: HashMap<_, _> = vars.iter().enumerate().map(|(i, v)| (&v.id, i)).collect();
@@ -75,7 +75,7 @@ impl Structure {
                     && names.iter().filter(|n| *n == name).count() == 1
                     && let Some(value) = rows.first().and_then(|r| r.get(at))
                 {
-                    samples.insert(cell.item.clone(), run_results::excerpt(value, false));
+                    samples.insert(cell.item.clone(), safe_excerpt(value, locale));
                 }
             }
             shape.loops.insert(
