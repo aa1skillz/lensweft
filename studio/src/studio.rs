@@ -6014,9 +6014,9 @@ impl Studio {
                 form.child(self.native_grouping_fields(grouping, theme, cx))
             })
             .map(|form| match &picker.phase {
-                Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, height, window, locale, theme, cx))
-                }
+                Phase::Bindings(bindings) => form
+                    .child(self.binding_fields(bindings, height, window, locale, theme, cx))
+                    .children(file_form::binding_notice(bindings, locale, theme)),
                 Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 Phase::Call(fields) => form.child(self.call_fields(fields, theme, cx)),
                 _ => form,

@@ -168,7 +168,21 @@ impl LiteralKind {
                         timeout,
                     )))
                 })
-                .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+                .ok_or(match unit {
+                    wait_duration_units::Unit::Milliseconds => CONFIRM_TIMEOUT_REQUIRED,
+                    wait_duration_units::Unit::Seconds => Msg::Source(
+                        "Enter a whole number from 1 to 86,400 seconds.",
+                        "Nhập số nguyên từ 1 đến 86.400 giây.",
+                    ),
+                    wait_duration_units::Unit::Minutes => Msg::Source(
+                        "Enter a whole number from 1 to 1,440 minutes.",
+                        "Nhập số nguyên từ 1 đến 1.440 phút.",
+                    ),
+                    wait_duration_units::Unit::Hours => Msg::Source(
+                        "Enter a whole number from 1 to 24 hours.",
+                        "Nhập số nguyên từ 1 đến 24 giờ.",
+                    ),
+                }),
             Self::RequestInputTimeout(unit) => unit
                 .parse_request(value)
                 .map(|timeout| {

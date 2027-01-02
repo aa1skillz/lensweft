@@ -994,10 +994,11 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
 /// What someone has to know before this action is added. Most need no word.
 fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
     let support = library::RunSupport::of(entry);
-    // Check names each edit-only step before a run. Keep platform-specific
-    // requirements and the HTTP confirmation here.
     if support == library::RunSupport::EditOnly {
-        return None;
+        return Some(locale.label(Msg::Source(
+            "This step can’t run yet.",
+            "Bước này chưa chạy được.",
+        )));
     }
     if !support.runs() {
         return Some(locale.label(support.sentence()));
@@ -1008,6 +1009,29 @@ fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
             "Bạn xem từng yêu cầu trước khi lượt chạy gửi đi.",
         ))
     })
+}
+
+pub(super) fn binding_notice(
+    form: &BindingForm,
+    locale: Locale,
+    theme: Theme,
+) -> Option<Stateful<Div>> {
+    if form.editing() {
+        return None;
+    }
+    let words = notice(form.entry, locale)?;
+    Some(
+        div()
+            .id("configuration-support-notice")
+            .debug_selector(|| "r4-config-support-notice".into())
+            .role(Role::Label)
+            .aria_label(words)
+            .flex_none()
+            .px_4()
+            .text_size(px(metrics::CAPTION))
+            .text_color(rgb(theme.muted))
+            .child(words),
+    )
 }
 
 // Display a stable disambiguator only when the name alone cannot identify a variable.
@@ -9260,18 +9284,7 @@ impl Studio {
                     .into_any_element()
                 } else {
                     // Always one item, so that a row keeps its place in the scroll.
-                    div()
-                        .children(notice(form.entry, locale).map(|words| {
-                            div()
-                                .id("configuration-support-notice")
-                                .debug_selector(|| "r4-config-support-notice".into())
-                                .role(Role::Label)
-                                .aria_label(words)
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(words)
-                        }))
-                        .into_any_element()
+                    div().into_any_element()
                 },
             );
         // A syntax status is presentation only, never a validation or Insert gate.

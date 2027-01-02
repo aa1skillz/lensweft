@@ -90,7 +90,7 @@ impl Studio {
                     })
                     .min_h_0()
                     .when(!compact || !form.shows_rows || !more, |body| {
-                        let settings = self.table_form_settings(form, parts, cx);
+                        let settings = self.table_form_settings(form, parts, window, cx);
                         body.child(
                             div()
                                 .flex()
@@ -589,6 +589,7 @@ impl Studio {
         &self,
         form: &TableForm,
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let blocks = match &form.kind {
@@ -598,7 +599,7 @@ impl Studio {
             Kind::Shape(shape) => self.shape_settings(form, shape, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
             Kind::Read(read) => self.read_settings(form, read, parts, cx),
-            Kind::Compose(compose) => self.compose_settings(form, compose, parts, cx),
+            Kind::Compose(compose) => self.compose_settings(form, compose, parts, window, cx),
             Kind::Formula(formula) => self.formula_settings(form, formula, parts, cx),
             Kind::Script(script) => self.script_settings(form, script, parts, cx),
             Kind::If(condition) => self.condition_settings(form, condition, parts, cx),

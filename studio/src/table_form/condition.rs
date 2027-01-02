@@ -55,6 +55,8 @@ pub(super) struct Condition {
     next_key: usize,
     /// All, Any, Add a rule.
     focus: [FocusHandle; 3],
+    branches: [FocusHandle; 2],
+    visible_branches: std::cell::Cell<[bool; 2]>,
 }
 
 fn ways(ty: Scalar) -> Vec<CellCompare> {
@@ -105,6 +107,8 @@ impl Condition {
             rule_match,
             next_key: rows.len(),
             rows,
+            branches: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            visible_branches: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
@@ -181,7 +185,13 @@ impl Condition {
             stops
         });
         let head = if several { vec![all, any] } else { Vec::new() };
-        [head].into_iter().chain(rules).chain([vec![add]]).collect()
+        let mut tail = vec![add];
+        for (button, visible) in self.branches.iter().zip(self.visible_branches.get()) {
+            if visible {
+                tail.push(button.clone());
+            }
+        }
+        [head].into_iter().chain(rules).chain([tail]).collect()
     }
 
     #[cfg(test)]
@@ -710,7 +720,13 @@ impl Studio {
                     .child(div().min_w_0().truncate().child(title))
                     .into_any_element()
             } else if finished {
+                let keyboard = handle.clone();
                 button(theme, id)
+                    .track_focus(&condition.branches[usize::from(!yes)])
+                    .key_context("ActivateChoice")
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.add_to_condition(&keyboard, yes, w, c)
+                    }))
                     .aria_label(format!("{name}, {action}"))
                     .debug_selector(move || format!("{id}-add"))
                     .px_1()
@@ -780,6 +796,11 @@ impl Studio {
                 title
             }
         };
+        let yes = branch(true);
+        let no = branch(false);
+        condition
+            .visible_branches
+            .set([finished && yes.is_none(), finished && no.is_none()]);
         div()
             .flex_none()
             .min_w_0()
@@ -792,12 +813,12 @@ impl Studio {
                     .flex()
                     .gap_2()
                     .child(
-                        way("condition-yes", say("Yes", "Có"), branch(true), true)
+                        way("condition-yes", say("Yes", "Có"), yes, true)
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        way("condition-no", say("No", "Không"), branch(false), false)
+                        way("condition-no", say("No", "Không"), no, false)
                             .flex_1()
                             .min_w_0(),
                     ),

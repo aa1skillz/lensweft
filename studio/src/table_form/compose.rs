@@ -469,6 +469,7 @@ impl Studio {
         form: &TableForm,
         compose: &Compose,
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let locale = form.place.locale;
@@ -486,7 +487,11 @@ impl Studio {
             .py_1()
             .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(theme.panel))
-            .children(rows.map(|(at, row)| self.compose_part(form, at, row, &values, parts, cx)))
+            .children(
+                rows.map(|(at, row)| {
+                    self.compose_part(form, (at, row), &values, parts, window, cx)
+                }),
+            )
             .child(
                 div()
                     .id("compose-end")
@@ -520,6 +525,31 @@ impl Studio {
                         });
                     })),
             );
+        let problem = form
+            .problem
+            .as_ref()
+            .filter(|p| matches!(p.at, Spot::Item(_)))
+            .map(|p| p.words)
+            .or_else(|| {
+                compose.parts.iter().find_map(|row| {
+                    // Said before Apply, except for the result, which Apply explains.
+                    let What::Value { variable, .. } = &row.what else {
+                        return None;
+                    };
+                    let (id, _) = variable.as_ref()?;
+                    let result = form.result.first().and_then(|one| one.variable.as_ref());
+                    let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
+                    (!there).then(|| locale.label(NOT_MADE))
+                })
+            });
+        let field = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap_1()
+            .child(field)
+            .children(problem.map(|words| problem_line("compose-problem", words, theme).w_full()));
         let mut blocks = vec![field.into_any_element()];
         let full = (compose.parts.len() >= MAX_PIECES).then(|| {
             say(
@@ -633,10 +663,10 @@ impl Studio {
     fn compose_part(
         &self,
         form: &TableForm,
-        at: usize,
-        row: &PartRow,
+        (at, row): (usize, &PartRow),
         values: &[(Id, Scalar, String)],
         parts: Parts<'static>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = form.place.locale;
@@ -653,7 +683,7 @@ impl Studio {
         let field = match &row.what {
             What::Typed(field) => {
                 let text = field.input.read(cx).value();
-                let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+                let system = window.text_system();
                 width = (text
                     .lines()
                     .map(|line| {
@@ -807,17 +837,6 @@ impl Studio {
             },
             cx,
         );
-        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
-        let problem = problem.map(|problem| problem.words).or_else(|| {
-            // Said before Apply, except for the result, which Apply explains.
-            let What::Value { variable, .. } = &row.what else {
-                return None;
-            };
-            let (id, _) = variable.as_ref()?;
-            let result = form.result.first().and_then(|one| one.variable.as_ref());
-            let there = Some(id) == result || values.iter().any(|(known, ..)| known == id);
-            (!there).then(|| locale.label(NOT_MADE))
-        });
         let selector = format!("compose-{key}");
         let group = SharedString::from(format!("piece-{key}"));
         let grip = earlier
@@ -903,7 +922,6 @@ impl Studio {
                             .bg(rgb(theme.panel)),
                     ),
             )
-            .children(problem.map(|problem| problem_line("compose-problem", problem, theme)))
     }
 
     /// The text as it is now, beside the settings.

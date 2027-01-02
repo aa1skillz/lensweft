@@ -266,7 +266,13 @@ impl Questions {
             let toggle = change.clone();
             let trigger = button_base(ui.t, ("question-kind", i))
                 .track_focus(&q.kind)
-                .aria_label(say("Answer type", "Kiểu trả lời"))
+                .aria_label(format!(
+                    "{} {}, {}, {}",
+                    say("Question", "Câu hỏi"),
+                    i + 1,
+                    say("answer type", "kiểu trả lời"),
+                    labels[usize::from(q.boolean)]
+                ))
                 .debug_selector(move || format!("question-kind-{i}"))
                 .border_0()
                 .px_1()
@@ -287,7 +293,7 @@ impl Questions {
             let more = say("More", "Thêm");
             let trigger = button_base(ui.t, ("question-more", i))
                 .track_focus(&q.more_focus)
-                .aria_label(more)
+                .aria_label(format!("{} {}, {more}", say("Question", "Câu hỏi"), i + 1))
                 .debug_selector(move || format!("question-more-{i}"))
                 .size(px(26.))
                 .justify_center()
@@ -334,7 +340,7 @@ impl Questions {
                 });
             };
             let toggle = modify.clone();
-            let menu = crate::ui::menu::choices(
+            let menu = crate::ui::menu::toggles(
                 format!("question-options-{i}"),
                 (trigger, &q.more_focus),
                 gpui::Anchor::TopRight,
@@ -347,7 +353,11 @@ impl Questions {
             if self.items.len() > 1 {
                 details = details.child(
                     action("question-remove", "×")
-                        .aria_label(say("Remove", "Xóa"))
+                        .aria_label(format!(
+                            "{} {}",
+                            say("Remove question", "Xóa câu hỏi"),
+                            i + 1
+                        ))
                         .opacity(0.)
                         .group_hover("question", |d| d.opacity(1.))
                         .focus_visible(|d| d.opacity(1.)),
@@ -365,6 +375,8 @@ impl Questions {
                             .flex_none()
                             .text_size(px(metrics::CAPTION))
                             .text_color(rgb(ui.t.muted))
+                            .mr(px(5.))
+                            .debug_selector(move || format!("question-optional-{i}"))
                             .child(say("optional", "tùy chọn")),
                     )
                 })

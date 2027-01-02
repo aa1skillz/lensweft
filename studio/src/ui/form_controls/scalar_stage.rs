@@ -194,8 +194,17 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                         .bg(rgb(t.panel)),
                 )
             };
+            // The last painted handle gets the drag when the two overlap.
+            let min = handle("min", *lo, left, *hi)?;
+            let max = handle("max", *hi, *lo, right)?;
+            let handles = if lo == hi && v < lo {
+                [max, min]
+            } else {
+                [min, max]
+            };
             let strip = div()
                 .id("limit-strip")
+                .debug_selector(|| "limit-strip".into())
                 .relative()
                 .h(px(28.))
                 .on_drag_move(move |e: &gpui::DragMoveEvent<BoundDrag>, _, c| {
@@ -274,8 +283,7 @@ pub(super) fn render(ui: &Instrument<'_, '_>) -> Option<AnyElement> {
                                 .h_full()
                                 .bg(rgb(t.accent)),
                         )
-                        .child(handle("min", *lo, left, *hi)?)
-                        .child(handle("max", *hi, *lo, right)?)
+                        .children(handles)
                         .child(
                             div()
                                 .absolute()

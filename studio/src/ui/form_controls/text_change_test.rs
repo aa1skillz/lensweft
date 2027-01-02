@@ -185,11 +185,9 @@ fn mounted_wave(app: &mut TestAppContext) {
         ("number.add", "ledger", "123456789012", "987654321012"),
         ("number.divide", "error", "85", "0"),
     ];
-    for (id, name, a, b) in cases
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, case)| (out.is_some() || i < 4 || case.1 == "ask").then_some(case))
-    {
+    for (id, name, a, b) in cases.into_iter().enumerate().filter_map(|(i, case)| {
+        (out.is_some() || i < 4 || matches!(case.1, "ask" | "clamp")).then_some(case)
+    }) {
         if std::env::var_os("LENSWEFT_W1_REVIEW").is_some()
             && !matches!(
                 name,
@@ -333,6 +331,9 @@ fn mounted_wave(app: &mut TestAppContext) {
                     settle(cx);
                 }
             }
+            let optional = cx.debug_bounds("question-optional-1").unwrap();
+            let more = cx.debug_bounds("question-more-1").unwrap();
+            assert!(more.left() - optional.right() >= px(8.));
             studio.read_with(cx,|s,c|{
                 let Phase::Bindings(form)=&s.picker.as_ref().unwrap().phase else {panic!()};
                 let schema:serde_json::Value=serde_json::from_str(form.rows[0].literal().unwrap().read(c).value()).unwrap();
@@ -372,6 +373,44 @@ fn mounted_wave(app: &mut TestAppContext) {
                         "segments {group:?}, data {button:?}"
                     );
                 }
+            }
+        }
+        if name == "clamp" && out.is_none() {
+            use gpui::MouseButton::Left;
+            for (value, key, edge) in [("0", "min", 0.97), ("200", "max", 0.03)] {
+                studio.update_in(cx, |s, w, c| {
+                    let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                        panic!()
+                    };
+                    for row in &f.rows {
+                        let text = match row.field.key {
+                            "value" => value,
+                            "min" | "max" => "100",
+                            _ => continue,
+                        };
+                        row.literal()
+                            .unwrap()
+                            .update(c, |i, c| i.restore_value(text, w, c));
+                    }
+                    c.notify();
+                });
+                settle(cx);
+                let track = cx.debug_bounds("limit-strip").unwrap();
+                let start = gpui::point(track.left() + track.size.width * edge, track.center().y);
+                cx.simulate_mouse_down(start, Left, Default::default());
+                for _ in 0..2 {
+                    cx.simulate_mouse_move(track.center(), Some(Left), Default::default());
+                    settle(cx);
+                }
+                cx.simulate_mouse_up(track.center(), Left, Default::default());
+                settle(cx);
+                studio.read_with(cx, |s, c| {
+                    let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                        panic!()
+                    };
+                    let row = f.rows.iter().find(|r| r.field.key == key).unwrap();
+                    assert_ne!(row.literal().unwrap().read(c).value(), "100", "{key}");
+                });
             }
         }
         if name == "both" && out.is_none() {
