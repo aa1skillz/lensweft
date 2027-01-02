@@ -310,13 +310,38 @@ fn mounted_wave(app: &mut TestAppContext) {
         } else if name == "if" {
             crate::studio::table_form::presses::choose_subject(&studio, cx, 2);
         } else if name == "ask" {
+            cx.simulate_accessibility_activation();
             settle(cx);
             for key in ["question-add-0", "question-kind-1", "question-more-1"] {
+                if key == "question-more-1" {
+                    cx.update(|w, _| {
+                        assert!(
+                            w.debug_a11y_tree_json()
+                                .unwrap()
+                                .contains("Question 2, answer type, Yes / No")
+                        )
+                    });
+                }
                 let bounds = cx.debug_bounds(key).unwrap();
                 cx.simulate_click(bounds.center(), Default::default());
                 settle(cx);
                 if key != "question-add-0" {
                     assert!(cx.debug_bounds("dropdown-menu").is_some());
+                    if key == "question-more-1" {
+                        let tree: serde_json::Value = cx.update(|w, _| {
+                            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap()
+                        });
+                        for label in ["Required", "Show key"] {
+                            let item = tree["nodes"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .map(|n| &n["aria"])
+                                .find(|a| a["label"] == label)
+                                .unwrap();
+                            assert_ne!(item["role"], "MenuItemRadio", "{label}");
+                        }
+                    }
                     cx.simulate_keystrokes(if key == "question-kind-1" {
                         "home down enter"
                     } else {

@@ -187,7 +187,10 @@ fn only_values_that_were_made_before_can_be_chosen(app: &mut TestAppContext) {
     click(cx, "saved-text-edit");
     assert_eq!(offered(cx), ["who", "count", "due", "note"]);
     let before = revision(&studio, cx);
-    for lost in ["never", "later", "maybe"] {
+    cx.simulate_accessibility_activation();
+    presses::press(cx, "compose-add-value");
+    choose(&studio, cx, part(1, Part::Column), 0);
+    for (lost, name) in [("never", "Never"), ("later", "Later"), ("maybe", "Maybe")] {
         studio.update(cx, |s, c| {
             let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
             form.compose_mut().unwrap().show_value(id(lost));
@@ -198,12 +201,27 @@ fn only_values_that_were_made_before_can_be_chosen(app: &mut TestAppContext) {
         click(cx, APPLY);
         let words = "No step before this one always makes this value. Choose another one.";
         assert_eq!(problem(&studio, cx), Some((Some(0), words)));
+        let tree: Value =
+            cx.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| &n["aria"])
+                .any(|a| a["role"] == "Alert"
+                    && a["label"].as_str().is_some_and(|line| line.contains(name))),
+            "{name}"
+        );
         assert_eq!(revision(&studio, cx), before);
     }
     choose(&studio, cx, part(0, Part::Column), 0);
     assert!(cx.debug_bounds("compose-problem").is_none());
     assert_eq!(presses::apply(&studio, cx), None);
-    assert_eq!(saved(&studio, cx).0, [Piece::Text(id("who"))]);
+    assert_eq!(
+        saved(&studio, cx).0,
+        [Piece::Text(id("who")), Piece::Text(id("who"))]
+    );
 }
 
 fn body_ids(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
