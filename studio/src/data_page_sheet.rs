@@ -1,0 +1,358 @@
+//! A read-only view of the current document and its retained run.
+use super::*;
+use crate::ui::{
+    parts::{Button, Density, Parts},
+    rows::RowsView,
+};
+use gpui_component::{
+    description_list::DescriptionList,
+    list::ListItem,
+    resizable::{h_resizable, resizable_panel},
+    tree::{TreeItem, TreeState, tree},
+};
+use view::say;
+
+pub(in crate::studio) struct Overview {
+    tree: Entity<TreeState>,
+    _watch: Subscription,
+    back: FocusHandle,
+    toggle: FocusHandle,
+    selected: Option<Id>,
+    rows: Option<RowsView>,
+    facts: Option<RowsView>,
+    caption: String,
+    showing_facts: bool,
+}
+
+fn sample_rows(cells: &Cells) -> Vec<&[String]> {
+    match cells {
+        Cells::Few { rows, .. } => rows.iter().take(SAMPLE).map(Vec::as_slice).collect(),
+        Cells::Result(report, index) => {
+            let Value::Table(table) = &report.outputs[*index].1 else {
+                return Vec::new();
+            };
+            table
+                .rows()
+                .iter()
+                .take(SAMPLE)
+                .map(|row| row.cells())
+                .collect()
+        }
+        Cells::Table(table) => table
+            .rows()
+            .iter()
+            .take(SAMPLE)
+            .map(|row| row.cells())
+            .collect(),
+    }
+}
+
+fn column_facts(cells: &Cells, locale: Locale) -> Cells {
+    let rows = sample_rows(cells);
+    let names = ["Column", "Type", "Empty", "Distinct"];
+    let names = if locale == Locale::En {
+        names
+    } else {
+        ["Cột", "Kiểu", "Trống", "Khác nhau"]
+    };
+    let rows = cells
+        .names()
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let values = rows.iter().filter_map(|row| row.get(i));
+            let empty = values.clone().filter(|value| value.is_empty()).count();
+            let distinct = values
+                .filter(|value| !value.is_empty())
+                .collect::<HashSet<_>>()
+                .len();
+            let kind = match cells {
+                Cells::Result(report, at) => match &report.outputs[*at].1 {
+                    Value::Table(table) => table.columns().nth(i).map(|c| c.ty),
+                    _ => None,
+                },
+                _ => None,
+            };
+            vec![
+                (*name).to_owned(),
+                kind.map_or("—", |ty| type_words(ty, locale)).to_owned(),
+                empty.to_string(),
+                distinct.to_string(),
+            ]
+        })
+        .collect();
+    Cells::Few {
+        names: names.map(str::to_owned).into(),
+        rows,
+    }
+}
+
+impl Studio {
+    pub(super) fn open_data_overview(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.variables.is_some() || self.saved_value_holds(w, c) {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let rows = listed(draft);
+        let selected = self
+            .data
+            .0
+            .as_ref()
+            .and_then(|p| p.chosen.clone())
+            .or_else(|| rows.first().map(|(_, v)| v.id.clone()));
+        let mut items = Vec::new();
+        for part in Part::ORDER {
+            let group = match part {
+                Part::Asked => say(self.locale, "Asks for", "Cần cung cấp"),
+                Part::Config => say(self.locale, "Saved values", "Giá trị lưu sẵn"),
+                Part::Variables => say(self.locale, "In this workflow", "Trong quy trình này"),
+                Part::Outputs => say(self.locale, "Gives back", "Trả về"),
+                Part::Unused => say(self.locale, "Not used", "Không dùng đến"),
+            };
+            let children: Vec<_> = rows
+                .iter()
+                .filter(|(p, _)| *p == part)
+                .map(|(_, v)| TreeItem::new(v.id.as_str().to_owned(), v.name.clone()))
+                .collect();
+            if !children.is_empty() {
+                items.push(
+                    TreeItem::new(format!("section/{part:?}"), group)
+                        .children(children)
+                        .expanded(true),
+                );
+            }
+        }
+        self.open_variables(w, c);
+        let Some(form) = &mut self.variables else {
+            return;
+        };
+        let tree = c.new(|c| TreeState::new(c).items(items));
+        let watch = c.observe_in(&tree, w, |s, tree, w, c| {
+            let Some(item) = tree.read(c).selected_item().filter(|i| !i.is_folder()) else {
+                return;
+            };
+            if let Ok(id) = Id::new(item.id.to_string()) {
+                s.inspect_data(id, w, c);
+            }
+        });
+        form.overview = Some(Overview {
+            tree: tree.clone(),
+            _watch: watch,
+            back: form.cancel.clone(),
+            toggle: c.focus_handle().tab_stop(true),
+            selected: None,
+            rows: None,
+            facts: None,
+            caption: String::new(),
+            showing_facts: false,
+        });
+        tree.update(c, |state, c| {
+            if let Some(id) = &selected {
+                let key: SharedString = id.as_str().to_owned().into();
+                state.reveal_item(&key, gpui::ScrollStrategy::Center, c);
+                state.set_selected_index(state.index_of(&key), c);
+            }
+            state.focus(w, c);
+        });
+        if let Some(id) = selected {
+            self.inspect_data(id, w, c);
+        }
+        c.notify();
+    }
+
+    fn inspect_data(&mut self, id: Id, w: &mut Window, c: &mut Context<Self>) {
+        if self
+            .variables
+            .as_ref()
+            .and_then(|f| f.overview.as_ref())
+            .is_none_or(|page| page.selected.as_ref() == Some(&id))
+        {
+            return;
+        }
+        let cells = self.kept_table(&id).and_then(|(report, at)| match at {
+            Some(at) => Some(Cells::Result(report, at)),
+            None => results::first_cells(&report, &id),
+        });
+        let locale = self.locale;
+        let note = self.about_the_last_run(&id);
+        let Some(page) = self.variables.as_mut().and_then(|f| f.overview.as_mut()) else {
+            return;
+        };
+        page.selected = Some(id);
+        page.showing_facts = false;
+        page.facts = None;
+        page.caption.clear();
+        page.rows = cells.map(|cells| {
+            let count = cells.count();
+            let cols = cells.names().len();
+            let sample = matches!(cells, Cells::Few { .. }) || count > SAMPLE;
+            let n = count.min(SAMPLE);
+            page.caption = match (locale, sample) {
+                (Locale::En, true) => format!("Sample · {n} rows · {cols} columns{note}"),
+                (Locale::Vi, true) => format!("Mẫu · {n} hàng · {cols} cột{note}"),
+                (Locale::En, false) => format!("{n} rows · {cols} columns{note}"),
+                (Locale::Vi, false) => format!("{n} hàng · {cols} cột{note}"),
+            };
+            page.facts = Some(RowsView::of(
+                column_facts(&cells, locale),
+                None,
+                locale,
+                w,
+                c,
+            ));
+            RowsView::of(cells, Some((0..n).collect()), locale, w, c)
+        });
+        c.notify();
+    }
+
+    pub(in crate::studio) fn overview_view(
+        &self,
+        page: &Overview,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let parts = Parts::new(theme, Density::Compact);
+        let back = parts
+            .button(
+                "data-back",
+                Button::Quiet,
+                say(locale, "Back to canvas", "Về sơ đồ"),
+                Some(Icon::Back),
+            )
+            .track_focus(&page.back)
+            .debug_selector(|| "data-back".into());
+        let vars = self
+            .document
+            .editable()
+            .map(|d| d.document().variables())
+            .unwrap_or_default();
+        let icons: HashMap<_, _> = vars
+            .iter()
+            .map(|v| (v.id.as_str().to_owned(), view::type_tile(v.ty)))
+            .collect();
+        let tree = tree(&page.tree, move |i, entry, on, _, _| {
+            let item = entry.item();
+            let label = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .pl(px(entry.depth() as f32 * 14.))
+                .when(entry.is_folder(), |row| {
+                    row.child(
+                        if entry.is_expanded() {
+                            Icon::Expanded
+                        } else {
+                            Icon::Collapsed
+                        }
+                        .glyph(theme.muted),
+                    )
+                })
+                .when_some(icons.get(item.id.as_ref()), |row, (icon, family)| {
+                    row.child(icon.glyph(theme.tone(*family).ink))
+                })
+                .child(div().truncate().child(item.label.clone()));
+            ListItem::new(("data-tree", i)).selected(on).child(label)
+        });
+        let side = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_2()
+            .bg(rgb(theme.panel))
+            .child(div().flex_1().min_h_0().child(tree))
+            .child(in_memory_run::pressed(back, cx, Self::close_variables));
+        let mut body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(rgb(theme.panel));
+        if let Some(v) = vars.iter().find(|v| Some(&v.id) == page.selected.as_ref()) {
+            let mut head = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(parts.heading(v.name.clone()));
+            if page.rows.is_some() {
+                let label = say(locale, "Column facts", "Thông tin cột");
+                let toggle = parts
+                    .button("data-facts", Button::Quiet, label, Some(Icon::Table))
+                    .track_focus(&page.toggle)
+                    .debug_selector(|| "data-facts".into())
+                    .aria_toggled(toggled(page.showing_facts))
+                    .when(page.showing_facts, |b| b.bg(rgb(theme.hover)));
+                head = head.child(in_memory_run::pressed(toggle, cx, |s, _, c| {
+                    if let Some(p) = s.variables.as_mut().and_then(|f| f.overview.as_mut()) {
+                        p.showing_facts = !p.showing_facts;
+                        c.notify();
+                    }
+                }));
+            }
+            body = body.child(head);
+            let grid = if page.showing_facts {
+                &page.facts
+            } else {
+                &page.rows
+            };
+            if let Some(grid) = grid {
+                body = body
+                    .child(parts.caption(page.caption.clone()))
+                    .child(div().flex_1().min_h_0().child(grid.view(&v.name, cx)));
+            } else {
+                let mut details = DescriptionList::new().columns(1).item(
+                    say(locale, "Type", "Kiểu"),
+                    type_words(v.ty, locale),
+                    1,
+                );
+                let report = self.last_run().map(|(r, _)| r);
+                if let Some((_, Value::Record(fields))) = report
+                    .as_ref()
+                    .and_then(|r| r.outputs.iter().find(|(id, _)| id == &v.id))
+                {
+                    for (name, value) in fields {
+                        details = details.item(*name, results::shown_text(value, locale), 1);
+                    }
+                } else if let Some(value) = self.data_last_value(&v.id) {
+                    details = details.item(say(locale, "Last value", "Giá trị gần nhất"), value, 1);
+                }
+                body = body.child(div().id("data-fields").overflow_y_scroll().child(details));
+            }
+        } else {
+            body = body.child(parts.heading(say(locale, "No data yet", "Chưa có dữ liệu")));
+        }
+        div()
+            .id("data-overview")
+            .debug_selector(|| "data-overview".into())
+            .size_full()
+            .occlude()
+            .role(Role::Dialog)
+            .aria_label(locale.label(TITLE))
+            .key_context(ui::KIT_SURFACE)
+            .bg(rgb(theme.workspace))
+            .text_color(rgb(theme.ink))
+            .p_2()
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                if e.keystroke.key == "escape" {
+                    c.stop_propagation();
+                    s.close_variables(w, c);
+                }
+            }))
+            .child(
+                h_resizable("data-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(282.))
+                            .size_range(px(164.)..px(480.))
+                            .child(side),
+                    )
+                    .child(resizable_panel().child(body)),
+            )
+    }
+}

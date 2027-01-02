@@ -206,17 +206,30 @@ impl Studio {
             .tooltip(commands::tip(theme, words))
             .flex_none()
             .track_focus(&page.manage);
+        let title = say(locale, "Data page", "Trang dữ liệu");
+        let explore = parts
+            .button("data-explore", Button::Quiet, title, Some(Icon::Table))
+            .debug_selector(|| "data-explore".into())
+            .track_focus(&page.overview);
         div()
             .flex()
             .flex_none()
-            .px_3()
+            .px_2()
+            .justify_between()
+            .flex_wrap()
             .py_2()
             .when(page.naming.is_none(), |actions| {
-                actions.child(in_memory_run::pressed(manage, cx, |s, w, c| {
-                    if !s.saved_value_holds(w, c) {
-                        s.open_variables(w, c);
-                    }
-                }))
+                actions
+                    .child(in_memory_run::pressed(
+                        explore,
+                        cx,
+                        Self::open_data_overview,
+                    ))
+                    .child(in_memory_run::pressed(manage, cx, |s, w, c| {
+                        if !s.saved_value_holds(w, c) {
+                            s.open_variables(w, c);
+                        }
+                    }))
             })
     }
 
@@ -1039,7 +1052,7 @@ impl Studio {
     }
 
     /// What to know about the run that this is from.
-    fn about_the_last_run(&self, id: &Id) -> String {
+    pub(super) fn about_the_last_run(&self, id: &Id) -> String {
         let locale = self.locale;
         let mut words = String::new();
         words += match self.result_round(id) {

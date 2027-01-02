@@ -314,6 +314,7 @@ struct PickerColumnsReturn {
 }
 
 pub(super) struct Variables {
+    pub(super) overview: Option<super::data_page::Overview>,
     format_record_review: Option<FormatRecordReview>,
     picker_columns_return: Option<PickerColumnsReturn>,
     session: Rc<()>,
@@ -533,6 +534,7 @@ impl Studio {
             .unwrap_or_else(|| self.focus.clone());
         window.focus(&name.focus_handle(cx), cx);
         self.variables = Some(Variables {
+            overview: None,
             format_record_review: None,
             picker_columns_return: None,
             session: Rc::clone(&self.document_session),
@@ -2801,6 +2803,9 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
+        if let Some(page) = &form.overview {
+            return self.overview_view(page, theme, cx).into_any_element();
+        }
         if let Some(schema) = &form.schema_columns {
             return self
                 .schema_columns_view(schema, theme, cx)

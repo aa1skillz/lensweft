@@ -72,24 +72,7 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
         w.focus(&s.focus, c);
     });
     settle(cx);
-    let capture = |_name: &str, cx: &mut VisualTestContext| {
-        cx.simulate_mouse_move(point(px(30.), px(30.)), None, Default::default());
-        for dark in [false, true] {
-            studio.update(cx, |s, c| {
-                s.apply_theme(dark, c);
-                c.notify();
-            });
-            settle(cx);
-            #[cfg(target_os = "linux")]
-            if let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") {
-                let suffix = if dark { "dark" } else { "light" };
-                cx.update(|w, _| w.render_to_image())
-                    .unwrap()
-                    .save(std::path::PathBuf::from(dir).join(format!("{_name}-{suffix}.png")))
-                    .unwrap();
-            }
-        }
-    };
+    let capture = |name: &str, cx: &mut VisualTestContext| capture_data(&studio, name, cx);
     click(cx, "data-tab");
     capture("before-run", cx);
     click(cx, "data-add-input");
@@ -161,6 +144,13 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     keys(cx, "ctrl-a backspace");
     look_at(cx, "data-item-orders");
     capture("chosen", cx);
+    click(cx, "data-explore");
+    assert!(cx.debug_bounds("data-overview").is_some());
+    capture("page", cx);
+    click(cx, "data-facts");
+    capture("facts", cx);
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-overview").is_none());
     assert!(says(cx, "12 rows"));
     assert!(says(cx, "6 rows"));
     assert!(cx.debug_bounds("data-from-0").is_some());
@@ -187,4 +177,42 @@ fn data_panel_after_filtering_orders(app: &mut TestAppContext) {
     keys(cx, "enter");
     assert!(studio.read_with(cx, |s, _| s.last_run_is_old()));
     capture("changed", cx);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn capture_data(_: &Entity<Studio>, _: &str, _: &mut VisualTestContext) {}
+#[cfg(target_os = "linux")]
+pub(super) fn capture_data(studio: &Entity<Studio>, name: &str, cx: &mut VisualTestContext) {
+    let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") else {
+        return;
+    };
+    let previous = studio.read_with(cx, |s, _| (s.locale, s.theme().ink));
+    for (locale, lang) in [(Locale::En, "en"), (Locale::Vi, "vi")] {
+        for dark in [false, true] {
+            for (width, height) in [(1366, 720), (1920, 1080)] {
+                cx.simulate_resize(size(px(width as f32), px(height as f32)));
+                studio.update(cx, |s, c| {
+                    s.locale = locale;
+                    s.apply_theme(dark, c);
+                    c.notify();
+                });
+                settle(cx);
+                let suffix = if dark { "dark" } else { "light" };
+                cx.update(|w, _| w.render_to_image())
+                    .unwrap()
+                    .save(
+                        std::path::PathBuf::from(&dir)
+                            .join(format!("{name}-{lang}-{suffix}-{width}.png")),
+                    )
+                    .unwrap();
+            }
+        }
+    }
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    studio.update(cx, |s, c| {
+        s.locale = previous.0;
+        s.apply_theme(previous.1 == Theme::DARK.ink, c);
+        c.notify();
+    });
+    settle(cx);
 }

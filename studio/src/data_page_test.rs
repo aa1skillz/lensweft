@@ -2080,7 +2080,14 @@ mod frame;
 
 #[gpui::test]
 fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
     let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+
     studio.update(cx, |s, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
         c.notify();
@@ -2106,6 +2113,7 @@ fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContex
     cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
     settle(cx);
     assert_eq!(snapshot(cx), original);
+    frame::capture_data(&studio, "drag", cx);
     cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
     settle(cx);
     studio.read_with(cx, |s, _| {
@@ -2129,7 +2137,14 @@ fn data_page_drop_checks_the_saved_step_and_commits_once(app: &mut TestAppContex
 
 #[gpui::test]
 fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppContext) {
+    #[cfg(target_os = "linux")]
+    let mut renderer = crate::ui::form_controls::field::gallery::renderer(app);
     let (studio, cx) = mount(app, (1440., 900.));
+    #[cfg(target_os = "linux")]
+    if let Some(head) = &mut renderer {
+        head.simulate_window_scale_factor_change(cx.update(|w, _| w.window_handle()), 1.);
+    }
+
     for count in [60, 1000] {
         let variables: Vec<_> = (0..count)
             .map(|i| {
@@ -2158,6 +2173,9 @@ fn data_page_virtual_scroll_keeps_the_last_input_reachable(app: &mut TestAppCont
         let last: &'static str = format!("data-item-v{}", count - 1).leak();
         assert!(cx.debug_bounds("data-item-v0").is_some());
         assert!(cx.debug_bounds(last).is_none());
+        if count == 60 {
+            frame::capture_data(&studio, "sixty", cx);
+        }
         if let Some(dir) = std::env::var_os("LENSWEFT_DATA_GALLERY") {
             let mut times = vec![];
             for _ in 0..40 {

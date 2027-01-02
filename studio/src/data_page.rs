@@ -18,6 +18,9 @@ use std::sync::Arc;
 
 #[path = "data_page_drop.rs"]
 mod drop_value;
+#[path = "data_page_sheet.rs"]
+mod sheet;
+pub(super) use sheet::Overview;
 #[path = "data_lit.rs"]
 mod lit;
 #[path = "data_name.rs"]
@@ -319,6 +322,7 @@ struct Page {
     unused_head: FocusHandle,
     new: FocusHandle,
     manage: FocusHandle,
+    overview: FocusHandle,
     add_ports: [FocusHandle; 2],
     delete_port: FocusHandle,
     port_form: Option<ports::AddPort>,
@@ -624,6 +628,7 @@ impl Studio {
             unused_head: stop(),
             new: stop(),
             manage: stop(),
+            overview: stop(),
             add_ports: [stop(), stop()],
             delete_port: stop(),
             port_form: bookmark.as_mut().and_then(|b| b.port_form.take()),
