@@ -1280,7 +1280,15 @@ impl Differences {
     }
 
     pub(super) fn title(&self, locale: Locale, cx: &App) -> String {
-        let facts = &self.table.read(cx).delegate().facts;
+        let grid = self.table.read(cx).delegate();
+        let facts = &grid.facts;
+        if let Some((kind, _)) = &grid.only {
+            let name = facts.state_words(*kind, locale);
+            return format!(
+                "{name} · {}",
+                results::row_words(grid.rows_count(cx), locale)
+            );
+        }
         let [a, b] = &facts.tables;
         let total = facts.counts[..3].iter().sum::<usize>();
         let n = locale.quantity(total);
@@ -1293,13 +1301,18 @@ impl Differences {
 
     /// Which two tables, and what makes two rows a pair.
     pub(super) fn caption(&self, locale: Locale, cx: &App) -> String {
-        let facts = &self.table.read(cx).delegate().facts;
+        let grid = self.table.read(cx).delegate();
+        let facts = &grid.facts;
         let [first, second] = &facts.tables;
         let keys: Vec<_> = facts.keys.iter().map(|(_, name)| name.as_str()).collect();
         let keys = keys.join(", ");
-        match locale {
+        let caption = match locale {
             Locale::En => format!("{first} and {second}, matched by {keys}"),
             Locale::Vi => format!("{first} và {second}, ghép theo {keys}"),
+        };
+        match &grid.only {
+            Some((kind, _)) => format!("{}, {caption}", facts.state_words(*kind, locale)),
+            None => caption,
         }
     }
 

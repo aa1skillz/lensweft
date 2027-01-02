@@ -1177,11 +1177,15 @@ impl Studio {
             let row = button_base(theme, selector.clone())
                 .debug_selector(move || selector.to_string())
                 .role(Role::ListItem)
-                .aria_label(if name == caption {
-                    name
-                } else {
-                    format!("{name}, {caption}")
-                })
+                .aria_label(
+                    if on
+                        && let Some(view) = results.view_caption(self.plain_comparison, locale, cx)
+                    {
+                        view
+                    } else {
+                        format!("{name}, {caption}")
+                    },
+                )
                 .aria_selected(on)
                 .when(narrow_output, |row| {
                     row.tooltip(rail::status_tip(theme, &name))

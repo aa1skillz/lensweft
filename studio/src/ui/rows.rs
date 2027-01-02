@@ -846,6 +846,28 @@ mod tests {
     #[test]
     fn distinct_plain_numbers_remain_distinct_in_both_languages() {
         for locale in [Locale::En, Locale::Vi] {
+            for decimals in [false, true] {
+                let rows = (-2000..=2000)
+                    .map(|n: i32| {
+                        let value = if decimals && n % 2 != 0 {
+                            format!("{:.3}", f64::from(n) / 1000.)
+                        } else {
+                            n.to_string()
+                        };
+                        vec![value]
+                    })
+                    .collect();
+                let cells = Cells::Few {
+                    names: vec!["Amount".into()],
+                    rows,
+                };
+                let mut grid = Grid::new(cells, None, locale);
+                grid.counts = vec![grid.cells.whole_column(0)];
+                let distinct: std::collections::HashSet<_> = (0..grid.cells.count())
+                    .map(|row| grid.shown(row, 0))
+                    .collect();
+                assert_eq!(distinct.len(), grid.cells.count());
+            }
             for other in ["1.250", "1,250", "1251", "code", "-1.250", "1 250"] {
                 let cells = Cells::Few {
                     names: vec!["Amount".into()],
