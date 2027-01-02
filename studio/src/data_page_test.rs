@@ -2243,3 +2243,108 @@ fn start_note_drag(cx: &mut VisualTestContext) -> Point<Pixels> {
     settle(cx);
     target
 }
+
+#[gpui::test]
+fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(
+        &studio,
+        cx,
+        vec![(
+            "orders",
+            table("Password,Mật khẩu,City\ncanary,private,Paris\n"),
+        )],
+    );
+    click(cx, "data-tab");
+    look_at(cx, "data-item-orders");
+    let cells = studio.read_with(cx, |s, _| {
+        s.first_data_row(&id("orders"), 3)
+            .into_iter()
+            .map(|sample| sample.value.unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["Hidden", "Hidden", "Paris"]);
+    click(cx, "data-explore");
+    assert!(!says(cx, "canary") && !says(cx, "private"));
+}
+
+#[gpui::test]
+fn data_lost_worker_marks_retained_result(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("footer", Value::Text("Old".into()))]);
+    studio.update(cx, |s, c| {
+        s.run_left = Some(s.run_ended().unwrap() + Duration::from_secs(1));
+        c.notify();
+    });
+    click(cx, "data-tab");
+    look_at(cx, "data-item-footer");
+    assert!(says(cx, "outcome unknown"));
+}
+
+#[gpui::test]
+fn data_large_text_preview_is_bounded(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(
+        &studio,
+        cx,
+        vec![("footer", Value::Text("x".repeat(5_000_000)))],
+    );
+    let start = std::time::Instant::now();
+    let len = studio.read_with(cx, |s, _| s.data_last_value(&id("footer")).unwrap().len());
+    eprintln!("5 MB preview {:?}, {len} bytes", start.elapsed());
+    assert!(len < 4096);
+}
+
+#[gpui::test]
+fn data_grid_retains_all_rows(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let count = 100_000;
+    run(
+        &studio,
+        cx,
+        vec![("orders", table(&format!("Code\n{}", "A\n".repeat(count))))],
+    );
+    click(cx, "data-tab");
+    look_at(cx, "data-item-orders");
+    let start = std::time::Instant::now();
+    click(cx, "data-explore");
+    eprintln!("100k mounted grid {:?}", start.elapsed());
+    assert_eq!(
+        studio.read_with(cx, |s, c| s
+            .variables
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .visible_count(c)),
+        count
+    );
+}
+
+#[gpui::test]
+fn data_enter_inspects_without_edit(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "data-tab");
+    studio.update_in(cx, |s, w, c| s.focus_data_item(&id("note"), w, c));
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        0
+    );
+    assert!(cx.debug_bounds("data-detail").is_some());
+}

@@ -20,7 +20,7 @@ pub(in crate::studio) struct Overview {
     toggle: FocusHandle,
     selected: Option<Id>,
     steps: Vec<(Id, String, FocusHandle)>,
-    rows: Option<RowsView>,
+    pub(super) rows: Option<RowsView>,
     facts: Option<RowsView>,
     caption: String,
     showing_facts: bool,

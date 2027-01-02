@@ -43,10 +43,10 @@ enum StepRole {
     Match,
 }
 
-struct Sample {
+pub(super) struct Sample {
     name: String,
     ty: Scalar,
-    value: Option<String>,
+    pub(super) value: Option<String>,
 }
 
 impl Reading {
@@ -656,7 +656,7 @@ impl Studio {
     }
 
     /// A bounded preview of the table the selected step reads. Never reopen its file.
-    fn first_data_row(&self, id: &Id, limit: usize) -> Vec<Sample> {
+    pub(super) fn first_data_row(&self, id: &Id, limit: usize) -> Vec<Sample> {
         let Some((report, at)) = self.kept_table(id) else {
             return Vec::new();
         };
