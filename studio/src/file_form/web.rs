@@ -273,7 +273,10 @@ impl BindingForm {
                     raw.strip_prefix("https://").and_then(|s| s.split_once('/'))
                 else {
                     self.focus_refused_row(0, window, cx);
-                    return Err(locale.label(BAD_HOST));
+                    return Err(locale.label(Msg::Source(
+                        "Enter a full address, such as https://orders.example/v1/orders.",
+                        "Nhập địa chỉ đầy đủ, ví dụ https://orders.example/v1/orders.",
+                    )));
                 };
                 let text = if row.field.key == "host" {
                     host.to_owned()

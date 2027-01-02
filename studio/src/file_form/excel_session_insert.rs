@@ -323,6 +323,7 @@ pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<(String
             .child(text)
     };
     let mut map = div()
+        .id("excel-range-map")
         .debug_selector(|| "excel-range-map".into())
         .role(Role::Group)
         .aria_label(format!("{title}, {size}"))
@@ -375,7 +376,7 @@ pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<(String
                 })),
         );
     }
-    Some((size, map))
+    Some((size, div().flex_none().child(map)))
 }
 
 #[test]

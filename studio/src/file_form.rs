@@ -9429,7 +9429,18 @@ impl Studio {
                 && let Some(input) = row.literal()
             {
                 if row.field.key == "host" && form.one_address() {
-                    body = body.child(div().flex_none().child(input.clone()).children(problem(i)));
+                    let full = input.read(cx).value();
+                    body = body.child(
+                        div()
+                            .id("http-address")
+                            .flex_none()
+                            .child(input.clone())
+                            .children(problem(i))
+                            .when(
+                                !full.is_empty() && !input.focus_handle(cx).is_focused(window),
+                                |e| e.tooltip(super::commands::tip(theme, full)),
+                            ),
+                    );
                     continue;
                 }
                 if row.field.key == "timeout" {

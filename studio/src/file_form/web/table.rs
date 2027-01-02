@@ -715,6 +715,9 @@ mod tests {
                         p.sample.update(c, |i, c| {
                             i.restore_value(r#"[{"record":{"access_token":"hidden"}}]"#, w, c);
                             assert_eq!(i.value(), r#"[{"record":{"access_token":"Hidden"}}]"#);
+                        });
+                        assert_eq!(p.options(c).columns[0].0, "/record/access_token");
+                        p.sample.update(c, |i, c| {
                             i.restore_value(
                                 r#"[{"order":1001,"customer":"An Le","amount":420}]"#,
                                 w,
