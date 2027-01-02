@@ -153,6 +153,9 @@ impl InlineRefusal {
                     let Some(inline) = &form.inline_refusal else {
                         return;
                     };
+                    if form.entry.excel_session_insert() {
+                        cx.notify();
+                    }
                     let Some((index, reason)) = inline.refused.get() else {
                         return;
                     };

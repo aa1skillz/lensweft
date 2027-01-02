@@ -61,7 +61,12 @@ impl Studio {
             .left(bounds.left())
             .top(bounds.top())
             .w(bounds.size.width)
-            .h(bounds.size.height)
+            .h(match form.script() {
+                Some(script) if !compact && !script.is_javascript() && !script.asked => {
+                    bounds.size.height.min(px(script.python_height(cx)))
+                }
+                _ => bounds.size.height,
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -738,7 +743,21 @@ impl Studio {
         let state = full.map_or(State::Rest, State::Disabled);
         let button = Parts::new(self.theme(), Density::Compact)
             .state(state)
-            .button(id, Button::Quiet, words, Some(Icon::Plus))
+            .button(
+                id,
+                if id.starts_with("script-add-")
+                    && self
+                        .table_form()
+                        .and_then(TableForm::script)
+                        .is_some_and(|s| !s.is_javascript())
+                {
+                    Button::Icon
+                } else {
+                    Button::Quiet
+                },
+                words,
+                Some(Icon::Plus),
+            )
             .debug_selector(move || id.into())
             .track_focus(focus)
             .when(full.is_none(), |button| {
@@ -899,7 +918,29 @@ impl Studio {
             choices.label.clone(),
             choices.words.clone(),
         );
-        let field = if whole {
+        let python = form.script().filter(|s| !s.is_javascript());
+        let field = if let (Some(script), Open::Rule(key, Part::Column)) = (python, choices.place) {
+            parts
+                .row(id, label, true)
+                .px_0()
+                .gap_1()
+                .aria_expanded(open)
+                .aria_value(words.clone())
+                .child(file_form::field_anatomy::held(
+                    words,
+                    script.input_kind(key),
+                    parts.theme,
+                ))
+                .child(Icon::Expanded.glyph(parts.theme.muted))
+        } else if python.is_some() && matches!(choices.place, Open::Rule(_, Part::Reading)) {
+            parts
+                .choice_field(id, label, words, open)
+                .border_0()
+                .px_1()
+                .gap_1()
+                .text_size(px(12.))
+                .bg(rgb(parts.theme.panel))
+        } else if whole {
             parts.whole_choice_field(id, label, words, open)
         } else {
             parts.choice_field(id, label, words, open)

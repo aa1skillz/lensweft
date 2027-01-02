@@ -3467,6 +3467,9 @@ impl BindingForm {
 
     /// What takes the keyboard in one row, in its order.
     fn row_controls(&self, index: usize, row: &Row, cx: &App) -> Vec<FocusHandle> {
+        if self.one_address() && row.field.key == "path" {
+            return vec![];
+        }
         if index == 0
             && let Some(q) = &self.questions
             && q.active(cx)
@@ -7828,6 +7831,19 @@ impl Studio {
                 }
             }
         }
+        form.prepare_address(locale, window, cx);
+        if one_field::lists() && form.entry.excel_session_insert() {
+            for r in &form.rows {
+                let ink = match ExcelSessionRow::for_field(form.entry, r.field) {
+                    Some(ExcelSessionRow::Sheet) => crate::input::StageInk::Plain,
+                    Some(ExcelSessionRow::Range) => crate::input::StageInk::PageName,
+                    _ => continue,
+                };
+                if let Some(input) = r.literal() {
+                    input.update(cx, |i, _| i.stage_ink(ink));
+                }
+            }
+        }
         form.watch_for_data(window, cx);
         if one_field::lists() && !batch && browser_target::page_form(entry) {
             browser_target::prepare(&mut form, locale, window, cx);
@@ -9399,6 +9415,143 @@ impl Studio {
                 true => self.offered(form, i, locale),
                 false => Vec::new(),
             };
+            let say = |en, vi| locale.label(Msg::Source(en, vi));
+            let problem = |index| {
+                refusal.filter(|&(at, _)| at == index).map(|(_, reason)| {
+                    inline_configuration_refusal::field_refusal(index, reason, theme)
+                })
+            };
+            if form.one_address() && row.field.key == "path" {
+                body = body.child(div().hidden());
+                continue;
+            }
+            if form.entry.http_get()
+                && let Some(input) = row.literal()
+            {
+                if row.field.key == "host" && form.one_address() {
+                    body = body.child(div().flex_none().child(input.clone()).children(problem(i)));
+                    continue;
+                }
+                if row.field.key == "timeout" {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().child(say("Give up after", "Dừng sau")))
+                            .child(div().w(px(48.)).child(input.clone()))
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.muted))
+                                    .child(say("seconds", "giây")),
+                            )
+                            .children(problem(i)),
+                    );
+                    continue;
+                }
+            }
+            if lists && form.entry.id == crate::catalog::EXCEL_SESSION_READ_RANGE_ID {
+                match ExcelSessionRow::for_field(form.entry, row.field) {
+                    Some(ExcelSessionRow::ReadSession)
+                        if !offered.is_empty() && form.rows[1].literal().is_some() =>
+                    {
+                        let label = say("In", "Trong");
+                        let selected = row.selected();
+                        let words = selected
+                            .map_or(say("Choose workbook", "Chọn sổ Excel"), |(_, name)| {
+                                name.as_str()
+                            })
+                            .to_owned();
+                        let trigger = button_base(theme, ("excel-window", i))
+                            .debug_selector(|| "excel-session-read-range-session".into())
+                            .track_focus(&row.focus)
+                            .aria_label(format!("{label} {words}"))
+                            .border_0()
+                            .px_0()
+                            .gap_1()
+                            .w_full()
+                            .child(field_anatomy::held(
+                                words,
+                                selected.map(|_| Scalar::ExcelSession),
+                                theme,
+                            ))
+                            .child(Icon::Expanded.glyph(theme.muted));
+                        let menu = self.field_list(form, i, trigger, offered, cx);
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(label)
+                                        .child(div().flex_1().min_w_0().child(menu))
+                                        .child(say("Sheet", "Trang"))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .debug_selector(|| {
+                                                    "excel-session-read-range-sheet".into()
+                                                })
+                                                .children(form.rows[1].literal().cloned()),
+                                        ),
+                                )
+                                .children(problem(i))
+                                .children(problem(1)),
+                        );
+                        continue;
+                    }
+                    Some(ExcelSessionRow::Sheet)
+                        if !self.offered(form, 0, locale).is_empty() && row.literal().is_some() =>
+                    {
+                        body = body.child(div().hidden());
+                        continue;
+                    }
+                    Some(ExcelSessionRow::Range) if row.literal().is_some() => {
+                        let input = row.literal().unwrap();
+                        let map =
+                            excel_session_insert::range_map(input.read(cx).value(), locale, theme);
+                        let size = map.as_ref().map(|(size, _)| {
+                            div()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(size.clone())
+                        });
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .debug_selector(|| {
+                                                    "excel-session-read-range-range".into()
+                                                })
+                                                .child(input.clone()),
+                                        )
+                                        .children(size),
+                                )
+                                .children(map.map(|(_, map)| map))
+                                .children(problem(i)),
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let small = lists && row.is_typed();
             let mut data_button = None;
             if let Some(connection) = &row.web_connection {
@@ -10741,11 +10894,10 @@ impl Studio {
             if excel_row == Some(ExcelSessionRow::Range)
                 && let Some(input) = row.literal()
             {
-                line = line.children(excel_session_insert::range_map(
-                    input.read(cx).value(),
-                    locale,
-                    theme,
-                ));
+                line = line.children(
+                    excel_session_insert::range_map(input.read(cx).value(), locale, theme)
+                        .map(|(_, map)| map),
+                );
             }
             body = if let Some((_, reason)) = current_refusal {
                 body.child(

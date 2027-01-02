@@ -380,6 +380,8 @@ impl CodeDraft {
     ) -> gpui::Div {
         let input = match &self.0 {
             Buffer::Code(language, state) => Editor::new(state)
+                .appearance(*language != Language::Python)
+                .bordered(*language != Language::Python)
                 .aria_label(language.label())
                 .with_size(px(height))
                 .h(relative(1.))

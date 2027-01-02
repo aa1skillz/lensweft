@@ -192,6 +192,51 @@ pub(super) fn configure(
 }
 
 impl BindingForm {
+    pub(super) fn one_address(&self) -> bool {
+        self.entry.http_get()
+            && self
+                .rows
+                .iter()
+                .any(|r| r.field.key == "path" && r.choices.is_empty() && r.literal().is_some())
+    }
+
+    pub(super) fn prepare_address(&self, locale: Locale, w: &mut Window, cx: &mut Context<Studio>) {
+        if !self.entry.http_get() {
+            return;
+        }
+        let path = self
+            .rows
+            .iter()
+            .find(|r| r.field.key == "path")
+            .and_then(Row::literal);
+        for row in &self.rows {
+            let Some(input) = row.literal() else { continue };
+            if row.field.key == "host" && self.one_address() {
+                let host = input.read(cx).value();
+                let address = format!("https://{host}{}", path.map_or("", |p| p.read(cx).value()));
+                let saved = !host.is_empty();
+                input.update(cx, |i, c| {
+                    if saved {
+                        i.restore_value(&address, w, c);
+                    }
+                    i.stage_ink(crate::input::StageInk::WebAddress);
+                    i.say(
+                        locale.label(Msg::Source("Address", "Địa chỉ")),
+                        "https://orders.example/v1/orders",
+                    );
+                });
+            } else if row.field.key == "timeout" {
+                input.update(cx, |i, _| {
+                    i.stage_ink(crate::input::StageInk::Plain);
+                    i.say(
+                        locale.label(Msg::Source("Give up after (seconds)", "Dừng sau (giây)")),
+                        "30",
+                    );
+                });
+            }
+        }
+    }
+
     pub(super) fn apply_http(
         &self,
         draft: &mut Draft,
@@ -221,16 +266,35 @@ impl BindingForm {
             .ok_or(stale)?;
         let mut bindings = Bindings::default();
         for (index, row) in self.rows.iter().enumerate() {
-            let change = self
-                .checked_change(index, locale, window, cx)
-                .map_err(|err| match row.field.key {
-                    "host" => locale.label(BAD_HOST),
-                    "path" => locale.label(BAD_PATH),
-                    "timeout" => locale.label(BAD_TIMEOUT),
-                    _ => err,
-                })?;
+            let joined = self.one_address() && matches!(row.field.key, "host" | "path");
+            let change = if joined {
+                let raw = server.literal().ok_or(stale)?.read(cx).value().trim();
+                let Some((host, path)) =
+                    raw.strip_prefix("https://").and_then(|s| s.split_once('/'))
+                else {
+                    self.focus_refused_row(0, window, cx);
+                    return Err(locale.label(BAD_HOST));
+                };
+                let text = if row.field.key == "host" {
+                    host.to_owned()
+                } else {
+                    format!("/{path}")
+                };
+                Change::Input {
+                    key: row.field.key.into(),
+                    value: Some(Input::Text(text)),
+                }
+            } else {
+                self.checked_change(index, locale, window, cx)
+                    .map_err(|err| match row.field.key {
+                        "host" => locale.label(BAD_HOST),
+                        "path" => locale.label(BAD_PATH),
+                        "timeout" => locale.label(BAD_TIMEOUT),
+                        _ => err,
+                    })?
+            };
             let validate = |message, window: &mut Window, cx: &mut Context<Studio>| {
-                self.focus_refused_row(index, window, cx);
+                self.focus_refused_row(if joined { 0 } else { index }, window, cx);
                 locale.label(message)
             };
             match change {
@@ -350,25 +414,30 @@ impl Studio {
     ) -> AnyElement {
         use crate::ui::parts::{Button, Density, Parts};
         let parts = Parts::new(theme, Density::Comfortable);
-        let title = form_label(
-            crate::catalog::registered_entry(
-                lensweft_catalog::HTTP_REQUEST_ID,
-                lensweft_catalog::HTTP_GET_VERSION,
-            )
-            .expect("HTTP GET registered"),
-            row.field,
-            self.locale,
-        );
-        let caption = field.label(row.index, self.locale);
+        let title = self
+            .locale
+            .label(Msg::Source("Sign in with", "Đăng nhập bằng"));
+        let caption = if row.index == 0 {
+            self.locale
+                .label(Msg::Source("Nobody", "Không ai"))
+                .to_owned()
+        } else {
+            field.label(row.index, self.locale).to_string()
+        };
         let choose = row.focus.clone();
         let choose_click = choose.clone();
         let mut controls = div().flex().flex_wrap().gap_2().items_center().child(
             parts
-                .choice_field("http-connection-choice", title, caption, false)
+                .row("http-connection-choice", format!("{title} {caption}"), true)
+                .px_0()
                 .flex_1()
-                .min_w(px(112.))
-                .bg(rgb(theme.panel))
-                .border_0()
+                .child(div().flex_1().child(title))
+                .child(if row.index == 0 {
+                    div().text_color(rgb(theme.muted)).child(caption)
+                } else {
+                    field_anatomy::held(caption, Some(Scalar::BrowserSession), theme)
+                })
+                .child(Icon::Expanded.glyph(theme.muted))
                 .track_focus(&choose)
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
@@ -400,7 +469,6 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_1()
-            .child(title)
             .child(controls)
             .when_some(self.web_catalog.status(), |view, msg| {
                 view.child(parts.caption(self.locale.label(msg)))
@@ -519,9 +587,7 @@ mod tests {
             });
         };
         focus(0, true, test);
-        test.simulate_input("orders.example.invalid");
-        focus(1, true, test);
-        test.simulate_input("/orders?limit=20");
+        test.simulate_input("https://orders.example.invalid/orders?limit=20");
         focus(3, true, test);
         test.simulate_input("45");
         // The value that is there already is one press from the new one.
@@ -556,9 +622,9 @@ mod tests {
             let restore = s.focus.clone();
             s.edit_every_field(entry, restore, w, cx);
         });
-        focus(1, true, test);
+        focus(0, true, test);
         test.simulate_keystrokes("ctrl-a");
-        test.simulate_input("/orders?limit=50");
+        test.simulate_input("https://orders.example.invalid/orders?limit=50");
         studio.update_in(test, |s, w, cx| {
             s.submit(w, cx);
             assert!(s.no_open_form(), "{:?}", s.picker.as_ref().map(|p| p.error));

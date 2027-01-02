@@ -110,7 +110,7 @@ pub struct TextInput {
     path_focus: Option<[gpui::Subscription; 2]>,
     /// A file: its name stands first while nobody types here.
     names_file: bool,
-    accept_edit: Option<fn(&str) -> bool>,
+    accept_edit: Option<fn(&str) -> Option<String>>,
     refused_edit: bool,
     selected_range: Range<usize>,
     typed_brace: Option<Range<usize>>,
@@ -236,7 +236,7 @@ impl TextInput {
     }
 
     /// Start with a value beside a placeholder that says how to type one.
-    pub(crate) fn guarded(mut self, check: fn(&str) -> bool) -> Self {
+    pub(crate) fn guarded(mut self, check: fn(&str) -> Option<String>) -> Self {
         self.accept_edit = Some(check);
         self
     }
@@ -245,7 +245,13 @@ impl TextInput {
         self.refused_edit
     }
 
-    fn accepts(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> bool {
+    fn accepts(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(check) = self.accept_edit else {
             return true;
         };
@@ -255,11 +261,26 @@ impl TextInput {
             &self.content[range.end..],
         ]
         .concat();
-        self.refused_edit = !check(&next);
-        if self.refused_edit {
+        let safe = check(&next);
+        self.refused_edit = safe.is_none();
+        let Some(safe) = safe else {
             cx.notify();
+            return false;
+        };
+        if safe == next {
+            return true;
         }
-        !self.refused_edit
+        // Install only the sanitized document. The proposed bytes never
+        // reach the rendered text, selection, history or accessibility tree.
+        self.remember_stage_edit();
+        self.selected_range = safe.len()..safe.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.content = safe.into();
+        self.retire_diagnostic_caret();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+        false
     }
 
     pub(crate) fn with_value(mut self, value: &str) -> Self {
@@ -535,7 +556,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_composing()
-            || !self.accepts(0..self.content.len(), value, cx)
+            || !self.accepts(0..self.content.len(), value, window, cx)
             || self.value() == value
         {
             return;
@@ -795,6 +816,12 @@ impl TextInput {
         self.stage = Some(ink);
     }
 
+    pub(crate) fn tint_name(&mut self, family: crate::style::Family) {
+        self.result_name = Some(family);
+        self.lead = 5.;
+        self.field = Some(5.);
+    }
+
     pub(crate) fn result_name(mut self, family: crate::style::Family) -> Self {
         self.result_name = Some(family);
         self
@@ -1023,7 +1050,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
-        if !self.accepts(range.clone(), &new_text, cx) {
+        if !self.accepts(range.clone(), &new_text, window, cx) {
             return;
         }
         let starts_query = if self.log_query {
@@ -1073,7 +1100,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
-        if !self.accepts(range.clone(), &new_text, cx) {
+        if !self.accepts(range.clone(), &new_text, window, cx) {
             return;
         }
         self.remember_stage_edit();
@@ -1236,26 +1263,74 @@ impl Element for TextElement {
             .unwrap_or_default();
         // Keep byte offsets in the original literal, including CRLF. Shape
         // only the visible rows and scroll them with the caret.
-        let first = if input.multiline {
-            content[..cursor]
-                .rmatch_indices('\n')
-                .nth(input.visible_lines() - 1)
-                .map_or(0, |(i, _)| i + 1)
+        let wrap = input.accept_edit.is_some();
+        let (first, lines) = if wrap {
+            // Monospace sample. Keep original byte offsets for selection and IME.
+            let width = (f32::from(bounds.size.width) / 7.5).floor().max(1.) as usize;
+            let mut starts = vec![0];
+            let mut col = 0;
+            for (at, g) in content.grapheme_indices(true) {
+                if g.ends_with('\n') {
+                    starts.push(at + g.len());
+                    col = 0;
+                    continue;
+                }
+                let cells = if g.is_ascii() { 1 } else { 2 };
+                if col > 0 && col + cells > width {
+                    starts.push(at);
+                    col = 0;
+                }
+                col += cells;
+            }
+            let active = starts.partition_point(|&p| p <= cursor).saturating_sub(1);
+            let first = active.saturating_sub(4);
+            let lines = starts
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(5)
+                .map(|(n, &at)| {
+                    let end = starts.get(n + 1).copied().unwrap_or(content.len());
+                    (
+                        at,
+                        content[at..end]
+                            .strip_suffix('\n')
+                            .unwrap_or(&content[at..end]),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (starts[first], lines)
         } else {
-            0
+            let first = if input.multiline {
+                content[..cursor]
+                    .rmatch_indices('\n')
+                    .nth(input.visible_lines() - 1)
+                    .map_or(0, |(i, _)| i + 1)
+            } else {
+                0
+            };
+            (first, Vec::new())
         };
-        let mut start = first;
-        let mut rows = Vec::new();
-        for (index, raw) in content[first..]
+        let mut offset = first;
+        let ordinary = content[first..]
             .split('\n')
-            .take(input.visible_lines())
-            .enumerate()
-        {
+            .take(if wrap { 0 } else { input.visible_lines() })
+            .map(|line| {
+                let start = offset;
+                offset += line.len() + 1;
+                (start, line)
+            });
+        let mut rows = Vec::new();
+        for (index, (start, raw)) in lines.into_iter().chain(ordinary).enumerate() {
             let text = raw.strip_suffix('\r').unwrap_or(raw);
             let end = start + text.len();
             let local = |offset: usize| offset.clamp(start, end) - start;
             let selected_range = local(input.selected_range.start)..local(input.selected_range.end);
-            let active = (start..=start + raw.len()).contains(&cursor);
+            let active = (start..=start + raw.len()).contains(&cursor)
+                && (!wrap
+                    || cursor != start + raw.len()
+                    || cursor == content.len()
+                    || content.as_bytes().get(cursor) == Some(&b'\n'));
             let marked = input
                 .marked_range
                 .as_ref()
@@ -1372,7 +1447,6 @@ impl Element for TextElement {
                 cursor: caret,
                 selection,
             });
-            start += raw.len() + 1;
         }
         rows
     }
@@ -1537,6 +1611,19 @@ impl Render for TextInput {
                     )
                 },
             )
+            .when(self.accept_edit.is_some(), |el| {
+                el.p(px(10.))
+                    .font_family(if cfg!(windows) {
+                        "Consolas"
+                    } else {
+                        "DejaVu Sans Mono"
+                    })
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .h(px(112.))
+                    .bg(rgb(theme.panel))
+                    .border_color(gpui::transparent_black())
+            })
             .when_some(self.stage.as_ref(), |el, ink| {
                 el.bg(rgb(theme.panel))
                     .border_color(gpui::transparent_black())

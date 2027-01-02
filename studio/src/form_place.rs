@@ -274,7 +274,7 @@ impl Studio {
         let locale = picker.filter.locale;
         let of = |entry: &'static Entry| {
             let name = locale.label(entry.title).to_owned();
-            if entry.id.starts_with("browser.") {
+            if entry.id.starts_with("browser.") || entry.http_get() {
                 let tone = theme.tone(crate::style::Family::File);
                 return (
                     library::tile_ground()

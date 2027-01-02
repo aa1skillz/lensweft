@@ -330,6 +330,22 @@ impl Script {
         })
     }
 
+    pub(super) fn input_kind(&self, key: usize) -> Option<Scalar> {
+        self.inputs
+            .iter()
+            .find(|r| r.key == key)?
+            .variable
+            .as_ref()
+            .map(|(_, ty)| *ty)
+    }
+
+    pub(super) fn python_height(&self, cx: &App) -> f32 {
+        let code = self.editor.text(cx).split('\n').count().max(8) as f32 * 20. + 228.;
+        let settings = (self.inputs.len() + self.results.len()) as f32 * 44.
+            + if self.details_open { 430. } else { 312. };
+        code.max(settings)
+    }
+
     fn fresh(&mut self) -> usize {
         self.next += 1;
         self.next - 1
@@ -350,6 +366,12 @@ impl Script {
             variable,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         };
+        if !self.is_javascript() {
+            row.name.input.update(cx, |i, _| {
+                i.stage_ink(crate::input::StageInk::Plain);
+                i.leave_room(3.);
+            });
+        }
         self.inputs.push(row);
     }
 
@@ -370,6 +392,15 @@ impl Script {
             columns: returned.columns,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         };
+        if !self.is_javascript() {
+            row.name.input.update(cx, |i, _| {
+                i.stage_ink(crate::input::StageInk::Plain);
+                i.leave_room(3.);
+            });
+            row.to
+                .input
+                .update(cx, |i, _| i.tint_name(variables::type_tile(row.ty).family));
+        }
         self.results.push(row);
     }
 
@@ -410,6 +441,9 @@ impl Script {
         }
         blocks.push(vec![more_out.clone()]);
         if !self.is_javascript() {
+            let split = self.inputs.len() + 1;
+            blocks[..split].rotate_right(1);
+            blocks[split..].rotate_right(1);
             blocks.push(vec![self.details_focus.clone()]);
             if !self.details_open {
                 return blocks;
@@ -1129,20 +1163,32 @@ impl Studio {
             (count >= MAX_NAMES).then(|| say("There can be at most 32.", "Có tối đa 32 mục."))
         };
         let mut blocks = Vec::new();
-        let mut first = Some(heading(
-            say("Inputs", "Đầu vào"),
-            if script.step() == PYTHON_STEP {
-                say(
-                    "Read a value with input[\"name\"].",
-                    "Đọc giá trị bằng input[\"name\"].",
-                )
-            } else {
-                say(
-                    "Read a value with input.name.",
-                    "Đọc giá trị bằng input.name.",
-                )
-            },
-        ));
+        let python = !script.is_javascript();
+        let group = |title: &'static str, more: Div| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(more)
+                .into_any_element()
+        };
+        let mut first = (!python).then(|| {
+            heading(
+                say("Inputs", "Đầu vào"),
+                if script.step() == PYTHON_STEP {
+                    say(
+                        "Read a value with input[\"name\"].",
+                        "Đọc giá trị bằng input[\"name\"].",
+                    )
+                } else {
+                    say(
+                        "Read a value with input.name.",
+                        "Đọc giá trị bằng input.name.",
+                    )
+                },
+            )
+        });
         for (at, one) in script.inputs.iter().enumerate() {
             let item = self.script_input(form, (at, one), &values, parts, cx);
             blocks.push(block(first.take(), item));
@@ -1164,21 +1210,27 @@ impl Studio {
             },
             cx,
         );
-        blocks.push(block(first.take(), more.into_any_element()));
-        let mut first = Some(heading(
-            say("Outputs", "Đầu ra"),
-            if script.step() == PYTHON_STEP {
-                say(
-                    "Optional. Set output = {\"name\": value}.",
-                    "Không bắt buộc. Gán output = {\"name\": value}.",
-                )
-            } else {
-                say(
-                    "Use return { name: value } in your code.",
-                    "Dùng return { name: value } trong code.",
-                )
-            },
-        ));
+        if python {
+            blocks.insert(0, group(say("Uses", "Dùng"), more));
+        } else {
+            blocks.push(block(first.take(), more.into_any_element()));
+        }
+        let mut first = (!python).then(|| {
+            heading(
+                say("Outputs", "Đầu ra"),
+                if script.step() == PYTHON_STEP {
+                    say(
+                        "Optional. Set output = {\"name\": value}.",
+                        "Không bắt buộc. Gán output = {\"name\": value}.",
+                    )
+                } else {
+                    say(
+                        "Use return { name: value } in your code.",
+                        "Dùng return { name: value } trong code.",
+                    )
+                },
+            )
+        });
         for (at, one) in script.results.iter().enumerate() {
             let item = self.script_result(form, script, (at, one), parts, cx);
             blocks.push(block(first.take(), item));
@@ -1216,7 +1268,11 @@ impl Studio {
             .gap_2()
             .child(more)
             .children(wrong.map(|one| problem_line("script-problem", one.words, parts.theme)));
-        blocks.push(block(first.take(), more.into_any_element()));
+        if python {
+            blocks.insert(script.inputs.len() + 1, group(say("Gives", "Trả về"), more));
+        } else {
+            blocks.push(block(first.take(), more.into_any_element()));
+        }
         if !script.is_javascript() {
             let open = script.details_open;
             let label = say("Python and time limit", "Python và giới hạn thời gian");
@@ -1407,6 +1463,28 @@ impl Studio {
             let gone = id.is_some() && chosen.is_none();
             gone.then(|| locale.label(NOT_MADE))
         });
+        if python {
+            return div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(list))
+                        .child(parts.caption(say("as", "là")))
+                        .child(div().w(px(100.)).child(name_line(
+                            ("", ""),
+                            &one.name,
+                            format!("script-{key}-name"),
+                            theme,
+                        )))
+                        .child(remove),
+                )
+                .children(problem.map(|words| problem_line("script-problem", words, theme)))
+                .into_any_element();
+        }
         item_card(format!("script-{key}"), name, problem.is_some(), theme)
             .child(
                 div()
@@ -1454,13 +1532,19 @@ impl Studio {
                 .map(|(ty, _)| kind_words(*ty, locale).into())
                 .collect(),
         };
-        let pick: Pick = Rc::new(move |form, choice, _, _| {
+        let python = !script.is_javascript();
+        let pick: Pick = Rc::new(move |form, choice, _, cx| {
             let rows = form.script_mut().map(|script| &mut script.results);
             let row = rows.and_then(|rows| rows.iter_mut().find(|row| row.key == key));
             if let (Some(row), Some((ty, _))) = (row, TYPES.get(choice))
                 && row.ty != *ty
             {
                 row.ty = *ty;
+                if python {
+                    row.to
+                        .input
+                        .update(cx, |i, _| i.tint_name(variables::type_tile(*ty).family));
+                }
                 row.columns.clear();
                 // The variable holds something else.
                 row.to.variable = None;
@@ -1518,6 +1602,29 @@ impl Studio {
         });
         let place = Spot::Item(script.inputs.len() + 1 + at);
         let problem = form.problem.as_ref().filter(|p| p.at == place);
+        if python {
+            return div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().w(px(68.)).child(name_line(
+                            ("", ""),
+                            &one.name,
+                            format!("script-{key}-name"),
+                            theme,
+                        )))
+                        .child(div().w(px(120.)).child(kind))
+                        .child(Icon::Right.glyph(theme.muted))
+                        .child(div().flex_1().min_w_0().child(to))
+                        .child(remove),
+                )
+                .children(problem.map(|one| problem_line("script-problem", one.words, theme)))
+                .into_any_element();
+        }
         item_card(format!("script-{key}"), name, problem.is_some(), theme)
             .child(
                 div()
@@ -1665,6 +1772,9 @@ impl Studio {
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .border_1()
                     .border_color(rgb(edge))
+                    .when(!script.is_javascript() && wrong.is_none(), |e| {
+                        e.border_0().bg(rgb(theme.panel))
+                    })
                     .child(editor),
             )
             .children(wrong.map(|one| problem_line("script-problem", one.words, theme)))

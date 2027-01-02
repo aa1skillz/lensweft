@@ -545,7 +545,11 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
         form_entry(EXCEL_CREATE_FILE_ID, Group::Excel, true),
         form_entry(EXCEL_READ_FILE_ID, Group::Excel, true),
         form_entry(EXCEL_SESSION_CREATE_ID, Group::Excel, true),
-        form_entry(EXCEL_SESSION_READ_RANGE_ID, Group::Excel, true),
+        Entry {
+            title: Msg::Source("Read cells in Excel", "Đọc ô trong Excel"),
+            terms: &["Read Excel range", "Đọc vùng Excel"],
+            ..form_entry(EXCEL_SESSION_READ_RANGE_ID, Group::Excel, true)
+        },
         form_entry(EXCEL_SESSION_CLOSE_ID, Group::Excel, true),
         form_entry(PDF_EXTRACT_ID, Group::Pdf, true),
         form_entry(PDF_SPLIT_ID, Group::Pdf, true),
@@ -648,7 +652,8 @@ pub(crate) static ENTRIES: std::sync::LazyLock<[Entry; 107]> = std::sync::LazyLo
             Group::Data,
         ),
         Entry {
-            title: Msg::Source("Get a table over HTTP", "Lấy bảng qua HTTP"),
+            title: Msg::Source("Get a table from an API", "Lấy bảng từ API"),
+            terms: &["Get a table over HTTP", "Lấy bảng qua HTTP"],
             ..pure::version(
                 lensweft_catalog::HTTP_REQUEST_ID,
                 lensweft_catalog::HTTP_TABLE_VERSION,

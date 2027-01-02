@@ -6,47 +6,57 @@ use lensweft_editor::{
 };
 use serde_json::{Value, json};
 
-// Reject the edit before the raw draft, accessible value, undo buffer or
-// suggestions can contain sensitive names. Check incomplete JSON too.
-fn safe_sample(text: &str) -> bool {
-    fn safe(s: &str) -> bool {
-        let folded: String = s
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        ![
-            "authorization",
-            "token",
-            "password",
-            "apikey",
-            "secret",
-            "cookie",
-            "passwd",
-        ]
-        .iter()
-        .any(|key| folded.contains(key))
-    }
-    if !safe(text) {
-        return false;
-    }
-    if !text.contains("\\u") {
-        return true;
-    }
-    // Decode each quoted string separately, including duplicate object keys.
-    let mut rest = text;
-    while let Some(start) = rest.find('"') {
-        rest = &rest[start..];
-        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-        let Some(Ok(word)) = stream.next() else {
-            return false;
-        };
-        if !safe(&word) {
-            return false;
+// The local sample is display data, never the saved HTTP binding.
+fn secret_key(key: &str) -> bool {
+    let folded: String = key
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    [
+        "authorization",
+        "token",
+        "password",
+        "apikey",
+        "secret",
+        "cookie",
+        "passwd",
+    ]
+    .iter()
+    .any(|k| folded.contains(k))
+}
+
+fn safe_sample(text: &str) -> Option<String> {
+    fn redact(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if secret_key(key) {
+                        *child = Value::String("Hidden".into());
+                    } else {
+                        redact(child);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    redact(child);
+                }
+            }
+            _ => {}
         }
-        rest = &rest[stream.byte_offset()..];
     }
-    true
+    if text.len() > 1024 * 1024 {
+        return None;
+    }
+    if !secret_key(text) && !text.contains("\\u") {
+        return Some(text.to_owned());
+    }
+    // Invalid fragments containing a potentially private key must not reveal
+    // its value. Parse escaped and duplicate keys before any text is shown.
+    let mut value = serde_json::from_str::<Value>(text).ok()?;
+    redact(&mut value);
+    serde_json::to_string(&value).ok()
 }
 
 const SAMPLE_CHOICES: usize = 12;
@@ -82,6 +92,8 @@ const SETTINGS: [(&str, &str, &str, &str); 7] = [
 
 pub(in crate::studio::file_form) struct Form {
     sample: Entity<TextInput>,
+    sample_open: Rc<std::cell::Cell<bool>>,
+    sample_focus: FocusHandle,
     pages_open: Rc<std::cell::Cell<bool>>,
     pages_focus: FocusHandle,
     list: Entity<TextInput>,
@@ -188,6 +200,8 @@ impl Form {
             .collect();
         Self {
             sample,
+            sample_open: Rc::default(),
+            sample_focus: cx.focus_handle().tab_stop(true),
             pages_open: Rc::new(std::cell::Cell::new(value.is_some())),
             pages_focus: cx.focus_handle().tab_stop(true),
             list,
@@ -240,7 +254,8 @@ impl Form {
 
     pub(in crate::studio::file_form) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
         let choices = self.options(cx);
-        let mut stops = vec![self.sample.focus_handle(cx)];
+        let mut stops = vec![];
+        let populated = !choices.columns.is_empty();
         stops.extend(self.list_choices.iter().take(choices.lists.len()).cloned());
         stops.extend(
             self.column_choices
@@ -248,6 +263,12 @@ impl Form {
                 .take(choices.columns.len())
                 .cloned(),
         );
+        if populated {
+            stops.push(self.sample_focus.clone());
+        }
+        if !populated || self.sample_open.get() {
+            stops.push(self.sample.focus_handle(cx));
+        }
         stops.push(self.pages_focus.clone());
         if self.pages_open.get() {
             stops.extend(self.inputs(cx).skip(1).map(|input| input.focus_handle(cx)));
@@ -322,15 +343,13 @@ impl Form {
     ) -> impl IntoElement {
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let options = self.options(cx);
-        let mut ui = div().flex().flex_col().gap_2().child(labelled(
-            "web-sample",
-            say("Answer sample", "Mẫu phản hồi"),
-            &self.sample,
-        ));
+        let mut ui = div().flex().flex_col().gap_2();
+        let parts = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact);
+        let cols = options.columns.len();
         if self.sample.read(cx).refused_edit() {
             ui = ui.child(div().text_color(rgb(theme.danger)).child(say(
-                "Remove private fields before pasting the sample.",
-                "Bỏ các trường riêng tư trước khi dán mẫu.",
+                "Paste a complete JSON answer of up to 1 MB.",
+                "Dán phản hồi JSON đầy đủ, tối đa 1 MB.",
             )));
         }
         let parsed = JsonValue::parse(self.sample.read(cx).value()).ok();
@@ -357,6 +376,16 @@ impl Form {
                 path,
                 None,
             ));
+        }
+        if cols > 0 {
+            ui = ui.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(say("Keep", "Giữ lại"))
+                    .child(parts.caption(say("First row of the sample", "Dòng đầu của mẫu"))),
+            );
         }
         for (index, (path, ty)) in options.columns.into_iter().enumerate() {
             let name = path
@@ -394,6 +423,59 @@ impl Form {
                 Some((picked, example)),
             ));
         }
+        if cols > 0 {
+            let label = say("Answer sample", "Mẫu phản hồi");
+            let open = self.sample_open.get();
+            let sample = self.sample_open.clone();
+            let toggle = move |c: &mut Context<Studio>| {
+                sample.set(!open);
+                c.notify();
+            };
+            let unit = match (locale, cols) {
+                (Locale::En, 1) => "column",
+                (Locale::En, _) => "columns",
+                _ => "cột",
+            };
+            ui = ui.child(
+                parts
+                    .row("sample-fold", label, true)
+                    .px_0()
+                    .track_focus(&self.sample_focus)
+                    .key_context("ActivateChoice")
+                    .aria_expanded(open)
+                    .child(div().flex_1().child(label))
+                    .child(parts.caption(format!("{cols} {unit}")))
+                    .child(
+                        if open {
+                            Icon::Expanded
+                        } else {
+                            Icon::Collapsed
+                        }
+                        .glyph(theme.muted),
+                    )
+                    .on_action(cx.listener({
+                        let toggle = toggle.clone();
+                        move |_, _: &ActivateChoice, _, c| toggle(c)
+                    }))
+                    .on_click(cx.listener(move |_, _, _, c| toggle(c))),
+            );
+        }
+        if cols == 0 {
+            ui = ui.child(labelled(
+                "web-sample",
+                say(
+                    "Paste one answer from the server",
+                    "Dán một phản hồi từ máy chủ",
+                ),
+                &self.sample,
+            ));
+        } else if self.sample_open.get() {
+            ui = ui.child(
+                div()
+                    .debug_selector(|| "web-sample".into())
+                    .child(self.sample.clone()),
+            );
+        }
         let open = self.pages_open.get();
         let fold = self.pages_open.clone();
         let toggle = move |_: &mut Window, c: &mut Context<Studio>| {
@@ -407,22 +489,7 @@ impl Form {
         } else {
             self.settings[1].read(cx).value().to_owned()
         };
-        let cols = self
-            .columns
-            .read(cx)
-            .value()
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count();
-        let summary = format!(
-            "{cols} {} · {pages}",
-            match (locale, cols) {
-                (Locale::En, 1) => "column",
-                (Locale::En, _) => "columns",
-                _ => "cột",
-            }
-        );
-        let parts = crate::ui::parts::Parts::new(theme, crate::ui::parts::Density::Compact);
+        let summary = pages;
         ui = ui.child(
             parts
                 .row("web-pages", label, true)
@@ -639,8 +706,7 @@ mod tests {
                 for row in &form.rows {
                     if let Some(input) = row.literal() {
                         let text = match row.field.key {
-                            "host" => "orders.example",
-                            "path" => "/orders?state=open",
+                            "host" => "https://orders.example/v1/orders",
                             _ => continue,
                         };
                         input.update(c, |i, c| i.restore_value(text, w, c));
@@ -648,15 +714,20 @@ mod tests {
                     if let Some(p) = &row.projection {
                         p.sample.update(c, |i, c| {
                             i.restore_value(r#"[{"record":{"access_token":"hidden"}}]"#, w, c);
-                            assert!(i.value().is_empty());
+                            assert_eq!(i.value(), r#"[{"record":{"access_token":"Hidden"}}]"#);
                             i.restore_value(
-                                r#"[{"order":"A-1042","total":84.50,"paid":true}]"#,
+                                r#"[{"order":1001,"customer":"An Le","amount":420}]"#,
                                 w,
                                 c,
                             );
                         });
-                        p.columns
-                            .update(c, |i, c| i.restore_value("text | order | /order", w, c));
+                        p.columns.update(c, |i, c| {
+                            i.restore_value(
+                                "integer | order | /order\ninteger | amount | /amount",
+                                w,
+                                c,
+                            )
+                        });
                         assert_eq!(p.options(c).columns.len(), 3);
                     }
                 }
@@ -671,16 +742,22 @@ mod tests {
     }
 
     #[test]
-    fn sample_rejects_sensitive_names_at_any_depth() {
+    fn sample_masks_only_sensitive_values_at_any_depth() {
         for raw in [
             r#"{"Authorization":"x"}"#,
             r#"[{"items":[{"aCcEsS_token":"x"}]}]"#,
             r#"{"sub":{"pass\u0077ord":"x"}}"#,
             r#"{"headers":{"x-api-key":"x"}}"#,
         ] {
-            assert!(!safe_sample(raw));
+            let masked = safe_sample(raw).unwrap();
+            assert!(masked.contains("Hidden"));
+            assert!(!masked.contains(r#""x""#));
         }
-        assert!(safe_sample(r#"[{"order":"A-1042","paid":true}]"#));
+        let raw = r#"[{"order":"A-1042","note":"token","items":[{"password":"123"}]}]"#;
+        assert_eq!(
+            serde_json::from_str::<Value>(&safe_sample(raw).unwrap()).unwrap(),
+            json!([{"items":[{"password":"Hidden"}],"note":"token","order":"A-1042"}])
+        );
     }
 
     #[gpui::test]
@@ -757,9 +834,7 @@ mod tests {
                 });
             };
             focus("host", "", cx);
-            cx.simulate_input("orders.example.invalid");
-            focus("path", "", cx);
-            cx.simulate_input("/api/index.php/orders?limit=100");
+            cx.simulate_input("https://orders.example.invalid/api/index.php/orders?limit=100");
             focus("projection", "sample", cx);
             cx.simulate_input(
                 r#"{"list":[{"epoch":"1700000000","lines":[{"name":"sample only"}]}]}"#,

@@ -656,6 +656,11 @@ fn mounted_wave_excel(app: &mut TestAppContext) {
         cx.simulate_accessibility_activation();
         mount(&studio, cx, seed(), locale);
         create(&studio, cx, locale);
+        if locale == Locale::En {
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("Daily orders");
+            repaint(cx);
+        }
         click(cx, "commit-insert");
         let before = state(&studio, cx);
         search_picker(&studio, cx, READ);

@@ -269,7 +269,7 @@ fn column_name(mut n: usize) -> String {
     label
 }
 
-pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<Div> {
+pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<(String, Div)> {
     let value = value.trim();
     let (a, b) = value.split_once(':').unwrap_or((value, value));
     let (x, y) = cell(a)?;
@@ -298,69 +298,84 @@ pub(super) fn range_map(value: &str, locale: Locale, t: Theme) -> Option<Div> {
     };
     let letters = axis(x, end, 16384);
     let numbers = axis(y, bottom, 1048576);
-    let label = |text: String| {
+    let size = match locale {
+        Locale::En => format!(
+            "{rows} {} × {cols} {}",
+            if rows == 1 { "row" } else { "rows" },
+            if cols == 1 { "column" } else { "columns" }
+        ),
+        Locale::Vi => format!("{rows} dòng × {cols} cột"),
+    };
+    let tile = |text: String, active: bool, header: bool| {
         div()
             .flex()
             .items_center()
             .justify_center()
-            .h(px(18.))
+            .h(px(26.))
+            .border_r_1()
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .when(header, |e| e.bg(rgb(t.panel)))
+            .when(active, |e| e.bg(rgb(tone.fill)).text_color(rgb(tone.ink)))
+            .when(header && active, |e| {
+                e.font_weight(gpui::FontWeight::SEMIBOLD)
+            })
             .child(text)
     };
     let mut map = div()
         .debug_selector(|| "excel-range-map".into())
+        .role(Role::Group)
+        .aria_label(format!("{title}, {size}"))
         .flex()
         .flex_col()
         .flex_none()
-        .rounded(px(8.))
-        .p_2()
-        .bg(rgb(t.panel))
+        .w_full()
+        .border_l_1()
+        .border_t_1()
+        .border_color(rgb(t.border))
         .text_size(px(metrics::CAPTION))
         .text_color(rgb(t.muted))
         .child(
             div()
                 .flex()
-                .justify_between()
-                .child(title)
-                .child(format!("{rows} × {cols}")),
-        )
-        .child(
-            div()
-                .flex()
-                .pl(px(58.))
+                .child(tile(String::new(), false, true).w(px(44.)))
                 .children(letters.iter().map(|&col| {
-                    label(if col == 0 {
-                        "…".into()
-                    } else {
-                        column_name(col)
-                    })
+                    tile(
+                        if col == 0 {
+                            "…".into()
+                        } else {
+                            column_name(col)
+                        },
+                        col == 0 || (x..=end).contains(&col),
+                        true,
+                    )
                     .flex_1()
                 })),
         );
     for n in numbers {
+        let marked = n == 0 || (y..=bottom).contains(&n);
         map = map.child(
             div()
                 .flex()
-                .child(label(if n == 0 { "…".into() } else { n.to_string() }).w(px(58.)))
+                .child(
+                    tile(
+                        if n == 0 { "…".into() } else { n.to_string() },
+                        marked,
+                        true,
+                    )
+                    .w(px(44.)),
+                )
                 .children(letters.iter().map(|&col| {
-                    let marked = (n == 0 || (y..=bottom).contains(&n))
-                        && (col == 0 || (x..=end).contains(&col));
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(px(18.))
-                        .when(marked, |el| el.bg(rgb(tone.fill)))
-                        .child(
-                            div()
-                                .size(px(if marked { 5. } else { 2. }))
-                                .rounded_full()
-                                .bg(rgb(if marked { tone.ink } else { t.border })),
-                        )
+                    tile(
+                        String::new(),
+                        marked && (col == 0 || (x..=end).contains(&col)),
+                        false,
+                    )
+                    .flex_1()
                 })),
         );
     }
-    Some(map)
+    Some((size, map))
 }
 
 #[test]
