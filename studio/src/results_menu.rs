@@ -12,7 +12,7 @@ pub(in crate::studio) enum SheetMenu {
 }
 
 /// The most entries that one of them can have.
-pub(in crate::studio) const ENTRIES: usize = 8;
+pub(in crate::studio) const ENTRIES: usize = 9;
 
 type Act = Rc<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)>;
 
@@ -227,9 +227,33 @@ impl Studio {
         // How its values are set apart belongs to the CSV file alone.
         let mut csv = Vec::new();
         if table {
+            let both =
+                results.open_table().is_some() && results.projected(self.plain_comparison, cx);
+            if both
+                && let Some(at) = results.open_table()
+                && let Value::Table(table) = &results.report.outputs[at].1
+            {
+                csv.push(
+                    Entry::new(
+                        "run-export-save",
+                        say("Save whole table as CSV…", "Lưu toàn bộ bảng thành CSV…"),
+                        |s, w, c| s.save_whole_table(w, c),
+                    )
+                    .icon(Icon::Table)
+                    .more(row_words(table.rows().len(), self.locale)),
+                );
+            }
             let save = Entry::new(
-                "run-export-save",
-                say("Save as CSV…", "Lưu thành CSV…"),
+                if both {
+                    "run-export-visible"
+                } else {
+                    "run-export-save"
+                },
+                if both {
+                    say("Save this view as CSV…", "Lưu phần đang xem thành CSV…")
+                } else {
+                    say("Save as CSV…", "Lưu thành CSV…")
+                },
                 |s, w, c| s.save_open_result(w, c),
             );
             let rows = results

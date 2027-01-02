@@ -1753,6 +1753,21 @@ impl Studio {
         });
     }
 
+    fn save_whole_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_memory.is_none()
+            && let Some(results) = &self.results
+            && let Some(at) = results.open_table()
+        {
+            self.save_result(
+                Arc::clone(&results.report),
+                (results.identity, at),
+                result_export::SaveAs::Csv(self.choices.separator.delimiter()),
+                window,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
             return;
