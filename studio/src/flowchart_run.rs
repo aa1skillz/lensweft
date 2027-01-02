@@ -358,7 +358,7 @@ fn card_names_take_priority_over_the_clock(cx: &mut gpui::TestAppContext) {
                 "under 0.1 s",
             ),
             (
-                ["Cắt khoảng trắng", "Ghi thông báo", "Dừng với lỗi tự đặt"],
+                ["Cắt khoảng trắng", "Ghi nhật ký", "Dừng với lỗi tự đặt"],
                 "dưới 0,1 giây",
             ),
         ] {

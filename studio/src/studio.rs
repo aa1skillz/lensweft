@@ -4424,9 +4424,12 @@ impl Studio {
                 c.stop_propagation();
             }
         });
-        let (wrap_name, clock) = evidence.time.as_deref().map_or((false, None), |time| {
-            flowchart_run::title_clock(&title, time, room, whole, cx)
-        });
+        let (wrap_name, clock) = evidence
+            .time
+            .as_deref()
+            .map_or((mark.is_some() && detailed_flow, None), |time| {
+                flowchart_run::title_clock(&title, time, room, whole, cx)
+            });
         let tooltip_label = match &evidence.time {
             Some(time) => format!("{tooltip_label}\n{time}"),
             None => tooltip_label,
@@ -4466,7 +4469,8 @@ impl Studio {
                         flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
                     })))
                 .when(wrap_name, |name| {
-                    name.min_w_0()
+                    name.flex_1()
+                        .min_w_0()
                         .whitespace_normal()
                         .line_height(px(14. * zoom.max(0.85)))
                         .line_clamp(2)
