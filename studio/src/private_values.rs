@@ -71,7 +71,7 @@ fn private_words(parts: &[String], ascii: bool) -> bool {
             | "accesskey" | "clientsecret" | "secretkey" | "refreshtoken" | "authtoken" => {
                 return true;
             }
-            "matkhau" | "matma" | "khoabimat" if ascii => return true,
+            "matkhau" | "matma" | "khoabimat" => return true,
             _ => {}
         }
     }
@@ -79,18 +79,39 @@ fn private_words(parts: &[String], ascii: bool) -> bool {
     ["password", "passwd", "apikey", "accesstoken"]
         .iter()
         .any(|key| joined.contains(key))
-        || parts.windows(2).any(|p| {
-            p == ["private", "key"]
-                || p == ["access", "key"]
-                || p == ["mật", "khẩu"]
-                || p == ["mật", "mã"]
-                || ascii && (p == ["mat", "khau"] || p == ["mat", "ma"])
-        })
-        || parts.windows(3).any(|p| {
-            p == ["khoá", "bí", "mật"]
-                || p == ["khóa", "bí", "mật"]
-                || ascii && p == ["khoa", "bi", "mat"]
-        })
+        || parts
+            .windows(2)
+            .any(|p| p == ["private", "key"] || p == ["access", "key"])
+        || vietnamese(parts, ascii)
+}
+
+fn vietnamese(parts: &[String], ascii: bool) -> bool {
+    parts.windows(2).any(|p| {
+        p == ["mật", "khẩu"]
+            || p == ["mật", "mã"]
+            || ascii && (p == ["mat", "khau"] || p == ["mat", "ma"])
+    }) || parts.windows(3).any(|p| {
+        p == ["khoá", "bí", "mật"]
+            || p == ["khóa", "bí", "mật"]
+            || ascii && p == ["khoa", "bi", "mat"]
+    })
+}
+
+/// English keys use three words. Vietnamese phrases may need six syllables.
+/// An attached version suffix is part of the name, unlike a separate time
+/// in a sentence such as "Your token expired at 10:30".
+fn private_key(key: &str) -> bool {
+    let stem = key.trim_end_matches(|c: char| c.is_ascii_digit());
+    let key = if stem.len() < key.len() && !stem.ends_with(char::is_whitespace) {
+        stem.strip_suffix(['v', 'V']).unwrap_or(stem)
+    } else {
+        key
+    };
+    let parts = words(key);
+    let short = &parts[parts.len().saturating_sub(3)..];
+    let phrase = &parts[parts.len().saturating_sub(6)..];
+    private_words(short, short.iter().all(|s| s.is_ascii()))
+        || vietnamese(phrase, phrase.iter().all(|s| s.is_ascii()))
 }
 
 // Only inspect key positions in unstructured text. Resolve escaped key letters
@@ -109,7 +130,10 @@ fn private_assignment(text: &str) -> bool {
         while let Some((head, tail)) = rest.split_once('\\') {
             next.push_str(head);
             rest = tail;
-            if let Some(hex) = tail.strip_prefix('u').and_then(|t| t.get(..4))
+            if let Some(after) = tail.strip_prefix(['n', 'r', 't']) {
+                next.push('\n');
+                rest = after;
+            } else if let Some(hex) = tail.strip_prefix('u').and_then(|t| t.get(..4))
                 && let Ok(code) = u32::from_str_radix(hex, 16)
                 && let Some(c) = char::from_u32(code)
             {
@@ -120,11 +144,11 @@ fn private_assignment(text: &str) -> bool {
         next.push_str(rest);
         decoded = next;
     }
-    // Only the final three words before each separator in a
-    // segment form a key. A named header protects its following value.
+    // Keep a closing bracket with its key until the assignment is checked.
+    // A named header protects its following value.
     let trim = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`');
     let mut named = false;
-    for segment in decoded.split(['\n', '\r', '?', '&', ';', ',', '{', '}', '[', ']']) {
+    for segment in decoded.split(['\n', '\r', '?', '&', ';', ',', '{', '}', '[']) {
         let segment = segment.trim();
         if segment.is_empty() {
             continue;
@@ -139,10 +163,7 @@ fn private_assignment(text: &str) -> bool {
                 break;
             };
             let key = raw.strip_prefix("- ").unwrap_or(raw).trim_matches(trim);
-            let parts = words(key);
-            if private_words(&parts[parts.len().saturating_sub(3)..], key.is_ascii())
-                || named && key.eq_ignore_ascii_case("value")
-            {
+            if private_key(key) || named && key.eq_ignore_ascii_case("value") {
                 return true;
             }
             named = ["name", "key", "header"]
@@ -358,6 +379,15 @@ mod tests {
             (Name("otpCode"), Hidden),
             (Name("APIToken"), Hidden),
             (Text("access_token=x"), Hidden),
+            (Text("Mật khẩu đăng nhập: x"), Hidden),
+            (Text("Mật khẩu truy cập hệ thống: x"), Hidden),
+            (Text("Mat khau dang nhap: x"), Hidden),
+            (Text("user=Nguyễn matkhau=abc"), Hidden),
+            (Text("user[password]=x"), Hidden),
+            (Text(r#"config["password"] = "x""#), Hidden),
+            (Text("apiKeyV2=x"), Hidden),
+            (Text(r"a=1\ntoken=abc"), Hidden),
+            (Text(r"C:\new\table.csv"), Shown),
             (Text("host=a user=b password=c"), Hidden),
             (Text("Login: password=abc"), Hidden),
             (Text("10:30 token=abc"), Hidden),
