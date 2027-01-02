@@ -27,18 +27,59 @@ mod canvas_run {
             ("Mật khẩu", Locale::Vi, "Đã ẩn"),
             ("api token", Locale::En, "Hidden"),
         ] {
-            let (studio, cx) = mount(app, &output(name, "  private-canary  "), locale, false);
+            let mut wire = output(name, "  private-canary  ");
+            wire["variables"]
+                .as_array_mut()
+                .unwrap()
+                .push(variable("raw", "Text", "local"));
+            wire["body"][0]["inputs"]["text"] = json!({"kind":"variable","id":"raw"});
+            wire["body"].as_array_mut().unwrap().insert(
+                0,
+                step(
+                    "prepare",
+                    "text.trim",
+                    json!({"text":typed("Text","  private-canary  ")}),
+                    json!({"text":"raw"}),
+                ),
+            );
+            let (studio, cx) = mount(app, &wire, locale, false);
             start(&studio, cx);
             assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
             studio.read_with(cx, |s, _| {
-                let node = &s.document.editable().unwrap().root().nodes[0];
+                let node = &s.document.editable().unwrap().root().nodes[1];
                 assert_eq!(
                     s.canvas_evidence(node).unwrap().row.unwrap(),
                     (name.into(), hidden.into())
                 );
             });
-            assert!(says(cx, &format!("{name} {hidden}")));
-            assert!(!says(cx, &format!("{name} “private-canary”")));
+            cx.update(|w, _| {
+                let tree: Wire = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(|node| node["aria"]["label"].as_str())
+                    .find(|label| label.contains(&format!("{name} {hidden}")))
+                    .expect("spoken card result");
+                assert!(!label.contains("private-canary"));
+            });
+        }
+    }
+    #[gpui::test]
+    fn completed_work_before_a_workflow_stop_is_named(app: &mut TestAppContext) {
+        let mut wire = output("depot", "North");
+        wire["body"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"stop_here","kind":"stop","version":1}));
+        for (locale, caption) in [
+            (Locale::En, "Completed before stopping"),
+            (Locale::Vi, "Đã hoàn tất trước khi dừng"),
+        ] {
+            let (studio, cx) = mount(app, &wire, locale, false);
+            start(&studio, cx);
+            assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::WorkflowStopped);
+            assert!(says(cx, caption));
         }
     }
     #[gpui::test]

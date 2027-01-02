@@ -439,7 +439,10 @@ fn a_run_repaints_progress_then_failure_and_replacing_the_draft_clears_it(
             break;
         }
     }
-    assert!(cx.debug_bounds("run-results-show-step").is_some());
+    assert_eq!(
+        cx.debug_bounds("run-results-show-step").is_none(),
+        studio.read_with(cx, |s, _| s.shows_step_form())
+    );
     assert!(cx.debug_bounds(progress).is_none());
     assert!(cx.debug_bounds(ended).is_some());
     assert!(cx.debug_bounds("canvas-run-strip").is_some());

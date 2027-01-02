@@ -1,4 +1,4 @@
-//! The controls of the camera: one row in the lower right corner, whatever
+//! The controls of the camera: one row in the lower left corner, whatever
 //! panel is open. No camera or document mutations.
 use super::*;
 
@@ -43,7 +43,7 @@ impl Footer {
     }
 }
 
-/// The two groups share one surface.
+/// Each group occupies its own place in the row.
 pub(super) fn group() -> Div {
     div().relative().flex().flex_none().items_center()
 }

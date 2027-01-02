@@ -126,7 +126,7 @@ impl TerminalMark {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
             Self::Caught => (Icon::Warning, theme.warning),
-            Self::Raised => (Icon::Warning, theme.warning),
+            Self::Raised => (Icon::Warning, theme.danger),
             Self::Rejected => (Icon::CannotRun, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
         }

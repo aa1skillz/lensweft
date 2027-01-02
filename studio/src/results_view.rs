@@ -866,6 +866,7 @@ impl Studio {
                     let words = locale.label(label);
                     let tab = div()
                         .id(("result-page", at))
+                        .debug_selector(move || format!("result-page-{at}"))
                         .role(Role::Tab)
                         .aria_selected(active)
                         .aria_label(words)
@@ -1074,6 +1075,29 @@ impl Studio {
         });
         let viewer = match results.item {
             Some(item) => self.result_viewer(results, item, room, short_grid, theme, cx),
+            // A workflow stop retains its events but no output payloads.
+            // Name the last completed step without inventing a returned value.
+            None if results.report.terminal == Terminal::WorkflowStopped
+                && let Some(event) = results
+                    .report
+                    .events
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .find(|event| event.phase == Phase::Completed) =>
+            {
+                let title = results.summary.title(&event.node, locale);
+                let words = match locale {
+                    Locale::En => format!("Completed before stopping: {title}"),
+                    Locale::Vi => format!("Đã hoàn tất trước khi dừng: {title}"),
+                };
+                div()
+                    .id("results-before-stop")
+                    .role(Role::Status)
+                    .aria_label(words.clone())
+                    .p_4()
+                    .child(words)
+            }
             None => div()
                 .id("results-nothing")
                 .debug_selector(|| "results-nothing".into())
@@ -1950,18 +1974,30 @@ impl Studio {
                     div()
                         .flex()
                         .gap_2()
-                        .child(
-                            Parts::new(theme, Density::Compact)
-                                .button("run-results-show-step", Button::Secondary, words, icon)
-                                .debug_selector(|| "run-results-show-step".into())
-                                .key_context("ActivateChoice")
-                                .track_focus(&results.focus.show)
-                                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                    s.mend_run_step(&step, w, c)
-                                }))
-                                .on_click(
-                                    cx.listener(move |s, _, w, c| s.mend_run_step(&click, w, c)),
-                                ),
+                        .when(
+                            !chosen || inside.is_some() || !self.shows_step_form(),
+                            |row| {
+                                row.child(
+                                    Parts::new(theme, Density::Compact)
+                                        .button(
+                                            "run-results-show-step",
+                                            Button::Secondary,
+                                            words,
+                                            icon,
+                                        )
+                                        .debug_selector(|| "run-results-show-step".into())
+                                        .key_context("ActivateChoice")
+                                        .track_focus(&results.focus.show)
+                                        .on_action(cx.listener(
+                                            move |s, _: &ActivateChoice, w, c| {
+                                                s.mend_run_step(&step, w, c)
+                                            },
+                                        ))
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.mend_run_step(&click, w, c)
+                                        })),
+                                )
+                            },
                         )
                         .children(offer),
                 )

@@ -234,12 +234,12 @@ impl ExecutionStatus {
     pub(super) fn tone(self, theme: Theme) -> u32 {
         match self {
             Self::Succeeded => theme.success,
-            Self::Failed | Self::Rejected | Self::TimedOut => theme.danger,
-            Self::UnsupportedInputs
-            | Self::Stopping
-            | Self::Disconnected
-            | Self::Uncertain
-            | Self::BusinessException => theme.warning,
+            Self::Failed | Self::Rejected | Self::TimedOut | Self::BusinessException => {
+                theme.danger
+            }
+            Self::UnsupportedInputs | Self::Stopping | Self::Disconnected | Self::Uncertain => {
+                theme.warning
+            }
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.ink,
             Self::Paused => theme.ink,
             Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
@@ -456,7 +456,7 @@ impl RunningMark {
             Self::Next => (Icon::Pause, theme.accent),
             Self::Now => (Icon::Start, theme.ink),
             Self::Done => (Icon::Check, theme.success),
-            Self::Failed => (Icon::Warning, theme.warning),
+            Self::Failed => (Icon::Warning, theme.danger),
         }
     }
 }
@@ -2489,7 +2489,10 @@ mod tests {
                 }
             }
             // A failed run opens on its reason, the others on a result.
-            assert_eq!(test.debug_bounds("run-results-show-step").is_some(), fail);
+            assert_eq!(
+                test.debug_bounds("run-results-show-step").is_some(),
+                fail && !studio.read_with(test, |s, _| s.shows_step_form())
+            );
             assert_eq!(test.debug_bounds("result-value").is_some(), !fail);
             studio.read_with(test, |s, _| {
                 let report = s.last_report().unwrap();
@@ -2613,9 +2616,12 @@ mod tests {
             });
             if fail {
                 // The reason leads to its step, in view and selected.
-                let show_step = test.debug_bounds("run-results-show-step").unwrap();
-                assert!(show_step.size.height >= px(24.));
-                test.simulate_click(show_step.center(), Modifiers::default());
+                if let Some(show_step) = test.debug_bounds("run-results-show-step") {
+                    assert!(show_step.size.height >= px(24.));
+                    test.simulate_click(show_step.center(), Modifiers::default());
+                } else {
+                    assert!(studio.read_with(test, |s, _| s.shows_step_form()));
+                }
                 for _ in 0..3 {
                     draw(test);
                     test.update(|w, c| w.simulate_next_frame(c));
@@ -2631,12 +2637,20 @@ mod tests {
             }
             let dock = test.debug_bounds("results-dock").unwrap();
             assert!(test.debug_bounds("designer-scroll").unwrap().bottom() <= dock.top());
-            // The step was chosen already, so the button opened its form.
+            // The failed step may already be open in the panel.
             if studio.read_with(test, |s, _| s.picker.is_some()) {
                 test.simulate_keystrokes("escape");
                 draw(test);
             }
-            results::tests::choose_entry(test, "results-tab-steps");
+            if !studio.read_with(test, |s, _| s.sheet.results) {
+                studio.update_in(test, |s, w, c| s.toggle_results(w, c));
+                draw(test);
+            }
+            if let Some(activity) = test.debug_bounds("result-page-1") {
+                test.simulate_click(activity.center(), Modifiers::default());
+            } else {
+                results::tests::choose_entry(test, "results-tab-steps");
+            }
             draw(test);
             for step in ["first", "last", "never", "after"] {
                 let row = format!("run-summary-step-{step}").leak();
@@ -3265,7 +3279,15 @@ mod tests {
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            results::tests::choose_entry(test, "results-tab-steps");
+            if !studio.read_with(test, |s, _| s.sheet.results) {
+                studio.update_in(test, |s, w, c| s.toggle_results(w, c));
+                draw(test);
+            }
+            if let Some(activity) = test.debug_bounds("result-page-1") {
+                test.simulate_click(activity.center(), Modifiers::default());
+            } else {
+                results::tests::choose_entry(test, "results-tab-steps");
+            }
             draw(test);
             let step = test.debug_bounds("run-summary-step-replace_order").unwrap();
             test.simulate_click(step.center(), Modifiers::default());

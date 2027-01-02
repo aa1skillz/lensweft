@@ -1794,7 +1794,15 @@ impl Studio {
         }
         self.retire_focus_camera_return();
         self.cancel_navigation();
-        self.camera = Camera::default();
+        self.camera = if self
+            .document
+            .editable()
+            .is_some_and(|draft| draft.direction() == Orientation::Horizontal)
+        {
+            Camera::Fit
+        } else {
+            Camera::default()
+        };
         self.before_focus = None;
         self.before_focus_drawer = None;
         self.workbench.right_dock_in_focus = false;
@@ -5784,7 +5792,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // The controls stand in the lower right corner, whatever opens beside or
+        // The controls stand in the lower left corner, whatever opens beside or
         // under the graph: a second press finds them where the first did.
         let strip = self.overview_bottom_height(shell);
         // The map in its own strip has the controls in it.

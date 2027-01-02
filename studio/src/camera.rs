@@ -48,7 +48,7 @@ pub(super) fn after_designer_layout(
 }
 
 pub(super) const MIN: f32 = 0.4;
-const READABLE_FIT_MIN: f32 = 0.75;
+const READABLE_FIT_MIN: f32 = 0.70;
 pub(super) const MAX: f32 = 2.;
 
 pub(super) const ZOOM: Msg = Msg::Source("Zoom", "Thu phóng");
@@ -2833,6 +2833,7 @@ mod tests {
         assert_eq!(edge_speed(px(0.)), px(12.));
         assert_eq!(edge_speed(px(16.)), px(6.));
         assert_eq!(edge_speed(px(50.)), px(0.));
+        assert_eq!(Camera::Fit.scale((1000., 200.), (710., 300.)), 0.71);
         assert_eq!(
             Camera::Fit.scale((8000., 200.), (600., 300.)),
             READABLE_FIT_MIN
@@ -5179,7 +5180,7 @@ mod r3_aperture_producer_witness {
                         node["aria"]["role"] == "Button" && node["aria"]["label"] == action
                     })
             };
-            // R4 automatic Fit remains 75%; four explicit manual wheel
+            // R4 automatic Fit remains 70%; four explicit manual wheel
             // steps still reach the established 40% hard zoom floor.
             for _ in 0..4 {
                 test.simulate_event(control_scroll_delta(scene.wheel_target, -1.));
@@ -5305,7 +5306,7 @@ mod r3_aperture_producer_witness {
             draw(test);
             test.update(|_, c| {
                 let s = studio.read(c);
-                assert!(s.camera == Camera::Manual(0.65));
+                assert!(s.camera == Camera::Manual(bounded_zoom(READABLE_FIT_MIN - 0.1)));
                 assert!(s.navigation.fit_return.borrow().is_none());
             });
             assert!(test.debug_bounds("readable-fit-feedback").is_none());
@@ -5328,7 +5329,7 @@ mod r3_aperture_producer_witness {
         test.update(|_, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(s.camera == Camera::Manual(0.85));
+            assert!(s.camera == Camera::Manual(bounded_zoom(READABLE_FIT_MIN + 0.1)));
             assert!(s.navigation.fit_return.borrow().is_none());
             assert_eq!(d.selected.as_ref(), Some(&scene.selected));
             assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
@@ -5544,7 +5545,11 @@ mod r3_aperture_producer_witness {
                 .expect("small map");
             let graph = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
             // The map above, and the row in which the buttons stay.
-            let row = px(footer::VERTICAL_SPACE) + px(32.);
+            let row = test
+                .debug_bounds("designer-camera-strip")
+                .unwrap()
+                .size
+                .height;
             assert_eq!(strip.size.height, px(128.) + row);
             assert_eq!(map.size, size(px(155.), px(116.)));
             assert_eq!(graph.size.width, original.size.width);
