@@ -307,14 +307,12 @@ fn sample(ui: &Instrument<'_, '_>) -> Option<Stateful<Div>> {
     let observed = ui.form.path_sample(ui.cx)?;
     let theme = ui.t;
     let body = match observed {
-        Sample::Exists => {
-            let path = ui.text("path")?;
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            let status = ui.locale.label(Msg::Source("exists", "tồn tại"));
-            div()
-                .text_color(rgb(theme.tone(crate::style::Family::Table).ink))
-                .child(format!("{} · {status}", file_stage::shorten(name, 32)))
-        }
+        Sample::Exists => div()
+            .text_color(rgb(theme.tone(crate::style::Family::Table).ink))
+            .child(
+                ui.locale
+                    .label(Msg::Source("It exists now", "Hiện có tệp này")),
+            ),
         Sample::Text { first, .. } => div().text_size(px(metrics::CAPTION)).children(
             first
                 .iter()

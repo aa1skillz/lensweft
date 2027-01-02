@@ -1093,11 +1093,12 @@ impl Studio {
                     .then(|| parts.caption(say("Or drop a CSV file", "Hoặc thả tệp CSV"))),
             )
             .children(recent)
-            .children(
-                shown
-                    .and_then(|shown| shown.every.as_ref())
-                    .map(|rows| rows.sample(theme, cx)),
-            )
+            .when(Self::compact(window) || !self.form_shows_more(), |file| {
+                file.children(shown.and_then(|shown| shown.every.as_ref()).map(|rows| {
+                    rows.sample(theme, cx)
+                        .debug_selector(|| "read-inline-sample".into())
+                }))
+            })
             .children(problem.map(|problem| problem_line("read-problem", problem.words, theme)));
         let file = if has_file_tile {
             div()

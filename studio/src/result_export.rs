@@ -195,7 +195,8 @@ impl Destination {
     fn replacement_detail(&self, version: &FileVersion, locale: Locale) -> String {
         let changed = jiff::Timestamp::try_from(version.modified)
             .ok()
-            .map(|time| time.strftime("%Y-%m-%d %H:%M UTC").to_string());
+            .zip(jiff::tz::TimeZone::try_system().ok())
+            .map(|(time, zone)| time.to_zoned(zone).strftime("%Y-%m-%d %H:%M").to_string());
         let mut detail = self.displayed.display().to_string();
         if let Some(changed) = changed {
             let when = label(locale, "Last modified", "Sửa lần cuối");

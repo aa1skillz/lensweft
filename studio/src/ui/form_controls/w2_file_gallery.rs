@@ -189,7 +189,10 @@ fn merge_case(app: &mut TestAppContext, locale: Locale) {
             Locale::En => "3 files",
             Locale::Vi => "3 tệp",
         };
-        let given = s.open_binding_form().unwrap().given_words(locale, c);
+        let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+            panic!("PDF form")
+        };
+        let given = form.given_words(locale, c);
         assert_eq!(given.as_deref(), Some(expected));
     });
     frame(&studio, cx, "merge-pdf");

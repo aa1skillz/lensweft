@@ -1326,4 +1326,5 @@ A-1033,Hanoi,90,Open
         cx.debug_bounds("table-form").unwrap()
     });
     assert!(cx.debug_bounds("read-file-tile").is_some());
+    assert!(cx.debug_bounds("read-inline-sample").is_none());
 }
