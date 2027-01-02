@@ -1,41 +1,116 @@
 //! Bounded, display-only previews. Never write these back to the workflow.
 use serde_json::Value;
 
-const HIDDEN: &str = "Hidden";
+use crate::catalog::{Locale, fold_search};
 const MAX_PARSE: usize = 8192;
 
-/// What is called like a secret is never shown, not even how long it is.
+fn hidden(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Hidden",
+        Locale::Vi => "Đã ẩn",
+    }
+}
+fn oversized(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Too large to preview",
+        Locale::Vi => "Quá lớn để xem trước",
+    }
+}
+
 pub(in crate::studio) fn is_secret(name: &str) -> bool {
-    let mut plain = name.to_lowercase();
-    plain.retain(char::is_alphanumeric);
-    [
-        "token",
-        "authorization",
-        "cookie",
-        "khoabimat",
-        "matma",
-        "apikey",
-        "password",
-        "passwd",
-        "passcode",
-        "pwd",
-        "privatekey",
-        "accesskey",
-        "secret",
-        "credential",
-        "mậtkhẩu",
-        "matkhau",
-        "mậtmã",
-        "khóabímật",
-    ]
-    .iter()
-    .any(|word| plain.contains(word))
+    let folded = fold_search(name);
+    let words = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    let plain = words.concat();
+    if matches!(
+        plain.as_str(),
+        "totaltokens" | "tokensused" | "tokencount" | "tokens" | "secretary" | "author"
+    ) {
+        return false;
+    }
+    words
+        .iter()
+        .any(|word| matches!(*word, "pin" | "otp" | "pwd" | "secret" | "token" | "matma"))
+        || words.windows(2).any(|pair| pair == ["mat", "ma"])
+        || [
+            "authorization",
+            "cookie",
+            "khoabimat",
+            "apikey",
+            "password",
+            "passwd",
+            "passcode",
+            "passphrase",
+            "bearer",
+            "privatekey",
+            "accesskey",
+            "credential",
+            "matkhau",
+            "accesstoken",
+            "refreshtoken",
+            "authtoken",
+            "clientsecret",
+            "secretkey",
+        ]
+        .iter()
+        .any(|word| plain.contains(word))
+        || plain.ends_with("token")
+        || plain.ends_with("secret")
+}
+
+// Only inspect key positions in unstructured text. Resolve escaped key letters
+// without interpreting path separators as JSON string escapes.
+fn private_assignment(text: &str) -> bool {
+    if !text.contains([':', '=', '\\']) {
+        return false;
+    }
+    let mut decoded = text.to_owned();
+    for _ in 0..6 {
+        if !decoded.contains('\\') {
+            break;
+        }
+        let mut rest = decoded.as_str();
+        let mut next = String::new();
+        while let Some((head, tail)) = rest.split_once('\\') {
+            next.push_str(head);
+            rest = tail;
+            if let Some(hex) = tail.strip_prefix('u').and_then(|t| t.get(..4))
+                && let Ok(code) = u32::from_str_radix(hex, 16)
+                && let Some(c) = char::from_u32(code)
+            {
+                next.push(c);
+                rest = &tail[5..];
+            }
+        }
+        next.push_str(rest);
+        decoded = next;
+    }
+    let mut previous: &str = "";
+    for part in decoded.split([':', '=']) {
+        if is_secret(previous)
+            || (["name", "key", "header"].iter().any(|n| {
+                previous
+                    .trim_matches(|c: char| c.is_whitespace() || c == '"')
+                    .eq_ignore_ascii_case(n)
+            }) && is_secret(part.split(',').next().unwrap_or_default()))
+        {
+            return true;
+        }
+        previous = part
+            .rsplit(['{', '[', ',', ';', '&'])
+            .next()
+            .unwrap_or_default();
+    }
+    false
 }
 
 /// A byte budget includes the ellipsis. Stop walking as soon as it is spent.
 struct Preview {
     text: String,
     limit: usize,
+    locale: Locale,
 }
 
 impl Preview {
@@ -60,10 +135,20 @@ impl Preview {
             return None;
         }
         if depth >= 24 {
-            return self.push("\"Hidden\"");
+            return self.push(&format!("\"{}\"", oversized(self.locale)));
         }
         match value {
             Value::Object(fields) => {
+                if fields.len() > MAX_PARSE {
+                    return self.push(&format!("\"{}\"", oversized(self.locale)));
+                }
+                let named_secret = fields.iter().any(|(key, v)| {
+                    ["name", "key", "header"]
+                        .iter()
+                        .any(|n| key.eq_ignore_ascii_case(n))
+                        && v.as_str()
+                            .is_some_and(|s| s.len() > MAX_PARSE || is_secret(s))
+                });
                 self.push("{")?;
                 for (index, (key, child)) in fields.iter().enumerate() {
                     if index > 0 {
@@ -74,8 +159,8 @@ impl Preview {
                     }
                     self.push(&Value::String(key.clone()).to_string())?;
                     self.push(": ")?;
-                    if is_secret(key) {
-                        self.push("\"Hidden\"")?;
+                    if is_secret(key) || (named_secret && key.eq_ignore_ascii_case("value")) {
+                        self.push(&format!("\"{}\"", hidden(self.locale)))?;
                     } else {
                         self.value(child, depth + 1)?;
                     }
@@ -94,16 +179,15 @@ impl Preview {
             }
             Value::String(text) => {
                 if text.len() > MAX_PARSE {
-                    return self.push("\"Hidden\"");
+                    return self.push(&format!("\"{}\"", oversized(self.locale)));
                 }
-                if text.trim_start().starts_with(['{', '[', '"']) {
-                    return match serde_json::from_str::<Value>(text) {
-                        Ok(inner) => self.value(&inner, depth + 1),
-                        Err(_) => self.push("\"Hidden\""),
-                    };
+                if text.trim_start().starts_with(['{', '[', '"'])
+                    && let Ok(inner) = serde_json::from_str::<Value>(text)
+                {
+                    return self.value(&inner, depth + 1);
                 }
-                if is_secret(text) {
-                    return self.push("\"Hidden\"");
+                if private_assignment(text) {
+                    return self.push(&format!("\"{}\"", hidden(self.locale)));
                 }
                 if text.len() > self.limit - self.text.len() {
                     return None;
@@ -115,30 +199,34 @@ impl Preview {
     }
 }
 
-pub(in crate::studio) fn safe_json(value: &Value, limit: usize) -> String {
+pub(in crate::studio) fn safe_json(value: &Value, limit: usize, locale: Locale) -> String {
     let mut preview = Preview {
         text: String::new(),
         limit,
+        locale,
     };
     let clipped = preview.value(value, 0).is_none();
     preview.finish(clipped)
 }
 
-pub(in crate::studio) fn safe_json_text(text: &str, limit: usize) -> String {
+pub(in crate::studio) fn safe_json_text(text: &str, limit: usize, locale: Locale) -> String {
     if text.len() <= MAX_PARSE
+        && text.trim_start().starts_with(['{', '[', '"'])
         && let Ok(value) = serde_json::from_str::<Value>(text)
     {
-        return safe_json(&value, limit);
+        return safe_json(&value, limit, locale);
     }
-    // Never echo a fragment of a malformed or oversized object.
-    let shown = if text.len() > MAX_PARSE || text.contains(['{', '[', '\\']) || is_secret(text) {
-        HIDDEN
+    let shown = if text.len() > MAX_PARSE {
+        oversized(locale)
+    } else if private_assignment(text) {
+        hidden(locale)
     } else {
         text
     };
     let mut preview = Preview {
         text: String::new(),
         limit,
+        locale,
     };
     let clipped = preview.push(shown).is_none();
     preview.finish(clipped)
@@ -155,7 +243,7 @@ mod tests {
             json!(inner.to_string()),
             json!(json!(inner.to_string()).to_string()),
         ] {
-            let shown = safe_json(&value, 400);
+            let shown = safe_json(&value, 400, Locale::En);
             assert!(!shown.contains("CANARY"));
             assert!(shown.contains("Paris") && shown.contains("Hidden"));
         }
@@ -169,18 +257,79 @@ mod tests {
             r#"{"Authorization":"CANARY""#,
             r#"{"khóa bí mật":"CANARY","cookie":"CANARY"}"#,
         ] {
-            assert!(!safe_json_text(text, 128).contains("CANARY"));
+            assert!(!safe_json_text(text, 128, Locale::En).contains("CANARY"));
         }
-        assert_eq!(safe_json_text("ordinary text", 128), "ordinary text");
+        assert_eq!(
+            safe_json_text("ordinary text", 128, Locale::En),
+            "ordinary text"
+        );
     }
 
     #[test]
     fn oversized_strings_are_bounded_before_encoding() {
         let value = Value::String("x".repeat(5_000_000));
         let start = std::time::Instant::now();
-        let shown = safe_json(&value, 80);
+        let shown = safe_json(&value, 80, Locale::En);
         eprintln!("large JSON preview {:?}", start.elapsed());
         assert!(shown.len() <= 80);
-        assert!(safe_json_text(value.as_str().unwrap(), 80).len() <= 80);
+        assert!(safe_json_text(value.as_str().unwrap(), 80, Locale::En).len() <= 80);
+    }
+    #[test]
+    fn secret_pairs_keep_the_name_only() {
+        for field in ["key", "header", "name"] {
+            let text = safe_json(
+                &json!([{(field):"Authorization","value":"Bearer CANARY"}]),
+                200,
+                Locale::En,
+            );
+            assert!(text.contains("Authorization") && !text.contains("CANARY"));
+        }
+    }
+    #[test]
+    fn names_respect_boundaries() {
+        for name in [
+            "khoá bí mật",
+            "khóa bí mật",
+            "passphrase",
+            "bearer",
+            "otp",
+            "PIN code",
+            "apiKey",
+            "access_token",
+        ] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in [
+            "Format match",
+            "total_tokens",
+            "tokens used",
+            "Secretary",
+            "Author",
+            "shipping",
+            "hotpot",
+        ] {
+            assert!(!is_secret(name), "{name}");
+        }
+    }
+    #[test]
+    fn pasted_text_uses_key_syntax() {
+        for text in ["[URGENT] Order 1001", r"C:\Data\a.csv", "secret words"] {
+            assert_eq!(safe_json_text(text, 200, Locale::En), text);
+        }
+        for text in [
+            "access_token=CANARY",
+            r#"HTTP 200 {\"access_token\":\"CANARY\"}"#,
+            r"p\u0077d=CANARY",
+        ] {
+            assert!(!safe_json_text(text, 200, Locale::En).contains("CANARY"));
+        }
+    }
+    #[test]
+    fn vietnamese_preview_distinguishes_size_from_secrets() {
+        assert_eq!(safe_json_text("pwd=abc", 80, Locale::Vi), "Đã ẩn");
+        assert_eq!(
+            safe_json_text(&"x".repeat(9000), 80, Locale::Vi),
+            "Quá lớn để xem trước"
+        );
     }
 }
