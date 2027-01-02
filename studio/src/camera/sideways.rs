@@ -365,9 +365,24 @@ impl Studio {
             let from = self.scroll.offset();
             let x = (from.x + delta.y).clamp(-most.x, px(0.));
             self.scroll.set_offset(point(x, from.y));
-            cx.stop_propagation();
-            cx.notify();
+        } else if !event.modifiers.modified()
+            && delta.x == px(0.)
+            && most.y > px(0.)
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.view == View::Flowchart)
+        {
+            // Use the same camera notification as horizontal motion. A native
+            // scroll confined to the nested view can replay stale card bounds.
+            let from = self.scroll.offset();
+            let y = (from.y + delta.y).clamp(-most.y, px(0.));
+            self.scroll.set_offset(point(from.x, y));
+        } else {
+            return;
         }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     pub(in super::super) fn sideways_bar(&self, cx: &Context<Self>) -> gpui::Div {
@@ -557,7 +572,11 @@ mod tests {
         wheel(&studio, cx, Modifiers::default());
         let after = studio.read_with(cx, |s, _| s.scroll.offset());
         assert_eq!(after.x, before.x);
-        assert!(after.y < before.y);
+        let most = studio.read_with(cx, |s, _| s.scroll.max_offset());
+        assert!(
+            after.y < before.y,
+            "{before:?} -> {after:?}, extent {most:?}"
+        );
         assert!(cx.debug_bounds("sideways-track").is_none());
     }
 
