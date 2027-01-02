@@ -62,6 +62,8 @@ mod check;
 mod commands;
 #[path = "data_page.rs"]
 mod data_page;
+#[path = "private_values.rs"]
+mod private_values;
 #[path = "date_parse_properties.rs"]
 mod date_parse_properties;
 #[path = "debugger.rs"]
