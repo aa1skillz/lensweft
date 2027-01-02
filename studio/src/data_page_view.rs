@@ -644,10 +644,17 @@ impl Studio {
             .editable()?
             .document()
             .saved_value(&variable.id)?;
-        Some(saved::shown(value, self.locale))
+        Some(if sensitive(&variable.name) {
+            hidden(self.locale)
+        } else {
+            saved::shown(value, self.locale)
+        })
     }
 
-    fn data_rows(&self, id: &Id) -> Option<usize> {
+    pub(super) fn data_rows(&self, id: &Id) -> Option<usize> {
+        if self.hidden_data(id) {
+            return None;
+        }
         let (report, at) = self.kept_table(id)?;
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
             return Some(table.rows().len());
@@ -660,7 +667,16 @@ impl Studio {
         let Some((report, at)) = self.kept_table(id) else {
             return Vec::new();
         };
-        let value = |cell: &String| run_results::excerpt(cell, false);
+        if self.hidden_data(id) {
+            return Vec::new();
+        }
+        let value = |name: &str, cell: &String| {
+            if sensitive(name) {
+                hidden(self.locale)
+            } else {
+                run_results::excerpt(cell, false)
+            }
+        };
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
             let cells = table.rows().first().map(|r| r.cells()).unwrap_or_default();
             return table
@@ -670,7 +686,7 @@ impl Studio {
                 .map(|(i, col)| Sample {
                     name: col.name.to_owned(),
                     ty: col.ty,
-                    value: cells.get(i).map(value),
+                    value: cells.get(i).map(|cell| value(col.name, cell)),
                 })
                 .collect();
         }
@@ -682,9 +698,12 @@ impl Studio {
             .take(limit)
             .enumerate()
             .map(|(i, name)| Sample {
-                name,
                 ty: Scalar::Text,
-                value: rows.first().and_then(|r| r.get(i)).map(value),
+                value: rows
+                    .first()
+                    .and_then(|r| r.get(i))
+                    .map(|cell| value(&name, cell)),
+                name,
             })
             .collect()
     }
@@ -720,7 +739,7 @@ impl Studio {
                     )
                 })
         };
-        let root = root.when(self.last_run_is_old(), |v| v.opacity(0.65));
+        let root = root.when(self.data_run() != DataRun::Current, |v| v.opacity(0.65));
         let limit = if query.is_empty() {
             FEW_COLUMNS
         } else {
@@ -762,30 +781,40 @@ impl Studio {
             .and_then(|p| page.structure.loops.get(p))
             .and_then(|row| row.samples.get(&id));
         let report = self.last_run();
-        let last = match report
-            .as_ref()
-            .map(|(r, _)| r)
-            .and_then(|r| r.outputs.iter().find(|(key, _)| key == &id))
-        {
-            Some((_, Value::ListText(texts))) => {
-                let n = self.locale.quantity(texts.len());
-                Some(match (self.locale, texts.len()) {
-                    (Locale::En, 1) => "1 item".to_owned(),
-                    (Locale::En, _) => format!("{n} items"),
-                    (Locale::Vi, _) => format!("{n} mục"),
-                })
+        let masked = page
+            .structure
+            .parents
+            .get(&id)
+            .and_then(|parent| page.structure.loops.get(parent))
+            .is_some_and(|r| r.masked.contains(&id));
+        let last = if masked || sensitive(&variable.name) {
+            Some(hidden(self.locale))
+        } else {
+            match report
+                .as_ref()
+                .map(|(r, _)| r)
+                .and_then(|r| r.outputs.iter().find(|(key, _)| key == &id))
+            {
+                Some((_, Value::ListText(texts))) => {
+                    let n = self.locale.quantity(texts.len());
+                    Some(match (self.locale, texts.len()) {
+                        (Locale::En, 1) => "1 item".to_owned(),
+                        (Locale::En, _) => format!("{n} items"),
+                        (Locale::Vi, _) => format!("{n} mục"),
+                    })
+                }
+                Some((_, Value::Record(_) | Value::Table(_))) => None,
+                _ if variable.ty == Scalar::FilePath => self.data_last_value(&id).map(|path| {
+                    path.rsplit(['/', '\\'])
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(&path)
+                        .to_owned()
+                }),
+                _ => self.data_last_value(&id),
             }
-            Some((_, Value::Record(_) | Value::Table(_))) => None,
-            _ if variable.ty == Scalar::FilePath => self.data_last_value(&id).map(|path| {
-                path.rsplit(['/', '\\'])
-                    .find(|s| !s.is_empty())
-                    .unwrap_or(&path)
-                    .to_owned()
-            }),
-            _ => self.data_last_value(&id),
         };
         // The rows are of a run from before a change.
-        let before = self.last_run_is_old()
+        let before = self.data_run() != DataRun::Current
             && (last.is_some() || sample.is_some() || self.data_rows(&variable.id).is_some());
         // The value is there to be seen. Read out is only that there is one.
         let read = match shown {
@@ -795,17 +824,15 @@ impl Studio {
                 say(self.locale, "saved in the workflow", "lưu trong quy trình")
             ),
             None if before => format!(
-                "{}, {caption}, {}",
+                "{}, {caption}{}",
                 variable.name,
-                say(
-                    self.locale,
-                    "from the last run, before your last change",
-                    "từ lượt chạy vừa rồi, trước lần sửa vừa rồi"
-                )
+                self.about_the_last_run(&id)
             ),
             None => format!("{}, {caption}", variable.name),
         };
-        let shown = if opened && last.is_some() {
+        let shown = if !opened && before && shown.is_some() {
+            shown
+        } else if opened && last.is_some() {
             // The detail already shows the full retained value.
             None
         } else if variable.ty == Scalar::DataTable {
@@ -1003,6 +1030,7 @@ impl Studio {
         } else {
             self.data_words(page, variable)
         };
+        let note = self.about_the_last_run(&variable.id);
         let count = self
             .data_rows(&variable.id)
             .map(|n| results::row_words(n, locale));
@@ -1061,6 +1089,21 @@ impl Studio {
                             .when(count.is_none(), |v| v.child(words)),
                     )
                     .children(rows),
+            )
+            .when(
+                !note.is_empty() && matches!(variable.ty, Scalar::DataTable | Scalar::Record),
+                |group| {
+                    let status =
+                        format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), note);
+                    group.child(
+                        parts
+                            .caption(status.clone())
+                            .id("data-run-status")
+                            .role(Role::Label)
+                            .aria_label(status)
+                            .whitespace_normal(),
+                    )
+                },
             )
             .children(self.saved_value_view(page, variable, theme, cx))
             .child(self.data_around(draft, all, variable, theme, cx))
@@ -1145,7 +1188,13 @@ impl Studio {
                 );
             }
         }
-        if self.last_run_is_old() {
+        if self.data_run() == DataRun::Unknown {
+            words += say(
+                locale,
+                ", previous result, latest outcome unknown",
+                ", kết quả trước, chưa rõ kết quả lượt mới nhất",
+            );
+        } else if self.data_run() == DataRun::Changed {
             words += say(
                 locale,
                 ", before your last change",
@@ -1198,6 +1247,9 @@ impl Studio {
                     .into_any_element(),
             )
         };
+        if sensitive(&variable.name) {
+            return quiet("data-hidden", hidden(locale));
+        }
         if let Some((report, _)) = self.last_run()
             && let Some((_, Value::Record(fields))) =
                 report.outputs.iter().find(|(id, _)| id == &variable.id)
@@ -1208,7 +1260,7 @@ impl Studio {
                     .flex_col()
                     .gap_1()
                     .children(fields.iter().map(|(name, value)| {
-                        let text = results::shown_text(value, locale);
+                        let text = preview_value(name, value, locale);
                         div()
                             .flex()
                             .gap_2()
@@ -1370,12 +1422,17 @@ impl Studio {
     /// What the last run put in a value, or what was answered for it.
     pub(super) fn data_last_value(&self, id: &Id) -> Option<String> {
         if let Some(answer) = self.last_answer(id) {
-            let answer = Value::Text(answer.to_owned());
-            return Some(results::shown_text(&answer, self.locale));
+            if self.hidden_data(id) {
+                return Some(hidden(self.locale));
+            }
+            return Some(run_results::excerpt(answer, false));
         }
         let (report, _) = self.last_run()?;
         let (_, value) = report.outputs.iter().find(|(output, _)| output == id)?;
-        Some(results::shown_text(value, self.locale))
+        if self.hidden_data(id) {
+            return Some(hidden(self.locale));
+        }
+        Some(preview_value("", value, self.locale))
     }
 
     fn data_column(
@@ -1410,6 +1467,7 @@ impl Studio {
                 let all = all.into_iter().filter(|words| !words.is_empty());
                 all.collect::<Vec<_>>().join(", ")
             }
+            None if sensitive(&name) => hidden(locale),
             None if !whole => String::new(),
             None if at < look.done => say(locale, "It cannot be counted", "Không đếm được").into(),
             None => say(locale, "Counting…", "Đang đếm…").into(),

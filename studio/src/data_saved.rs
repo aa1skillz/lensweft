@@ -85,9 +85,17 @@ pub(in crate::studio) fn shown(value: &SavedValue, locale: Locale) -> String {
     match value {
         SavedValue::Boolean(true) => say(locale, "Yes", "Có").into(),
         SavedValue::Boolean(false) => say(locale, "No", "Không").into(),
-        SavedValue::Text(text) if text.trim().is_empty() => say(locale, "Empty", "Trống").into(),
+        SavedValue::Text(text)
+            if text.chars().take(LONGEST).all(char::is_whitespace) && text.len() <= LONGEST =>
+        {
+            say(locale, "Empty", "Trống").into()
+        }
         value => {
-            let text = typed(value);
+            let text = if let SavedValue::Text(text) = value {
+                run_results::excerpt(text, false)
+            } else {
+                typed(value)
+            };
             let mut line: String = text
                 .chars()
                 .map(|one| if one.is_control() { ' ' } else { one })
@@ -135,7 +143,10 @@ impl Studio {
         let variable = page.chosen.as_ref().and_then(|id| {
             let mut all = document.variables().iter();
             all.find(|one| {
-                one.id == *id && one.scope == Scope::Input && SavedValue::TYPES.contains(&one.ty)
+                one.id == *id
+                    && !sensitive(&one.name)
+                    && one.scope == Scope::Input
+                    && SavedValue::TYPES.contains(&one.ty)
             })
         });
         let Some(variable) = variable else {

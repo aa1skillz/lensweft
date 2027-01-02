@@ -29,6 +29,7 @@ mod progress;
 
 #[path = "stepping.rs"]
 mod stepping;
+pub(super) use stepping::is_secret;
 
 #[path = "run_questions.rs"]
 mod questions;

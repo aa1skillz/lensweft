@@ -23,6 +23,7 @@ pub(in crate::studio) struct Overview {
     pub(super) rows: Option<RowsView>,
     facts: Option<RowsView>,
     caption: String,
+    facts_caption: String,
     showing_facts: bool,
 }
 
@@ -69,6 +70,14 @@ fn column_facts(cells: &Cells, locale: Locale) -> Cells {
         .iter()
         .enumerate()
         .map(|(i, name)| {
+            if sensitive(name) {
+                return vec![
+                    (*name).to_owned(),
+                    hidden(locale),
+                    hidden(locale),
+                    hidden(locale),
+                ];
+            }
             let values = rows.iter().filter_map(|row| row.get(i));
             let empty = values.clone().filter(|value| value.is_empty()).count();
             let distinct = values
@@ -88,6 +97,38 @@ fn column_facts(cells: &Cells, locale: Locale) -> Cells {
         names: names.map(str::to_owned).into(),
         rows,
     }
+}
+
+// Keep ordinary tables by reference. For mixed tables build a safe projection
+// before Kit measures, sorts or exposes any cell.
+fn display_cells(cells: Cells, locale: Locale) -> Cells {
+    let names = cells.names();
+    let mask = names.iter().map(|name| sensitive(name)).collect::<Vec<_>>();
+    if !mask.iter().any(|v| *v) {
+        return cells;
+    }
+    let names = names.into_iter().map(str::to_owned).collect();
+    let project = |row: &[String]| {
+        row.iter()
+            .zip(&mask)
+            .map(|(cell, secret)| {
+                if *secret {
+                    hidden(locale)
+                } else {
+                    run_results::excerpt(cell, false)
+                }
+            })
+            .collect()
+    };
+    let rows = match &cells {
+        Cells::Few { rows, .. } => rows.iter().map(|row| project(row)).collect(),
+        Cells::Result(report, i) => match &report.outputs[*i].1 {
+            Value::Table(t) => t.rows().iter().map(|r| project(r.cells())).collect(),
+            _ => vec![],
+        },
+        Cells::Table(t) => t.rows().iter().map(|r| project(r.cells())).collect(),
+    };
+    Cells::Few { names, rows }
 }
 
 impl Studio {
@@ -175,6 +216,7 @@ impl Studio {
             rows: None,
             facts: None,
             caption: String::new(),
+            facts_caption: String::new(),
             showing_facts: false,
         });
         tree.update(c, |state, c| {
@@ -200,10 +242,14 @@ impl Studio {
         {
             return;
         }
-        let cells = self.kept_table(&id).and_then(|(report, at)| match at {
-            Some(at) => Some(Cells::Result(report, at)),
-            None => results::first_cells(&report, &id),
-        });
+        let total = self.data_rows(&id);
+        let cells = self
+            .kept_table(&id)
+            .filter(|_| !self.hidden_data(&id))
+            .and_then(|(report, at)| match at {
+                Some(at) => Some(Cells::Result(report, at)),
+                None => results::first_cells(&report, &id),
+            });
         let locale = self.locale;
         let note = self.about_the_last_run(&id);
         let mut steps = vec![];
@@ -236,20 +282,16 @@ impl Studio {
         page.rows = cells.map(|cells| {
             let count = cells.count();
             let cols = cells.names().len();
-            let sample = matches!(cells, Cells::Few { .. }) || count > SAMPLE;
-            let n = count.min(SAMPLE);
-            let prefix = if sample {
-                say(locale, "Sample · ", "Mẫu · ")
-            } else {
-                ""
-            };
-            let rows = results::row_words(n, locale);
+            let total = total.unwrap_or(count);
+            let rows = results::first_rows_words(count, total, locale);
+            let sample = results::first_rows_words(count.min(SAMPLE), total, locale);
             let columns = match (locale, cols) {
                 (Locale::En, 1) => "1 column".to_owned(),
                 (Locale::En, _) => format!("{} columns", locale.quantity(cols)),
                 (Locale::Vi, _) => format!("{} cột", locale.quantity(cols)),
             };
-            page.caption = format!("{prefix}{rows} · {columns}{note}");
+            page.caption = format!("{rows} · {columns}{note}");
+            page.facts_caption = format!("{sample} · {columns}{note}");
             page.facts = Some(RowsView::of(
                 column_facts(&cells, locale),
                 None,
@@ -257,7 +299,7 @@ impl Studio {
                 w,
                 c,
             ));
-            RowsView::of(cells, Some((0..n).collect()), locale, w, c)
+            RowsView::of(display_cells(cells, locale), None, locale, w, c)
         });
         c.notify();
     }
@@ -291,6 +333,11 @@ impl Studio {
         let tree = tree(&page.tree, move |i, entry, on, _, _| {
             let item = entry.item();
             let label = div()
+                .id(("data-node", i))
+                .role(Role::TreeItem)
+                .aria_label(item.label.clone())
+                .aria_selected(on)
+                .text_size(px(metrics::BODY))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -361,6 +408,11 @@ impl Studio {
                 &page.rows
             };
             if let Some(grid) = grid {
+                let caption = if page.showing_facts {
+                    &page.facts_caption
+                } else {
+                    &page.caption
+                };
                 let room = page.room.clone();
                 let width = f32::from(room.get());
                 let measure = gpui::canvas(
@@ -376,10 +428,10 @@ impl Studio {
                 body = body
                     .child(
                         parts
-                            .caption(page.caption.clone())
+                            .caption(caption.clone())
                             .id("data-size")
                             .role(Role::Label)
-                            .aria_label(page.caption.clone()),
+                            .aria_label(caption.clone()),
                     )
                     .child(
                         div()
@@ -397,12 +449,26 @@ impl Studio {
                     1,
                 );
                 let report = self.last_run().map(|(r, _)| r);
-                if let Some((_, Value::Record(fields))) = report
+                let status = self.about_the_last_run(&v.id);
+                if !status.is_empty() {
+                    let text =
+                        format!("{}{}", say(locale, "Last run", "Lượt chạy vừa rồi"), status);
+                    body = body.child(
+                        parts
+                            .caption(text.clone())
+                            .id("data-origin")
+                            .role(Role::Label)
+                            .aria_label(text),
+                    );
+                }
+                if sensitive(&v.name) {
+                    details = details.item(say(locale, "Value", "Giá trị"), hidden(locale), 1);
+                } else if let Some((_, Value::Record(fields))) = report
                     .as_ref()
                     .and_then(|r| r.outputs.iter().find(|(id, _)| id == &v.id))
                 {
                     for (name, value) in fields {
-                        details = details.item(*name, results::shown_text(value, locale), 1);
+                        details = details.item(*name, preview_value(name, value, locale), 1);
                     }
                 } else if let Some(value) = self.data_last_value(&v.id) {
                     details = details.item(say(locale, "Last value", "Giá trị gần nhất"), value, 1);

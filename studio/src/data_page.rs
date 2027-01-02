@@ -442,7 +442,12 @@ fn listed(draft: &Draft) -> Vec<Row<'_>> {
                     .and_then(|n| ranks.get(n.id()).copied())
             })
             .flatten();
-        (*part, rank)
+        // A terminal table leads the tables that feed it, in writer order.
+        let terminal = variable.ty == Scalar::DataTable
+            && uses
+                .get(&variable.id)
+                .is_some_and(|refs| !refs.writers.is_empty() && refs.readers.is_empty());
+        (*part, *part == Part::Variables && !terminal, rank)
     });
     all
 }
@@ -537,6 +542,13 @@ impl Look {
                     let Some((_, Value::Table(table))) = report.outputs.get(at) else {
                         return None;
                     };
+                    if table
+                        .columns()
+                        .nth(column)
+                        .is_some_and(|c| sensitive(c.name))
+                    {
+                        return None;
+                    }
                     facts(table, column, &|| control.check().is_err())
                 });
                 let found = found.await;
@@ -785,7 +797,10 @@ impl Studio {
             }
             return;
         };
-        let (cells, whole) = match self.kept_table(&chosen) {
+        let (cells, whole) = match self
+            .kept_table(&chosen)
+            .filter(|_| !self.hidden_data(&chosen))
+        {
             Some((report, Some(at))) => (
                 Some(Cells::Result(Arc::clone(&report), at)),
                 Some((report, at)),
@@ -1031,3 +1046,60 @@ impl Studio {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "data_page_test.rs"]
 mod tests;
+
+fn sensitive(name: &str) -> bool {
+    in_memory_run::is_secret(name)
+}
+
+fn hidden(locale: Locale) -> String {
+    view::say(locale, "Hidden", "Đã ẩn").to_owned()
+}
+
+fn preview_value(name: &str, value: &Value, locale: Locale) -> String {
+    if sensitive(name) {
+        return hidden(locale);
+    }
+    match value {
+        Value::Text(text) if !text.is_empty() => {
+            results::with_dots(&run_results::excerpt(text, false), str::to_owned)
+        }
+        Value::FilePath(text) | Value::FolderPath(text) => run_results::excerpt(text, false),
+        Value::ListText(items) => format!(
+            "{} {}",
+            locale.quantity(items.len()),
+            view::say(locale, "items", "mục")
+        ),
+        Value::Record(_) => view::say(locale, "Record", "Bản ghi").into(),
+        _ => results::shown_text(value, locale),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum DataRun {
+    Current,
+    Changed,
+    Incomplete,
+    Unknown,
+}
+impl Studio {
+    fn data_run(&self) -> DataRun {
+        if self.run_left.is_some() && self.run_left == self.run_ended() {
+            DataRun::Unknown
+        } else if self.last_run_is_old() {
+            DataRun::Changed
+        } else if self
+            .last_run()
+            .is_some_and(|(r, _)| r.terminal != Terminal::Succeeded)
+        {
+            DataRun::Incomplete
+        } else {
+            DataRun::Current
+        }
+    }
+    fn hidden_data(&self, id: &Id) -> bool {
+        self.document
+            .editable()
+            .and_then(|d| d.document().variables().iter().find(|v| v.id == *id))
+            .is_none_or(|v| sensitive(&v.name))
+    }
+}

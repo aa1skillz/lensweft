@@ -13,6 +13,7 @@ pub(super) struct LoopRow {
     pub(super) source: String,
     inside: HashSet<Id>,
     pub(super) fields: Vec<Id>,
+    pub(super) masked: HashSet<Id>,
     pub(super) samples: HashMap<Id, String>,
 }
 
@@ -67,6 +68,9 @@ impl Structure {
                 shape.parents.insert(cell.item.clone(), item.clone());
                 if let Some(Cells::Few { names, rows }) = &first
                     && let Some(name) = cell.column.saved_name()
+                    && !sensitive(name)
+                    && !sensitive(&vars[by_id[items]].name)
+                    && !sensitive(&vars[by_id[&cell.item]].name)
                     && let Some(at) = names.iter().position(|n| n == name)
                     && names.iter().filter(|n| *n == name).count() == 1
                     && let Some(value) = rows.first().and_then(|r| r.get(at))
@@ -79,6 +83,15 @@ impl Structure {
                 LoopRow {
                     inside,
                     fields: cells.iter().map(|c| c.item.clone()).collect(),
+                    masked: cells
+                        .iter()
+                        .filter(|c| {
+                            sensitive(&vars[by_id[items]].name)
+                                || sensitive(&vars[by_id[&c.item]].name)
+                                || c.column.saved_name().is_some_and(sensitive)
+                        })
+                        .map(|c| c.item.clone())
+                        .collect(),
                     samples,
                     source: vars[by_id[items]].name.clone(),
                 },
