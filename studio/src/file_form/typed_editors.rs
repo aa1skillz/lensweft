@@ -43,7 +43,7 @@ enum LiteralKind {
     FilePath,
     BoundedFilePath,
     ExtractJson,
-    ConfirmTimeout,
+    ConfirmTimeout(wait_duration_units::Unit),
     RequestInputTimeout(wait_duration_units::Unit),
     RequestInputSchema,
     WaitMilliseconds(wait_duration_units::Unit),
@@ -160,13 +160,29 @@ impl LiteralKind {
                 } else {
                     wait_duration_units::REQUIRED
                 }),
-            Self::ConfirmTimeout => ConfirmTimeoutMillis::from_wire(value)
+            Self::ConfirmTimeout(unit) => unit
+                .parse_request(value)
+                .and_then(|v| ConfirmTimeoutMillis::new(v.millis()))
                 .map(|timeout| {
                     Some(Input::Duration(DurationLiteral::from_confirm_timeout(
                         timeout,
                     )))
                 })
-                .ok_or(CONFIRM_TIMEOUT_REQUIRED),
+                .ok_or(match unit {
+                    wait_duration_units::Unit::Milliseconds => CONFIRM_TIMEOUT_REQUIRED,
+                    wait_duration_units::Unit::Seconds => Msg::Source(
+                        "Enter a whole number from 1 to 86,400 seconds.",
+                        "Nhập số nguyên từ 1 đến 86.400 giây.",
+                    ),
+                    wait_duration_units::Unit::Minutes => Msg::Source(
+                        "Enter a whole number from 1 to 1,440 minutes.",
+                        "Nhập số nguyên từ 1 đến 1.440 phút.",
+                    ),
+                    wait_duration_units::Unit::Hours => Msg::Source(
+                        "Enter a whole number from 1 to 24 hours.",
+                        "Nhập số nguyên từ 1 đến 24 giờ.",
+                    ),
+                }),
             Self::RequestInputTimeout(unit) => unit
                 .parse_request(value)
                 .map(|timeout| {
@@ -541,7 +557,10 @@ impl LiteralEditor {
         use wait_duration_units::Profile;
         match (self.kind, profile) {
             (LiteralKind::WaitMilliseconds(unit), Profile::WaitInsert)
-            | (LiteralKind::RequestInputTimeout(unit), Profile::RequestSaved) => Some(unit),
+            | (
+                LiteralKind::RequestInputTimeout(unit) | LiteralKind::ConfirmTimeout(unit),
+                Profile::RequestSaved,
+            ) => Some(unit),
             _ => None,
         }
     }
@@ -560,8 +579,12 @@ impl LiteralEditor {
                 let editor = Self::wait_milliseconds_editor(&raw, next, theme, locale, cx);
                 Some(editor)
             }
-            LiteralKind::RequestInputTimeout(_) => Some(Self {
-                kind: LiteralKind::RequestInputTimeout(next),
+            LiteralKind::RequestInputTimeout(_) | LiteralKind::ConfirmTimeout(_) => Some(Self {
+                kind: if matches!(self.kind, LiteralKind::ConfirmTimeout(_)) {
+                    LiteralKind::ConfirmTimeout(next)
+                } else {
+                    LiteralKind::RequestInputTimeout(next)
+                },
                 preserve_empty: false,
                 input: cx.new(|cx| TextInput::single_line(theme, &raw, "timeout", cx)),
             }),
@@ -592,7 +615,11 @@ impl LiteralEditor {
                 let [_, timeout, _] = crate::catalog::request_input_v2_fields()?;
                 let name = next.request_label(locale).unwrap_or(timeout.key);
                 Some(Self {
-                    kind: LiteralKind::RequestInputTimeout(next),
+                    kind: if matches!(self.kind, LiteralKind::ConfirmTimeout(_)) {
+                        LiteralKind::ConfirmTimeout(next)
+                    } else {
+                        LiteralKind::RequestInputTimeout(next)
+                    },
                     preserve_empty: false,
                     input: cx.new(|cx| TextInput::single_line(theme, &converted, name, cx)),
                 })
@@ -813,7 +840,7 @@ impl LiteralEditor {
     ) -> Self {
         let name = field.key;
         Self {
-            kind: LiteralKind::ConfirmTimeout,
+            kind: LiteralKind::ConfirmTimeout(wait_duration_units::Unit::Milliseconds),
             preserve_empty: false,
             input: cx.new(|cx| TextInput::single_line(theme, "", name, cx)),
         }
@@ -1224,5 +1251,21 @@ mod tests {
                 None
             );
         }
+    }
+}
+
+#[test]
+fn confirm_timeout_in_minutes_names_the_limit() {
+    let Err(problem) =
+        LiteralKind::ConfirmTimeout(wait_duration_units::Unit::Minutes).parse("2000")
+    else {
+        panic!()
+    };
+    for (locale, limit) in [(Locale::En, "1,440 minutes"), (Locale::Vi, "1.440 phút")] {
+        assert!(
+            locale.label(problem).contains(limit),
+            "{}",
+            locale.label(problem)
+        );
     }
 }

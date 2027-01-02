@@ -46,6 +46,31 @@ pub(crate) fn choices(
     change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     choose: impl Fn(&str, &mut Window, &mut App) + 'static,
 ) -> Popover {
+    choice_menu(id, trigger, anchor, open, (items, true), change, choose)
+}
+
+/// Checked entries that can be switched independently.
+pub(crate) fn toggles(
+    id: impl Into<SharedString>,
+    trigger: (Stateful<Div>, &FocusHandle),
+    anchor: Anchor,
+    open: bool,
+    items: Vec<Option<Choice>>,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
+    choice_menu(id, trigger, anchor, open, (items, false), change, choose)
+}
+
+fn choice_menu(
+    id: impl Into<SharedString>,
+    trigger: (Stateful<Div>, &FocusHandle),
+    anchor: Anchor,
+    open: bool,
+    (items, single): (Vec<Option<Choice>>, bool),
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
     let (trigger, focus) = trigger;
     let focus = focus.clone();
     let id = id.into();
@@ -75,11 +100,16 @@ pub(crate) fn choices(
                 let select_first = window.last_input_was_keyboard()
                     && !items.iter().flatten().any(|item| item.checked);
                 let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                    let menu = menu
+                        .action_context(focus.clone())
+                        .accessibility_id(accessibility_id.clone())
+                        .scrollable(true);
                     items.iter().fold(
-                        menu.action_context(focus.clone())
-                            .accessibility_id(accessibility_id.clone())
-                            .single_selection()
-                            .scrollable(true),
+                        if single {
+                            menu.single_selection()
+                        } else {
+                            menu
+                        },
                         |menu, item| match item {
                             None => menu.separator(),
                             Some(Choice {
