@@ -374,6 +374,9 @@ fn table_sample(table: &lensweft_runtime::csv::DataTable, theme: Theme) -> Div {
 
 fn write_source(ui: &Instrument<'_, '_>) -> Option<Div> {
     let (at, row) = ui.row("table")?;
+    if let Some(needed) = ui.studio.needed_first(at, row, (ui.t, ui.locale), ui.cx) {
+        return Some(needed);
+    }
     let parts = Parts::new(ui.t, Density::Compact);
     let title = ui.locale.label(Msg::Source("Rows from", "Lấy hàng từ"));
     let chosen = row.selected();
@@ -418,7 +421,13 @@ fn write_source(ui: &Instrument<'_, '_>) -> Option<Div> {
                 };
                 div()
                     .mt_1()
-                    .child(parts.caption(words))
+                    .child(
+                        parts
+                            .note(words.clone())
+                            .id("file-write-preview-count")
+                            .role(Role::Note)
+                            .aria_label(words),
+                    )
                     .child(table_sample(table, ui.t))
             }))
             .children(ui.errors.at("table")),

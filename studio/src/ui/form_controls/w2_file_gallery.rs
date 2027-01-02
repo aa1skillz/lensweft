@@ -330,6 +330,8 @@ fn csv_write_case(app: &mut TestAppContext, locale: Locale) {
     }
     draw(cx);
     confirm_stop(cx);
+    cx.simulate_accessibility_activation();
+    draw(cx);
     let sample = locale.label(Msg::Source(
         "6 rows, 4 columns will be written",
         "Sẽ ghi 6 hàng, 4 cột",

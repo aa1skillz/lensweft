@@ -607,6 +607,10 @@ fn csv_write_output_field(field: &Field) -> bool {
         .is_some_and(|[_, _, _, output]| std::ptr::eq(field, output))
 }
 
+fn csv_write_table_field(field: &Field) -> bool {
+    crate::catalog::csv_write_v1_fields().is_some_and(|[table, ..]| std::ptr::eq(field, table))
+}
+
 fn excel_create_file_output_field(field: &Field) -> bool {
     crate::catalog::excel_create_file_v1_fields()
         .is_some_and(|[_, _, _, _, output]| std::ptr::eq(field, output))
@@ -3519,7 +3523,7 @@ impl BindingForm {
         }
         if row.waits_for_a_value() {
             // Its focus is on the button that adds what it needs, if any.
-            let offers = needed_first::offer(&row.field.ty).is_some();
+            let offers = needed_first::offer_for_field(row.field).is_some();
             return offers.then(|| row.focus.clone()).into_iter().collect();
         }
         if let Some(target) = &row.browser_target {
@@ -6934,10 +6938,7 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
-                if entry.csv_write_insert()
-                    && crate::catalog::csv_write_v1_fields()
-                        .is_some_and(|[table, ..]| std::ptr::eq(table, f))
-                {
+                if entry.csv_write_insert() && csv_write_table_field(f) {
                     let target = if current.is_some() {
                         lensweft_editor::PriorTextTarget::Saved {
                             workflow: draft.document().id(),

@@ -21,9 +21,7 @@ fn made_by(ty: &FieldType) -> Option<(Msg, &'static str)> {
     Some((Msg::Source(en, vi), maker))
 }
 
-/// Only these take what an earlier step made. Any other one takes a value that
-/// comes in with the run, so a step before it would lead nowhere.
-pub(super) fn takes_a_result(ty: &FieldType) -> bool {
+fn type_takes_a_result(ty: &FieldType) -> bool {
     matches!(
         ty,
         FieldType::List
@@ -33,10 +31,14 @@ pub(super) fn takes_a_result(ty: &FieldType) -> bool {
     )
 }
 
+pub(super) fn takes_a_result(field: &Field) -> bool {
+    csv_write_table_field(field) || type_takes_a_result(&field.ty)
+}
+
 /// What the field waits for, in one line.
 pub(in crate::studio) fn needs(ty: &FieldType, locale: Locale) -> Option<String> {
     let what = locale.label(made_by(ty)?.0);
-    Some(match (locale, takes_a_result(ty)) {
+    Some(match (locale, type_takes_a_result(ty)) {
         (Locale::En, true) => format!("Needs {what} from an earlier step."),
         (Locale::Vi, true) => format!("Cần {what} từ một bước đứng trước."),
         (Locale::En, false) => {
@@ -50,7 +52,15 @@ pub(in crate::studio) fn needs(ty: &FieldType, locale: Locale) -> Option<String>
 
 /// The step before this one that would fill the field.
 pub(in crate::studio) fn offer(ty: &FieldType) -> Option<&'static Entry> {
-    let (_, id) = made_by(ty).filter(|_| takes_a_result(ty))?;
+    offer_value(ty, type_takes_a_result(ty))
+}
+
+pub(super) fn offer_for_field(field: &Field) -> Option<&'static Entry> {
+    offer_value(&field.ty, takes_a_result(field))
+}
+
+fn offer_value(ty: &FieldType, takes_a_result: bool) -> Option<&'static Entry> {
+    let (_, id) = made_by(ty).filter(|_| takes_a_result)?;
     let offered = crate::catalog::Filter::default().results(id);
     let runs = |entry: &&Entry| entry.id == id && entry.can_insert();
     offered.into_iter().find(runs)
@@ -85,8 +95,18 @@ impl Studio {
         if !row.waits_for_a_value() {
             return None;
         }
-        let words = needs(&row.field.ty, locale)?;
-        let maker = offer(&row.field.ty);
+        let field = row.field;
+        let words = if csv_write_table_field(field) {
+            locale
+                .label(Msg::Source(
+                    "Needs a table from an earlier step or a workflow input.",
+                    "Cần bảng từ một bước đứng trước hoặc đầu vào quy trình.",
+                ))
+                .to_owned()
+        } else {
+            needs(&field.ty, locale)?
+        };
+        let maker = offer_for_field(field);
         Some(
             div()
                 .debug_selector(move || format!("needed-first-{index}"))

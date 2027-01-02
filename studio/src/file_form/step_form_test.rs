@@ -468,8 +468,11 @@ fn what_a_field_needs_first_can_fill_it(app: &mut TestAppContext) {
         for ((at, field), offers) in before.into_iter().zip(offers) {
             let name = format!("{} version {}: {}", entry.id, entry.version, field.key);
             let filled = !after.iter().any(|(still, _)| *still == at);
-            assert_eq!(filled, needed_first::takes_a_result(&field.ty), "{name}");
+            assert_eq!(filled, needed_first::takes_a_result(field), "{name}");
             assert!(filled || !offers, "{name} offers a step that leads nowhere");
+            if (entry.id, entry.version, field.key) == ("csv.write", 1, "table") {
+                assert!(offers, "{name} offers Read CSV when there is no table");
+            }
             seen += 1;
         }
     }
