@@ -1729,7 +1729,16 @@ fn full_table_csv_follows_visible_order_without_changing_report(app: &mut TestAp
         }
         assert!(path.is_file());
     };
-    click(cx, "result-row-header-1");
+    // The kit places the sort button immediately after the header text.
+    // Its first click sorts descending, its second ascending.
+    for _ in 0..2 {
+        let head = cx.debug_bounds("result-row-header-1").unwrap();
+        cx.simulate_click(
+            gpui::point(head.right() + gpui::px(7.), head.center().y),
+            Default::default(),
+        );
+        settle(cx);
+    }
     click(cx, "copy-result");
     let dock = cx.read_from_clipboard().unwrap().text().unwrap();
     assert_eq!(dock.lines().nth(1), Some("1.10\tTran"));
