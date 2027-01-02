@@ -46,7 +46,16 @@ pub(crate) fn choices(
     change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     choose: impl Fn(&str, &mut Window, &mut App) + 'static,
 ) -> Popover {
-    choices_with_icons(id, trigger, anchor, open, items, |_| None, change, choose)
+    choice_menu(
+        id,
+        trigger,
+        anchor,
+        open,
+        (items, true),
+        |_| None,
+        change,
+        choose,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -56,6 +65,51 @@ pub(crate) fn choices_with_icons(
     anchor: Anchor,
     open: bool,
     items: Vec<Option<Choice>>,
+    icon: fn(&str) -> Option<crate::style::Icon>,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
+    choice_menu(
+        id,
+        trigger,
+        anchor,
+        open,
+        (items, true),
+        icon,
+        change,
+        choose,
+    )
+}
+
+/// Checked entries that can be switched independently.
+pub(crate) fn toggles(
+    id: impl Into<SharedString>,
+    trigger: (Stateful<Div>, &FocusHandle),
+    anchor: Anchor,
+    open: bool,
+    items: Vec<Option<Choice>>,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
+    choice_menu(
+        id,
+        trigger,
+        anchor,
+        open,
+        (items, false),
+        |_| None,
+        change,
+        choose,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choice_menu(
+    id: impl Into<SharedString>,
+    trigger: (Stateful<Div>, &FocusHandle),
+    anchor: Anchor,
+    open: bool,
+    (items, single): (Vec<Option<Choice>>, bool),
     icon: fn(&str) -> Option<crate::style::Icon>,
     change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     choose: impl Fn(&str, &mut Window, &mut App) + 'static,
@@ -89,11 +143,16 @@ pub(crate) fn choices_with_icons(
                 let select_first = window.last_input_was_keyboard()
                     && !items.iter().flatten().any(|item| item.checked);
                 let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                    let menu = menu
+                        .action_context(focus.clone())
+                        .accessibility_id(accessibility_id.clone())
+                        .scrollable(true);
                     items.iter().fold(
-                        menu.action_context(focus.clone())
-                            .accessibility_id(accessibility_id.clone())
-                            .single_selection()
-                            .scrollable(true),
+                        if single {
+                            menu.single_selection()
+                        } else {
+                            menu
+                        },
                         |menu, item| match item {
                             None => menu.separator(),
                             Some(choice) if icon(&choice.key).is_some() => menu.menu_with_icon(

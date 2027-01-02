@@ -397,9 +397,9 @@ impl Script {
                 i.stage_ink(crate::input::StageInk::Plain);
                 i.leave_room(3.);
             });
-            row.to
-                .input
-                .update(cx, |i, _| i.tint_name(variables::type_tile(row.ty).family));
+            row.to.input.update(cx, |i, _| {
+                i.set_result_name(variables::type_tile(row.ty).family)
+            });
         }
         self.results.push(row);
     }
@@ -1541,9 +1541,9 @@ impl Studio {
             {
                 row.ty = *ty;
                 if python {
-                    row.to
-                        .input
-                        .update(cx, |i, _| i.tint_name(variables::type_tile(*ty).family));
+                    row.to.input.update(cx, |i, _| {
+                        i.set_result_name(variables::type_tile(*ty).family)
+                    });
                 }
                 row.columns.clear();
                 // The variable holds something else.

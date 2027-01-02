@@ -976,8 +976,7 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
     entry.choose_file_insert() && choose_file_output_field(field)
 }
 
-/// The form of an action that this version cannot run says so in one line, and
-/// the form of any other says nothing.
+/// Only notices needed while authoring belong under the form title.
 #[cfg(test)]
 fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTestContext) {
     let entry = studio.read_with(cx, |s, _| match &s.picker.as_ref().expect("a form").phase {
@@ -986,7 +985,7 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
     });
     assert_eq!(
         cx.debug_bounds("r4-config-support-notice").is_some(),
-        notice(entry, Locale::En).is_some(),
+        !library::RunSupport::of(entry).runs() || entry.http_get(),
         "{}",
         entry.id
     );
@@ -995,6 +994,12 @@ fn says_only_that_it_cannot_run(studio: &Entity<Studio>, cx: &mut gpui::VisualTe
 /// What someone has to know before this action is added. Most need no word.
 fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
     let support = library::RunSupport::of(entry);
+    if support == library::RunSupport::EditOnly {
+        return Some(locale.label(Msg::Source(
+            "This step can’t run yet.",
+            "Bước này chưa chạy được.",
+        )));
+    }
     if !support.runs() {
         return Some(locale.label(support.sentence()));
     }
@@ -1004,6 +1009,34 @@ fn notice(entry: &Entry, locale: Locale) -> Option<&'static str> {
             "Bạn xem từng yêu cầu trước khi lượt chạy gửi đi.",
         ))
     })
+}
+
+pub(super) fn binding_notice(
+    form: &BindingForm,
+    locale: Locale,
+    theme: Theme,
+) -> Option<Stateful<Div>> {
+    // A saved single field has its own heading. Keep request consent and
+    // platform requirements visible when editing all fields together.
+    if form.editing()
+        && (form.rows.len() == 1
+            || library::RunSupport::of(form.entry) == library::RunSupport::EditOnly)
+    {
+        return None;
+    }
+    let words = notice(form.entry, locale)?;
+    Some(
+        div()
+            .id("configuration-support-notice")
+            .debug_selector(|| "r4-config-support-notice".into())
+            .role(Role::Label)
+            .aria_label(words)
+            .flex_none()
+            .px_4()
+            .text_size(px(metrics::CAPTION))
+            .text_color(rgb(theme.muted))
+            .child(words),
+    )
 }
 
 // Display a stable disambiguator only when the name alone cannot identify a variable.
@@ -7831,6 +7864,19 @@ impl Studio {
                 }
             }
         }
+        if matches!(form.entry.id, "system.confirm" | "system.request_input")
+            && form.wait_display_units.is_some()
+            && one_field::lists()
+            && let Some(editor) = form
+                .rows
+                .iter()
+                .find(|r| r.field.key == "timeout")
+                .and_then(|r| r.input.as_ref())
+        {
+            editor
+                .entity()
+                .update(cx, |input, _| input.set_stage_number(18.));
+        }
         form.prepare_address(locale, window, cx);
         if one_field::lists() && form.entry.excel_session_insert() {
             for r in &form.rows {
@@ -7848,7 +7894,7 @@ impl Studio {
         if one_field::lists() && !batch && browser_target::page_form(entry) {
             browser_target::prepare(&mut form, locale, window, cx);
         }
-        stages::prepare(&form, cx);
+        stages::prepare(&form, locale, cx);
         form.questions = stages::Questions::mount(&form, theme, locale, window, cx);
         form.date_stage = stages::DateStage::mount(&form, locale, window, cx);
         if !matches!(mode, FormMode::Single(_)) {
@@ -8195,7 +8241,7 @@ impl Studio {
                 target.use_window(draft, &picker.target.slot, &session, window, cx);
             }
             if matches!(form.entry.id, "text.replace" | "text.split") {
-                stages::prepare(form, cx);
+                stages::prepare(form, self.locale, cx);
             }
             form.reveal_focus(window, cx);
             cx.notify();
@@ -9231,18 +9277,6 @@ impl Studio {
         };
         let grouped = form.has_saved_role_groups();
         let batch = form.batch.is_some();
-        let support_notice = || {
-            notice(form.entry, locale).map(|words| {
-                div()
-                    .id("configuration-support-notice")
-                    .debug_selector(|| "r4-config-support-notice".into())
-                    .role(Role::Label)
-                    .aria_label(words)
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(words)
-            })
-        };
         let page_footer = one_field::lists()
             && !batch
             && (browser_target::page_form(form.entry)
@@ -9328,9 +9362,7 @@ impl Studio {
                     .into_any_element()
                 } else {
                     // Always one item, so that a row keeps its place in the scroll.
-                    div()
-                        .children(support_notice().filter(|_| !page_footer))
-                        .into_any_element()
+                    div().into_any_element()
                 },
             );
         // A syntax status is presentation only, never a validation or Insert gate.
@@ -9400,7 +9432,7 @@ impl Studio {
         if lists && !batch {
             let (view, fields) = stages::render(self, form, locale, theme, window, cx, refusal);
             body = body
-                .when(view.is_some() && !grouped, |el| el.pt_0().gap(px(8.)))
+                .when(view.is_some() && !grouped, |el| el.pt(px(8.)).gap(px(18.)))
                 .children(view);
             mounted = fields;
         }
@@ -9772,8 +9804,12 @@ impl Studio {
                     || row.field.role == FieldRole::Output
                     || row.waits_for_a_value()
             };
+            let compact_timeout = lists
+                && row.field.key == "timeout"
+                && matches!(form.entry.id, "system.request_input" | "system.confirm")
+                && form.wait_display_units.is_some();
             let mut line = field_anatomy::row()
-                .when(setting, |line| {
+                .when(setting || compact_timeout, |line| {
                     line.flex_row().items_center().justify_between().gap_2()
                 })
                 .debug_selector(move || format!("r4-config-field-row-{i}"))
@@ -10859,6 +10895,7 @@ impl Studio {
                             div()
                                 .flex()
                                 .flex_none()
+                                .when(compact_timeout, |d| d.w(px(177.)).items_center())
                                 .gap_2()
                                 .child(editor.flex_1().min_w_0())
                                 .child(unit),
@@ -10956,16 +10993,14 @@ impl Studio {
                 body.child(line)
             };
         }
-        if page_footer {
-            if let Some((index, target)) = form
+        if page_footer
+            && let Some((index, target)) = form
                 .rows
                 .iter()
                 .enumerate()
                 .find_map(|(i, r)| r.browser_target.as_ref().map(|t| (i, t)))
-            {
-                body = body.child(target.details(form, index, locale, theme, cx));
-            }
-            body = body.children(support_notice());
+        {
+            body = body.child(target.details(form, index, locale, theme, cx));
         }
         let body = body.children(form.batch_preview(self, locale, theme, cx));
         if batch {

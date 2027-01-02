@@ -171,6 +171,10 @@ impl Finding {
                 "It can ask for texts, yes or no, whole numbers, dates and files. Give the step a value from a step before it.",
                 "Lượt chạy hỏi được văn bản, có hay không, số nguyên, ngày và tệp. Hãy lấy giá trị từ một bước đứng trước.",
             ),
+            What::Refused(Failure::UnsupportedAction) => say(
+                "Remove this step to run the rest of the workflow.",
+                "Bỏ bước này để chạy phần còn lại của quy trình.",
+            ),
             What::Refused(failure) => run_results::refused_advice(*failure, locale),
             What::MissingCompareColumn { .. } => say(
                 "In Run setup, you can choose a file that has this column.",
@@ -194,10 +198,11 @@ impl Finding {
 
 fn refused_title(failure: Failure, locale: Locale) -> String {
     let (en, vi) = match failure {
-        Failure::UnsupportedAction => (
-            "This version cannot run this step",
-            "Phiên bản này chưa chạy được bước này",
-        ),
+        Failure::UnsupportedAction => {
+            return locale
+                .label(library::RunSupport::EditOnly.sentence())
+                .to_owned();
+        }
         Failure::InvalidBinding | Failure::MissingValue => (
             "A value is missing or of another type",
             "Thiếu một giá trị, hoặc giá trị sai kiểu",

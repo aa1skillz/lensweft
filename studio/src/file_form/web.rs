@@ -626,6 +626,20 @@ mod tests {
             s.edit_every_field(entry, restore, w, cx);
         });
         focus(0, true, test);
+        assert!(test.debug_bounds("r4-config-support-notice").is_some());
+        test.update(|w, c| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            let locale = studio.read(c).locale;
+            let expected = if cfg!(windows) {
+                Msg::Source(
+                    "You see each request before a run sends it.",
+                    "Bạn xem từng yêu cầu trước khi lượt chạy gửi đi.",
+                )
+            } else {
+                crate::studio::web_run::WINDOWS_ONLY
+            };
+            assert!(tree.contains(locale.label(expected)));
+        });
         test.simulate_keystrokes("ctrl-a");
         test.simulate_input("https://orders.example.invalid/orders?limit=50");
         studio.update_in(test, |s, w, cx| {
