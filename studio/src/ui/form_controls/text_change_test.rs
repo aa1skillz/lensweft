@@ -185,18 +185,30 @@ fn mounted_wave(app: &mut TestAppContext) {
         ("number.add", "ledger", "123456789012", "987654321012"),
         ("number.divide", "error", "85", "0"),
     ];
-    for (id, name, a, b) in cases
-        .into_iter()
-        .take(if out.is_some() { cases.len() } else { 4 })
-    {
+    for (id, name, a, b) in cases.into_iter().enumerate().filter_map(|(i, case)| {
+        (out.is_some() || i < 4 || matches!(case.1, "ask" | "clamp")).then_some(case)
+    }) {
+        if std::env::var_os("LENSWEFT_W1_REVIEW").is_some()
+            && !matches!(
+                name,
+                "compose" | "if" | "ask" | "confirm" | "log" | "clamp" | "trim" | "replace" | "add"
+            )
+        {
+            continue;
+        }
         let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_scale_factor_change(1.);
         cx.simulate_resize(size(px(1366.), px(720.)));
         let mut data: serde_json::Value =
             serde_json::from_slice(include_bytes!("../../fixtures/order-check.lwflow")).unwrap();
-        data["variables"][0]["name"] = "Customer name from the previous delivery".into();
+        data["variables"][0]["name"] = if name == "chip" {
+            "Customer name from the previous delivery"
+        } else {
+            "Customer"
+        }
+        .into();
         data["variables"].as_array_mut().unwrap().push(
-            serde_json::json!({"id":"answers","name":"Answers","scope":"local","type":"Record"}),
+            serde_json::json!({"id":"answers","name":"Prior replies","scope":"local","type":"Record"}),
         );
         let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&data).unwrap()).unwrap()
         else {
@@ -226,6 +238,7 @@ fn mounted_wave(app: &mut TestAppContext) {
         });
         settle(cx);
         studio.update_in(cx, |s, w, c| {
+            let theme = s.theme();
             match &mut s.picker.as_mut().unwrap().phase {
                 Phase::Bindings(form) => {
                     assert_eq!(form.entry.id, id);
@@ -249,7 +262,20 @@ fn mounted_wave(app: &mut TestAppContext) {
                             "to" => "closed",
                             "message" if id == "system.notify" => b,
                             "message" => a,
-                            "timeout" => "60000",
+                            "timeout" => {
+                                row.input = row.input.as_ref().unwrap().with_other_unit(
+                                    wait_duration_units::Unit::Minutes,
+                                    theme,
+                                    Locale::En,
+                                    c,
+                                );
+                                row.input
+                                    .as_ref()
+                                    .unwrap()
+                                    .entity()
+                                    .update(c, |input, _| input.set_stage_number(18.));
+                                "1"
+                            }
                             _ => continue,
                         };
                         if value == "@" {
@@ -284,16 +310,55 @@ fn mounted_wave(app: &mut TestAppContext) {
         } else if name == "if" {
             crate::studio::table_form::presses::choose_subject(&studio, cx, 2);
         } else if name == "ask" {
+            cx.simulate_accessibility_activation();
             settle(cx);
-            for key in ["question-add-0", "question-kind-1", "question-required-1"] {
+            for key in ["question-add-0", "question-kind-1", "question-more-1"] {
+                if key == "question-more-1" {
+                    cx.update(|w, _| {
+                        assert!(
+                            w.debug_a11y_tree_json()
+                                .unwrap()
+                                .contains("Question 2, answer type, Yes / No")
+                        )
+                    });
+                }
                 let bounds = cx.debug_bounds(key).unwrap();
                 cx.simulate_click(bounds.center(), Default::default());
                 settle(cx);
+                if key != "question-add-0" {
+                    assert!(cx.debug_bounds("dropdown-menu").is_some());
+                    if key == "question-more-1" {
+                        let tree: serde_json::Value = cx.update(|w, _| {
+                            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap()
+                        });
+                        for label in ["Required", "Show key"] {
+                            let item = tree["nodes"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .map(|n| &n["aria"])
+                                .find(|a| a["label"] == label)
+                                .unwrap();
+                            assert_ne!(item["role"], "MenuItemRadio", "{label}");
+                        }
+                    }
+                    cx.simulate_keystrokes(if key == "question-kind-1" {
+                        "home down enter"
+                    } else {
+                        "home enter"
+                    });
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_millis(300));
+                    settle(cx);
+                }
                 if key == "question-add-0" {
                     cx.simulate_input("Gift wrap?");
                     settle(cx);
                 }
             }
+            let optional = cx.debug_bounds("question-optional-1").unwrap();
+            let more = cx.debug_bounds("question-more-1").unwrap();
+            assert!(more.left() - optional.right() >= px(8.));
             studio.read_with(cx,|s,c|{
                 let Phase::Bindings(form)=&s.picker.as_ref().unwrap().phase else {panic!()};
                 let schema:serde_json::Value=serde_json::from_str(form.rows[0].literal().unwrap().read(c).value()).unwrap();
@@ -301,12 +366,18 @@ fn mounted_wave(app: &mut TestAppContext) {
             });
         }
         settle(cx);
-        if let Some(dir) = &out {
-            let image = cx.update(|w, _| w.render_to_image()).unwrap();
-            image.save(dir.join(format!("wave-{name}.png"))).unwrap();
-        }
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(s.form_bounds(w).size.width, px(340.), "{name}");
+            assert_eq!(
+                s.document.editable().unwrap().editor().undo_depth(),
+                0,
+                "{name}"
+            );
+        });
         let selector = match id {
-            "text.format" | "control.if" => continue,
+            "text.format" => "compose-sketch",
+            "control.if" => "condition-yes",
             "system.log" => "log-add-fields",
             "system.request_input" => "ask-stage",
             "system.notify" | "system.confirm" => "message-stage",
@@ -314,5 +385,138 @@ fn mounted_wave(app: &mut TestAppContext) {
             _ => "scalar-stage",
         };
         assert!(cx.debug_bounds(selector).is_some(), "{id}");
+        assert!(cx.debug_bounds("draft-menu").is_some(), "draft menu {id}");
+        if name == "both" {
+            for (body, data) in [
+                ("segments-body-0", "logic-data-0"),
+                ("segments-body-1", "logic-data-1"),
+            ] {
+                let group = cx.debug_bounds(body).unwrap();
+                if let Some(button) = cx.debug_bounds(data) {
+                    assert!(
+                        group.right() <= button.left() && group.size.width > px(75.),
+                        "segments {group:?}, data {button:?}"
+                    );
+                }
+            }
+        }
+        if name == "clamp" && out.is_none() {
+            use gpui::MouseButton::Left;
+            for (value, key, edge) in [("0", "min", 0.97), ("200", "max", 0.03)] {
+                studio.update_in(cx, |s, w, c| {
+                    let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                        panic!()
+                    };
+                    for row in &f.rows {
+                        let text = match row.field.key {
+                            "value" => value,
+                            "min" | "max" => "100",
+                            _ => continue,
+                        };
+                        row.literal()
+                            .unwrap()
+                            .update(c, |i, c| i.restore_value(text, w, c));
+                    }
+                    c.notify();
+                });
+                settle(cx);
+                let track = cx.debug_bounds("limit-strip").unwrap();
+                let start = gpui::point(track.left() + track.size.width * edge, track.center().y);
+                cx.simulate_mouse_down(start, Left, Default::default());
+                for _ in 0..2 {
+                    cx.simulate_mouse_move(track.center(), Some(Left), Default::default());
+                    settle(cx);
+                }
+                cx.simulate_mouse_up(track.center(), Left, Default::default());
+                settle(cx);
+                studio.read_with(cx, |s, c| {
+                    let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                        panic!()
+                    };
+                    let row = f.rows.iter().find(|r| r.field.key == key).unwrap();
+                    assert_ne!(row.literal().unwrap().read(c).value(), "100", "{key}");
+                });
+            }
+        }
+        if name == "both" && out.is_none() {
+            cx.update(|w, c| {
+                let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                let focus = f.rows[0].focus.clone();
+                w.focus(&focus, c);
+            });
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(cx.debug_bounds("dropdown-menu").is_some());
+            cx.simulate_keystrokes("home enter");
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            settle(cx);
+            studio.read_with(cx, |s, _| {
+                let Phase::Bindings(f) = &s.picker.as_ref().unwrap().phase else {
+                    panic!()
+                };
+                assert_eq!(f.rows[0].selected().map(|(id, _)| id.as_str()), Some("u"));
+            });
+        }
+        if let Some(dir) = &out {
+            if matches!(name, "if" | "compose") {
+                cx.update(|w, c| w.blur(c));
+                settle(cx);
+            }
+            // Leave numeric editors to exercise the grouped display. The
+            // focused editor intentionally shows its exact editable digits.
+            if id.starts_with("number.") {
+                studio.update_in(cx, |s, w, c| w.focus(&s.picker.as_ref().unwrap().cancel, c));
+                settle(cx);
+            }
+            for saved in [false, true] {
+                if saved {
+                    if !matches!(name, "trim" | "add" | "replace") {
+                        break;
+                    }
+                    studio.update_in(cx, |s, w, c| s.submit(w, c));
+                    settle(cx);
+                    let (bytes, selected) = studio.read_with(cx, |s, _| {
+                        let draft = s.document.editable().unwrap();
+                        assert_eq!(draft.editor().undo_depth(), 1, "add {id}");
+                        (draft.workflow_bytes(), draft.selected.clone())
+                    });
+                    let Ok(OpenedWorkflow::Editable(flow)) = decode(&bytes) else {
+                        panic!("reopen {id}")
+                    };
+                    studio.update_in(cx, |s, w, c| {
+                        let mut draft = Draft::new(flow);
+                        draft.selected = selected;
+                        s.replace_document(Document::Editable(Box::new(draft)), "Saved", w, c);
+                        c.notify();
+                    });
+                    settle(cx);
+                    assert!(cx.debug_bounds("properties-menu").is_some(), "saved {id}");
+                    assert_eq!(
+                        studio.read_with(cx, |s, _| s
+                            .document
+                            .editable()
+                            .unwrap()
+                            .workflow_bytes()),
+                        bytes
+                    );
+                }
+                for (dark, suffix) in [(false, ""), (true, "-dark")] {
+                    studio.update(cx, |s, c| {
+                        s.apply_theme(dark, c);
+                        c.notify();
+                    });
+                    settle(cx);
+                    let prefix = if saved { "saved" } else { "wave" };
+                    let image = cx.update(|w, _| w.render_to_image()).unwrap();
+                    image
+                        .save(dir.join(format!("{prefix}-{name}{suffix}.png")))
+                        .unwrap();
+                }
+            }
+        }
     }
 }

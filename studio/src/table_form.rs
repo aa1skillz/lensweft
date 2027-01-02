@@ -268,11 +268,10 @@ impl TableForm {
         self.grew.get()
     }
 
-    pub(super) fn settle_room(&self, cx: &App) {
+    pub(super) fn settle_room(&self, _cx: &App) {
         let now = match &self.kind {
             Kind::Script(_) => true,
-            Kind::If(_) => false,
-            Kind::Compose(compose) => compose.has_text(cx),
+            Kind::If(_) | Kind::Compose(_) => false,
             Kind::Formula(formula) => formula.has_answer(),
             _ => self.preview.shown.is_some(),
         };
@@ -718,7 +717,13 @@ impl Studio {
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
             let label = locale.label(kind.gives()[at].label);
-            ValueField::result(table, name, label, cx)
+            let field = ValueField::result(table, name, label, cx);
+            if matches!(kind, Kind::Compose(_)) {
+                field.input.update(cx, |input, _| {
+                    input.set_result_name(crate::style::Family::Text)
+                });
+            }
+            field
         });
         let sources = match (kind.one_table(), self.picker.as_ref()) {
             (Some(_), Some(picker)) => self.readable_tables(picker),
