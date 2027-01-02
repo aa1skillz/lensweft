@@ -90,13 +90,12 @@ impl Studio {
     }
 }
 
-/// `content` and `items` are the most that the results can show at once, so the
-/// height stays while the user looks from one table to the next.
+/// Fit the selected result and the activity tabs within the available space.
 fn natural(content: f32, items: usize, screen: f32) -> f32 {
     let most = (screen * 0.42).clamp(260., 440.);
     let list = 40. + items as f32 * (results::ITEM + 2.);
     let list = if items == 0 { 0. } else { list };
-    (HEAD + content.max(list)).clamp(148., most).floor()
+    (HEAD + 38. + content.max(list)).clamp(130., most).floor()
 }
 
 impl Studio {
@@ -109,8 +108,17 @@ impl Studio {
             f32::from(chosen).max(LEAST)
         } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
             let (content, items) = results.extent();
-            natural(content, items, screen)
-        } else if self.sheet.height.get() as f32 >= LEAST {
+            if self.last_width >= 900 && items == 0 && results.only_title() {
+                HEAD + 38.
+            } else {
+                natural(content, items, screen)
+            }
+        } else if let Some(content) = results
+            .and_then(results::Results::activity_height)
+            .filter(|_| self.last_width >= 900)
+        {
+            natural(content, 0, screen)
+        } else if self.sheet.height.get() as f32 >= 260. {
             // Another page of the same run keeps the height.
             self.sheet.height.get() as f32
         } else {
@@ -139,7 +147,7 @@ impl Studio {
         let compared = results.differences();
         let pairs = compared.filter(|_| !self.plain_comparison);
         let dimensions = match pairs {
-            Some(pairs) => pairs.caption(locale, cx),
+            Some(_) => results.view_caption(false, locale, cx)?,
             None => table.view.read(cx).dimensions().to_string(),
         };
         let compares = compared.is_some();
@@ -151,7 +159,7 @@ impl Studio {
         let body = match pairs {
             Some(pairs) => {
                 let view = div().h_full().flex_1().min_w_0();
-                let view = view.child(pairs.view(&table.title, theme, cx));
+                let view = view.child(pairs.view(&dimensions, theme, cx));
                 let room = self.last_width as f32 - 2. * results::INSET;
                 let both = pairs.with_chosen(view, room, theme, cx);
                 div().flex().size_full().child(both).into_any_element()
@@ -650,7 +658,8 @@ mod tests {
 
     #[test]
     fn few_rows_take_little_room_and_many_rows_not_all_of_it() {
-        assert_eq!(natural(40., 0, 1000.), 148.);
+        // The minimum fits the result heading, a short answer and the page tabs.
+        assert_eq!(natural(40., 0, 1000.), 130.);
         assert!(natural(300., 0, 1000.) > natural(200., 0, 1000.));
         assert_eq!(natural(400_000., 2, 1000.), 420.);
         assert_eq!(natural(90., 40, 700.), 294.);

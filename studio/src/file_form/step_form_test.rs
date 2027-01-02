@@ -317,7 +317,11 @@ fn a_new_step_can_keep_its_result_in_a_value_that_is_there(app: &mut TestAppCont
 #[gpui::test]
 fn save_as_activation_commits_the_displayed_existing_id(app: &mut TestAppContext) {
     let (studio, cx) = bound(app);
-    for key in ["space", "enter"] {
+    for (locale, key) in [Locale::En, Locale::Vi]
+        .into_iter()
+        .flat_map(|locale| ["space", "enter"].map(|key| (locale, key)))
+    {
+        studio.update(cx, |s, _| s.locale = locale);
         adding(&studio, cx, ("text.trim", 1));
         into_text(&studio, cx, 0);
         cx.simulate_input("  Order  ");
@@ -471,4 +475,71 @@ fn what_a_field_needs_first_can_fill_it(app: &mut TestAppContext) {
     }
     assert_eq!(refused, [("excel.read_range", 1), ("excel.close", 1)]);
     assert!(seen > 10, "{seen}");
+}
+
+#[gpui::test]
+fn save_as_pointer_escape_and_new_name_keep_the_visible_destination(app: &mut TestAppContext) {
+    let (studio, cx) = bound(app);
+    for locale in [Locale::En, Locale::Vi] {
+        studio.update(cx, |s, _| s.locale = locale);
+        adding(&studio, cx, ("text.trim", 1));
+        into_text(&studio, cx, 0);
+        cx.simulate_input("  Order  ");
+        frame(cx);
+        let press = |cx: &mut VisualTestContext, id: &'static str| {
+            let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            cx.simulate_click(button.center(), Default::default());
+            frame(cx);
+        };
+        press(cx, "r4-switch-result-destination");
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert!(form(&studio, cx, |f, _| !f.list_open()
+            && f.rows.last().unwrap().active_local().is_some()));
+        press(cx, "r4-switch-result-destination");
+        press(cx, "dropdown-menu");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        frame(cx);
+        assert!(form(&studio, cx, |f, _| f
+            .rows
+            .last()
+            .unwrap()
+            .selected()
+            .is_some()));
+        press(cx, "r4-switch-result-destination");
+        let name = form(&studio, cx, |f, c| {
+            f.rows
+                .last()
+                .unwrap()
+                .active_local()
+                .unwrap()
+                .name
+                .focus_handle(c)
+        });
+        cx.update(|w, c| w.focus(&name, c));
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Trimmed order");
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        press(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let Some(Node::Action {
+                action: Action::Catalog(step),
+                ..
+            }) = draft.selected_node()
+            else {
+                panic!("saved step")
+            };
+            let output = &step.bindings().outputs["text"];
+            assert!(
+                draft
+                    .document()
+                    .variables()
+                    .iter()
+                    .any(|v| &v.id == output && v.name == "Trimmed order")
+            );
+        });
+    }
 }

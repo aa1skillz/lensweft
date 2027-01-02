@@ -375,6 +375,8 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
     let folder = tempfile::tempdir().unwrap();
     let a = csv(&folder, "before.csv");
     let b = csv(&folder, "after.csv");
+    // One changed row and one equal row exercise the sheet and its full view.
+    std::fs::write(&b.path, "ID,Amount\nA,11\nB,20\n").unwrap();
     let (studio, cx) = app.add_window_view(|window, cx| {
         let mut studio = Studio::with_preferences(window, cx, Err(()));
         studio.start_at_home(window, cx);
@@ -423,6 +425,15 @@ fn home_keyboard_does_not_create_steps_until_review_is_accepted(app: &mut gpui::
         let report = studio.last_report().expect("the comparison ran");
         assert_eq!(report.terminal, Terminal::Succeeded);
     });
+    assert!(cx.debug_bounds("difference-answer").is_some());
+    assert!(cx.debug_bounds("difference-row-0").is_some());
+    assert!(cx.debug_bounds("difference-cloth").is_none());
+    studio.read_with(cx, |studio, _| {
+        let comparison = studio.results.as_ref().unwrap().comparison().unwrap();
+        assert_eq!((comparison.different, comparison.same), (1, 1));
+    });
+    studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
+    mounted_frame(cx);
     assert!(cx.debug_bounds("difference-cloth").is_some());
 }
 
@@ -576,10 +587,11 @@ fn the_rule_in_the_head_of_results_is_one_edit_and_compares_again(app: &mut gpui
 #[gpui::test]
 fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let orders = "No,Amount\n1,10\n2,20\n3,30\n5,50\n";
-    let invoices = "No,Amount\n1,10\n2,21\n3,30\n9,90\n";
+    // Short numeric changes fit in the grid. Long notes need the detail beside it.
+    let orders = "No,Note\n1,same\n2,Delivery on Monday\n3,same\n5,Delivery on Friday\n";
+    let invoices = "No,Note\n1,same\n2,Delivery on Sunday\n3,same\n9,Delivery on Monday\n";
     let (studio, cx) = reviewed(app, &folder, [orders, invoices]);
-    pick(&studio, cx, |pick| matches!(pick, Pick::Apply(_)));
+    compare_by_no(&studio, cx);
     wait_for_dropped_run(&studio, cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     mounted_frame(cx);
@@ -587,11 +599,30 @@ fn the_chosen_row_stands_beside_the_differences(app: &mut gpui::TestAppContext) 
     let chosen = cx.debug_bounds("difference-chosen").unwrap();
     assert!(table.right() <= chosen.left());
     // Without a choice it is the first row, which differs in one column.
+    assert!(cx.debug_bounds("difference-chosen-key-0-0").is_some());
     assert!(cx.debug_bounds("difference-chosen-0").is_some());
+    let values = studio.read_with(cx, |studio, cx| {
+        let shown = studio.results.as_ref().unwrap().differences().unwrap();
+        assert!(
+            shown
+                .caption(crate::studio::Locale::En, cx)
+                .ends_with("matched by No")
+        );
+        shown.large(0, cx).1.map(|(text, _)| text)
+    });
+    assert_eq!(values, ["Delivery on Monday", "Delivery on Sunday"]);
+    cx.simulate_resize(size(px(1366.), px(768.)));
+    mounted_frame(cx);
+    let detail = cx.debug_bounds("difference-chosen").unwrap();
+    for side in ["difference-chosen-0-0", "difference-chosen-0-1"] {
+        let note = cx.debug_bounds(side).unwrap();
+        assert_eq!(detail.intersect(&note), note, "{side} needs scrolling");
+    }
     let other = cx.debug_bounds("difference-row-1").unwrap();
     cx.simulate_click(other.center(), Default::default());
     mounted_frame(cx);
     assert!(cx.debug_bounds("difference-chosen").is_some());
+    assert!(cx.debug_bounds("difference-chosen-key-1-0").is_some());
     assert!(cx.debug_bounds("difference-chosen-0").is_none());
     cx.simulate_resize(size(px(480.), px(720.)));
     mounted_frame(cx);

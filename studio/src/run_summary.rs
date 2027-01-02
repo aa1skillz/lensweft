@@ -137,7 +137,8 @@ struct Step {
     id: Id,
     focus: FocusHandle,
     ordinal: usize,
-    title: String,
+    title: crate::model::AnchorTitle,
+    loop_caption: Option<[String; 2]>,
     state: State,
     selected: Option<Branch>,
     /// Item numbers of the loops around this step when it last reported.
@@ -152,6 +153,14 @@ pub(in crate::studio) struct Summary {
 }
 
 impl Step {
+    fn title(&self, locale: Locale) -> String {
+        let title = self.title.render(locale);
+        match &self.loop_caption {
+            Some(captions) => format!("{title} · {}", captions[usize::from(locale == Locale::Vi)]),
+            None => title,
+        }
+    }
+
     fn progress(&self, locale: Locale) -> Option<String> {
         if self.no_items && self.state == State::Completed {
             let none = locale.label(Msg::Source("no items", "không có phần tử"));
@@ -171,12 +180,7 @@ impl Step {
 type ItemsAround = (Vec<Id>, Vec<(usize, usize)>);
 
 impl Summary {
-    pub(in crate::studio) fn capture(
-        draft: &Draft,
-        report: &RunReport,
-        locale: Locale,
-        c: &App,
-    ) -> Self {
+    pub(in crate::studio) fn capture(draft: &Draft, report: &RunReport, c: &App) -> Self {
         let mut facts = HashMap::<Id, Facts>::new();
         let mut position = loop_progress::Position::default();
         let mut around = HashMap::<Id, ItemsAround>::new();
@@ -221,7 +225,6 @@ impl Summary {
         struct Walk<'a> {
             draft: &'a Draft,
             report: &'a RunReport,
-            locale: Locale,
             c: &'a App,
             facts: HashMap<Id, Facts>,
             items: HashMap<Id, ItemsAround>,
@@ -282,18 +285,19 @@ impl Summary {
                         ordinal: self.visited,
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
-                        title: match node {
-                            Node::ForEach { items, .. } => format!(
-                                "{} · {}",
-                                self.draft.localized_title(node, self.locale),
-                                loop_form::caption(
-                                    self.draft,
-                                    items,
-                                    node.loop_locals(),
-                                    self.locale
-                                )
-                            ),
-                            _ => self.draft.localized_title(node, self.locale).to_owned(),
+                        title: self.draft.anchor_title(node),
+                        loop_caption: match node {
+                            Node::ForEach { items, .. } => {
+                                Some([Locale::En, Locale::Vi].map(|locale| {
+                                    loop_form::caption(
+                                        self.draft,
+                                        items,
+                                        node.loop_locals(),
+                                        locale,
+                                    )
+                                }))
+                            }
+                            _ => None,
                         },
                         state,
                         selected: facts.selected,
@@ -326,7 +330,6 @@ impl Summary {
         let mut walk = Walk {
             draft,
             report,
-            locale,
             c,
             facts,
             items: around,
@@ -335,10 +338,22 @@ impl Summary {
             visited: 0,
         };
         walk.nodes(draft.document().body(), false);
+        // One summary row per authored step, ordered by its first event. Steps
+        // without events stay in document order at the end.
+        let mut order = HashMap::new();
+        for (at, event) in report.events.iter().enumerate() {
+            order.entry(&event.node).or_insert(at);
+        }
+        walk.steps
+            .sort_by_key(|step| order.get(&step.id).copied().unwrap_or(usize::MAX));
         Self {
             steps: walk.steps,
             truncated: walk.visited > MAX_STEPS,
         }
+    }
+
+    pub(in crate::studio) fn step_count(&self) -> usize {
+        self.steps.len()
     }
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]
@@ -346,8 +361,8 @@ impl Summary {
         self.steps.iter().map(|step| &step.id).collect()
     }
 
-    pub(in crate::studio) fn title(&self, node: &Id) -> String {
-        let title = self.step(node).map(|step| step.title.clone());
+    pub(in crate::studio) fn title(&self, node: &Id, locale: Locale) -> String {
+        let title = self.step(node).map(|step| step.title(locale));
         title.unwrap_or_else(|| node.as_str().to_owned())
     }
 
@@ -390,7 +405,7 @@ impl Summary {
             return None;
         };
         let step = self.step(node).filter(|step| step.is_loop)?;
-        loop_progress::limit(failure, &step.title, locale)
+        loop_progress::limit(failure, &step.title(locale), locale)
     }
 
     /// The failure in one line for the terminal report, when a loop is
@@ -407,7 +422,7 @@ impl Summary {
         let step = self.step(self.failed_step()?)?;
         let progress = step.progress(locale)?;
         let caption = locale.label(Msg::Source("Stopped at step", "Dừng ở bước"));
-        Some(format!("{caption}: {}, {progress}", step.title))
+        Some(format!("{caption}: {}, {progress}", step.title(locale)))
     }
 
     pub(in crate::studio) fn failed_step(&self) -> Option<&Id> {
@@ -471,7 +486,7 @@ impl Summary {
             let mut name = format!(
                 "{}. {}. {}",
                 step.ordinal,
-                step.title,
+                step.title(locale),
                 step.state.label(locale)
             );
             if !facts.is_empty() {
@@ -491,37 +506,30 @@ impl Summary {
                 .track_focus(&step.focus)
                 .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
                 .when(on, |row| row.bg(rgb(theme.selection)))
-                .h_auto()
-                .min_h(px(metrics::ROW_COMFORTABLE))
+                .h(px(32.))
                 .w_full()
                 .flex_none()
                 .px_2()
-                .py(px(5.))
-                .gap(px(10.))
+                .gap_2()
                 .child(icon.glyph(tone).flex_none())
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(18.))
-                        .text_color(rgb(theme.muted))
-                        .child(locale.quantity(step.ordinal)),
-                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(step.title.clone()))
-                        .when(!facts.is_empty(), |words| {
-                            words.child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(metrics::CAPTION))
-                                    .line_height(px(metrics::CAPTION_LINE))
-                                    .text_color(rgb(theme.muted))
-                                    .child(facts),
-                            )
-                        }),
+                        .truncate()
+                        .child(step.title(locale)),
                 )
+                .when(!facts.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_initial()
+                            .min_w_0()
+                            .max_w(gpui::relative(0.6))
+                            .truncate()
+                            .text_color(rgb(theme.muted))
+                            .child(facts),
+                    )
+                })
                 .on_action(
                     c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_step(&id, w, c)),
                 )
@@ -603,7 +611,7 @@ mod tests {
             outputs: vec![],
         };
         cx.update(|c| {
-            let projected = Summary::capture(&draft, &report, Locale::En, c);
+            let projected = Summary::capture(&draft, &report, c);
             assert!(
                 projected
                     .steps
@@ -625,7 +633,7 @@ mod tests {
         });
         report.events.remove(0);
         cx.update(|c| {
-            let projected = Summary::capture(&draft, &report, Locale::En, c);
+            let projected = Summary::capture(&draft, &report, c);
             assert!(
                 projected
                     .steps
