@@ -941,3 +941,112 @@ fn a_hanging_recent_preview_does_not_delay_other_cards(app: &mut TestAppContext)
         !s.home.as_ref().unwrap().facts.contains_key(&slow)
     }));
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn mounted_home_shelf(app: &mut TestAppContext) {
+    let Some(dir) = std::env::var_os("LENSWEFT_FORM_GALLERY") else {
+        return;
+    };
+    let _head = crate::ui::form_controls::field::gallery::renderer(app);
+    let files = tempfile::tempdir().unwrap();
+    let (studio, cx) = mount(app, (1366., 720.));
+    keep_runs(&studio, cx, files.path());
+    let samples = [
+        (
+            "Orders by shop",
+            "Đơn theo cửa hàng",
+            include_bytes!("../samples/start-orders.lwflow").as_slice(),
+        ),
+        (
+            "Clean order codes",
+            "Làm sạch mã đơn hàng",
+            include_bytes!("../samples/start-order-code.lwflow").as_slice(),
+        ),
+        (
+            "Days remaining",
+            "Số ngày còn lại",
+            include_bytes!("../samples/start-due-date.lwflow").as_slice(),
+        ),
+        (
+            "Invoice total",
+            "Tính tổng hóa đơn",
+            include_bytes!("../samples/start-bill.lwflow").as_slice(),
+        ),
+        (
+            "Read JSON",
+            "Đọc JSON",
+            include_bytes!("../samples/start-json.lwflow").as_slice(),
+        ),
+        (
+            "Each item",
+            "Duyệt danh sách",
+            include_bytes!("../samples/start-list.lwflow").as_slice(),
+        ),
+    ];
+    for locale in Locale::ALL {
+        studio.update_in(cx, |s, w, c| {
+            s.take_home();
+            s.recent_workflows.clear();
+            s.locale = locale;
+            s.start_at_home(w, c);
+        });
+        for stage in ["first", "home"] {
+            if stage == "home" {
+                let now = preferences::now();
+                studio.update_in(cx, |s, w, c| {
+                    s.take_home();
+                    for i in (0..200).rev() {
+                        let (en, vi, bytes) = samples[i % samples.len()];
+                        let title = if locale == Locale::En { en } else { vi };
+                        let name = if i < 6 {
+                            title.to_owned()
+                        } else {
+                            format!("{title} {i:03}")
+                        };
+                        let path = files.path().join(format!("{name}.lwflow"));
+                        if i != 8 {
+                            std::fs::write(&path, bytes).unwrap();
+                        }
+                        let day = match i {
+                            0..=4 => 0,
+                            5..=28 => 2,
+                            _ => 12,
+                        };
+                        s.change_recents(
+                            RecentEdit::Visit(&path, now - day * 86_400_000_000 - i as u64, None),
+                            c,
+                        );
+                    }
+                    let began = std::time::Instant::now();
+                    s.start_at_home(w, c);
+                    eprintln!(
+                        "Home {} entries, open returned in {:?}",
+                        s.recent_workflows.len(),
+                        began.elapsed()
+                    );
+                });
+            }
+            for (width, height) in [(1366, 720), (1920, 1080)] {
+                cx.simulate_resize(size(px(width as f32), px(height as f32)));
+                for (theme, dark) in [("light", false), ("dark", true)] {
+                    studio.update(cx, |s, c| {
+                        s.apply_theme(dark, c);
+                        c.notify()
+                    });
+                    for _ in 0..4 {
+                        settle(cx);
+                        cx.executor().advance_clock(PATIENCE);
+                    }
+                    let image = cx.update(|w, _| w.render_to_image()).unwrap();
+                    image
+                        .save(
+                            Path::new(&dir)
+                                .join(format!("{stage}-{}-{theme}-{width}.png", locale.code())),
+                        )
+                        .unwrap();
+                }
+            }
+        }
+    }
+}

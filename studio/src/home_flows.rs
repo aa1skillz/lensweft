@@ -1,5 +1,7 @@
 //! Home as the canvas seen from far away: the workflows that ran last with their
 //! steps, and beside them the ways to begin.
+#[path = "home_shelf.rs"]
+mod shelf;
 use super::known::{FIND, FORGET, Known};
 use super::sample::Sample;
 use super::sketch::{NAMES, Scale, Sketch, Went, picture};
@@ -309,7 +311,13 @@ impl Studio {
     }
 
     /// One thing to begin with. It opens a new workflow at that step.
-    fn first(&self, home: &Home, at: usize, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn first(
+        &self,
+        home: &Home,
+        at: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let (text, id, version) = FIRSTS[at];
         let (icon, family) = icon_of(id, version);
         let tone = theme.tone(family);

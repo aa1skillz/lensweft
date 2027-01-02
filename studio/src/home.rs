@@ -194,6 +194,9 @@ pub(super) struct Home {
     told: u64,
     /// What the first steps of each template look like.
     drawings: [Vec<(Icon, crate::style::Family)>; STARTS.len()],
+    on_shelf: Cell<bool>,
+    shelf_scroll: gpui::ScrollHandle,
+    lines: RefCell<Vec<f32>>,
     scroll: gpui::ScrollHandle,
     /// The look at the files that still counts.
     look: Rc<()>,
@@ -251,6 +254,9 @@ impl Home {
                     },
                 )
             }),
+            on_shelf: Cell::new(false),
+            shelf_scroll: gpui::ScrollHandle::new(),
+            lines: RefCell::default(),
             scroll: gpui::ScrollHandle::new(),
             look: Rc::new(()),
             reads: Vec::new(),
@@ -552,6 +558,13 @@ impl Studio {
                                     });
                                 });
                             }
+                            let mut fact = fact;
+                            if fact.state == State::Missing
+                                && let Some(old) = home.facts.get(&path)
+                            {
+                                // Keep only the drawing. Never carry run eligibility across a missing file.
+                                fact.sketch = old.sketch.clone();
+                            }
                             home.facts.insert(path, fact);
                             cx.notify();
                         }
@@ -582,6 +595,9 @@ impl Studio {
     /// that fit, and with words in the search all that have them.
     fn home_rows(&self, query: &str) -> Vec<Row> {
         let home = self.home.as_ref();
+        if home.is_some_and(|h| h.on_shelf.get()) {
+            return self.home_order(query);
+        }
         let first = home.and_then(|home| home.troubles.as_deref());
         let mut rows = self.home_order(query);
         let places = first.unwrap_or_default();
@@ -907,6 +923,13 @@ impl Studio {
         let Some(home) = self.home.as_ref().filter(|_| !self.blocked(cx)) else {
             return;
         };
+        if home.on_shelf.get()
+            && !home.search.is_composing(cx)
+            && let Some(row) = home.holder(window)
+        {
+            self.choose_row(row, Act::Look, window, cx);
+            return;
+        }
         if home.search.is_composing(cx) || query.is_empty() {
             return;
         }
@@ -963,6 +986,39 @@ impl Studio {
         } else if let Some(at) =
             { home.holder(window) }.and_then(|held| rows.iter().position(|row| *row == held))
         {
+            if home.on_shelf.get() && home.lines.borrow().len() == rows.len() {
+                let lines = home.lines.borrow();
+                let y = lines[at];
+                let col = at - lines.partition_point(|p| *p < y);
+                let adjacent = |p: f32| {
+                    let start = lines.partition_point(|q| *q < p);
+                    let end = lines.partition_point(|q| *q <= p);
+                    (start + col).min(end - 1)
+                };
+                let next = match way {
+                    Way::Right | Way::Left => step(at, rows.len()),
+                    Way::Up => lines[..at]
+                        .iter()
+                        .rev()
+                        .find(|p| **p < y)
+                        .copied()
+                        .map_or(at, adjacent),
+                    Way::Down => lines[at..]
+                        .iter()
+                        .find(|p| **p > y)
+                        .copied()
+                        .map_or(at, adjacent),
+                };
+                let top = -f32::from(home.shelf_scroll.offset().y);
+                let high = f32::from(home.shelf_scroll.bounds().size.height);
+                let new_top = top.min(lines[next]).max(lines[next] + 142. - high);
+                home.shelf_scroll
+                    .set_offset(gpui::point(px(0.), px(-new_top)));
+                drop(lines);
+                home.give_keys_to(&rows[next], window, cx);
+                cx.notify();
+                return;
+            }
             let cards = home.cards.borrow();
             let shown = &cards[..rows.len().min(cards.len())];
             let here = shown.get(at).copied().flatten();

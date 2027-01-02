@@ -10,9 +10,10 @@ use lensweft_runtime::runtime_v1::{CompareColumnKind, CompareColumnPlace};
 /// One step, and the ways that leave it for a time.
 #[derive(Clone, PartialEq)]
 pub(in crate::studio) struct Bead {
-    icon: Icon,
-    family: Family,
-    name: String,
+    pub(super) icon: Icon,
+    pub(super) drawing: Option<(&'static str, u32)>,
+    pub(super) family: Family,
+    pub(super) name: String,
     /// The columns that it names itself, in its own order.
     columns: Vec<Option<String>>,
     /// Compare keeps match then value columns for each side.
@@ -89,6 +90,17 @@ impl Sketch {
                 .collect();
             let (columns, compare_matches) = columns_of(node);
             Bead {
+                drawing: match node {
+                    Node::Action { action, .. } => {
+                        crate::catalog::drawings::find(action.id(), action.version())
+                            .map(|d| (d.id, d.version))
+                    }
+                    Node::If { .. } | Node::IfV2 { .. } => Some(("control.if", 1)),
+                    Node::ForEach { .. } => Some(("control.for_each", 1)),
+                    Node::Try { .. } => Some(("control.try", 1)),
+                    Node::Control { kind, .. } => Some((kind.catalog_id(), 1)),
+                    Node::Call { .. } => None,
+                },
                 icon: node_icon(node),
                 family: node_family(node),
                 name: name(node),

@@ -30,7 +30,7 @@ use std::{
 #[path = "workflow_manager_test.rs"]
 mod tests;
 
-pub(super) const RECENT_LIMIT: usize = 12;
+pub(super) const RECENT_LIMIT: usize = 200;
 
 #[derive(Clone, Copy)]
 enum RecentAction {
@@ -68,7 +68,7 @@ pub(super) struct RecentHistory {
     disabled: bool,
     warning: Option<Access>,
     warned: bool,
-    opened: std::collections::HashMap<PathBuf, u64>,
+    pub(super) opened: std::collections::HashMap<PathBuf, u64>,
     missing: std::collections::HashSet<PathBuf>,
     check: Rc<()>,
 }

@@ -224,7 +224,15 @@ impl Studio {
     ) -> impl IntoElement + use<> {
         let query = self.home_query(cx);
         let frame = Frame::new(window, shell);
-        let content = if !query.is_empty() {
+        let shelf = frame.page >= 980.
+            && shell.line <= 26.
+            && home.page == Page::Workflows
+            && (query.is_empty()
+                || (!self.home_order(&query).is_empty() && self.home_starts(&query).is_empty()));
+        home.on_shelf.set(shelf);
+        let content = if shelf {
+            self.shelf(home, frame, theme, cx)
+        } else if !query.is_empty() {
             self.home_found(home, &query, shell, frame, theme, window, cx)
         } else if home.page == Page::Templates {
             self.home_templates(home, shell, frame, theme, cx)
@@ -237,7 +245,30 @@ impl Studio {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(flows::dotted(theme))
+            .map(|panel| {
+                if shelf {
+                    let sketch = match home.at_row.as_ref().or(self.home_order(&query).first()) {
+                        Some(Row::File(path)) => home.facts.get(path).map(|f| f.sketch.as_ref()),
+                        Some(Row::Open) => home.open.as_ref().map(|f| f.sketch.as_ref()),
+                        None => home.sample.as_ref(),
+                    };
+                    let (air, to) = if self.dark {
+                        (0x162523, 0x17191a)
+                    } else {
+                        (0xe0efed, 0xf0f0ea)
+                    };
+                    let from = sketch
+                        .and_then(|s| s.beads.first())
+                        .map_or(air, |b| theme.tone(b.family).fill);
+                    panel.bg(gpui::linear_gradient(
+                        165.,
+                        gpui::linear_color_stop(rgb(from), 0.),
+                        gpui::linear_color_stop(rgb(to), 1.),
+                    ))
+                } else {
+                    panel.child(flows::dotted(theme))
+                }
+            })
             .child(
                 div()
                     .id("home-panel")
@@ -387,6 +418,9 @@ impl Studio {
                     .child(title),
             )
             .child(self.home_cards(home, &self.home_starts(""), shell, frame, theme, cx))
+            .child(div().flex().flex_wrap().gap_2().children(
+                (0..flows::FIRSTS.len()).map(|at| self.first(home, at, theme, cx).w(px(260.))),
+            ))
     }
 
     fn home_problem(&self, text: SharedString, theme: Theme, cx: &Context<Self>) -> Div {
