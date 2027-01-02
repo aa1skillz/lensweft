@@ -374,7 +374,8 @@ fn mounted_wave(app: &mut TestAppContext) {
                 let Phase::Bindings(f) = &studio.read(c).picker.as_ref().unwrap().phase else {
                     panic!()
                 };
-                w.focus(&f.rows[0].focus, c);
+                let focus = f.rows[0].focus.clone();
+                w.focus(&focus, c);
             });
             settle(cx);
             cx.simulate_keystrokes("enter");
