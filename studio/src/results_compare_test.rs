@@ -884,14 +884,22 @@ fn full_comparison_speaks_the_selected_kind_and_count(app: &mut gpui::TestAppCon
     press_result(cx, "difference-kind-0");
     studio.update_in(cx, |s, w, c| s.open_results_table(w, c));
     draw(cx);
+    let label = accessible_label(cx, "table");
+    assert_eq!(label, "Different, a and b, matched by key, 1 row");
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn accessible_label(cx: &mut gpui::VisualTestContext, id: &str) -> String {
     let ax = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    assert!(
-        ax.lines().any(
-            |line| line.contains("Different, a and b, matched by key, 1 row")
-                && line.to_lowercase().contains("table")
-        ),
-        "{ax}"
-    );
+    let tree: Json = serde_json::from_str(&ax).unwrap();
+    let element = format!("Name({id:?})");
+    let node = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["element_id"] == element)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    node["aria"]["label"].as_str().unwrap().to_owned()
 }
 
 #[cfg(all(target_os = "linux", debug_assertions))]
@@ -907,7 +915,7 @@ fn switching_language_relabels_finished_action_chips(app: &mut gpui::TestAppCont
     );
     let (studio, cx) = report_window(app, draft, report);
     draw(cx);
-    for name in ["Filter rows", "Read CSV"] {
+    for (name, translated) in [("Filter rows", "Lọc hàng"), ("Read CSV", "Đọc CSV")] {
         if name == "Read CSV" {
             press_result(cx, "result-check");
         }
@@ -917,12 +925,12 @@ fn switching_language_relabels_finished_action_chips(app: &mut gpui::TestAppCont
                 s.results_change_language(w, c)
             });
             draw(cx);
-            let text = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
-            assert_eq!(
-                text.contains(name),
-                locale == super::super::Locale::En,
-                "{text}"
-            );
+            let expected = if locale == super::super::Locale::En {
+                name
+            } else {
+                translated
+            };
+            assert_eq!(accessible_label(cx, "result-source"), expected);
         }
     }
 }
