@@ -129,10 +129,13 @@ pub(super) fn collision(ui: &Instrument<'_, '_>) -> Option<Div> {
     let offered = ui.studio.offered(ui.form, at, ui.locale);
     let decision = ui.studio.field_list(ui.form, at, trigger, offered, ui.cx);
     Some(
-        instrument::line()
-            .justify_between()
-            .child(parts.caption(policy))
-            .child(decision)
+        instrument::column()
+            .gap_1()
+            .child(
+                instrument::line()
+                    .child(parts.note(policy).flex_none())
+                    .child(div().flex_1().min_w_0().child(decision)),
+            )
             .children(ui.errors.at("collision")),
     )
 }
@@ -401,7 +404,11 @@ fn write_source(ui: &Instrument<'_, '_>) -> Option<Div> {
     Some(
         instrument::column()
             .gap_1()
-            .child(instrument::line().child(parts.caption(title)).child(picker))
+            .child(
+                instrument::line()
+                    .child(parts.note(title).flex_none())
+                    .child(div().flex_1().min_w_0().child(picker)),
+            )
             .children(preview.map(|table| {
                 let rows = ui.locale.quantity(table.rows().len());
                 let cols = ui.locale.quantity(table.columns().len());

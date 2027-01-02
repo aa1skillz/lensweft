@@ -55,6 +55,20 @@ pub(super) fn capture(studio: &Entity<Studio>, cx: &mut VisualTestContext, name:
         draw(cx);
         let fields = cx.debug_bounds("table-form-fields").unwrap();
         assert_eq!(fields.size.width, px(340.));
+        if name == "group-rows" {
+            for selector in [
+                "work-1-name",
+                "work-1-remove",
+                "work-2-name",
+                "work-2-remove",
+            ] {
+                let control = cx.debug_bounds(selector).expect(selector);
+                assert!(
+                    control.right() <= fields.right() - px(16.),
+                    "{selector} crosses the form inset"
+                );
+            }
+        }
         cx.debug_bounds("table-form").unwrap()
     });
 }

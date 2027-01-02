@@ -231,9 +231,10 @@ impl Studio {
             &advice.line
         };
         group = group
-            .when(!completed || !applied, |group| {
-                group.child(label("match-summary", line))
-            })
+            .when(
+                !completed || (!applied && !join.same_keys(&advice.keys, false)),
+                |group| group.child(label("match-summary", line)),
+            )
             .children(advice.info.as_ref().map(|info| label("match-info", info)));
         let mut actions = div().flex().flex_wrap().items_center().gap_1();
         let offers = join.offers(compare);

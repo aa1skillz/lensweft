@@ -1503,6 +1503,7 @@ impl Studio {
             .aria_expanded(*open)
         });
         let reading_open = pair.details.as_ref().is_none_or(|(open, _)| *open);
+        let text_reading = matches!(pair.compare, JoinCompare::Text { .. });
         let line = || {
             div()
                 .flex()
@@ -1535,11 +1536,11 @@ impl Studio {
                 // In a comparison the two take the room below the buttons too, so
                 // that the format of a number or date can be read.
                 line()
-                    .child(reading(0))
-                    .child(div().flex_none().opacity(0.).child("="))
+                    .child(reading(0).when(text_reading, |field| field.min_w(px(116.))))
+                    .children((!text_reading).then(|| div().flex_none().opacity(0.).child("=")))
                     .child(second)
                     .flex_wrap()
-                    .children((!comparing).then(gap))
+                    .children((!text_reading && !comparing).then(gap))
             }))
             .children(
                 key_rules

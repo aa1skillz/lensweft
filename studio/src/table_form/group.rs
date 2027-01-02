@@ -253,6 +253,9 @@ impl Group {
             row.made = row.usual_name(&self.table, locale);
             row.name = ValueField::named(&row.made, locale.label(COLUMN_NAME), cx);
         }
+        row.name
+            .input
+            .update(cx, |input, _| input.show_start_at_rest());
         self.works.push(row);
         self.settle(self.works.len() - 1);
         self.works.last_mut().expect("just added")
@@ -1083,6 +1086,7 @@ impl Studio {
                     .child(
                         effect::line()
                             .flex_1()
+                            .min_w(px(190.))
                             .child(parts.caption(say("as", "thành")).flex_none())
                             .child(field)
                             .child(remove),

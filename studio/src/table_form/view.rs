@@ -367,6 +367,9 @@ impl Studio {
     ) -> Div {
         let locale = form.place.locale;
         let preview = &form.preview;
+        let inner_width = (width - px(metrics::SPACE_16 * 2. + 2.)).max(px(0.));
+        let compact_table = effect::preview_kind(&form.kind)
+            || matches!(form.kind, Kind::Read(_) | Kind::Filter(_));
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let compact = Parts::new(theme, Density::Compact);
         let open = preview.open_pile();
@@ -475,12 +478,14 @@ impl Studio {
                     .as_ref()
                     .map(|rows| {
                         let label = say("Preview", "Xem trước");
-                        let inner_width = (width - px(metrics::SPACE_16 * 2. + 2.)).max(px(0.));
                         rows.view(label, inner_width).into_any_element()
                     })
                     .or_else(|| {
                         preview.rows().map(|rows| {
-                            if effect::preview_kind(&form.kind) {
+                            if matches!(form.kind, Kind::Join(_) | Kind::Shape(_)) {
+                                rows.result_view(name, f32::from(inner_width), cx)
+                                    .into_any_element()
+                            } else if compact_table {
                                 rows.view_in_preview(name, cx).into_any_element()
                             } else {
                                 rows.view(name, cx).into_any_element()
@@ -493,7 +498,7 @@ impl Studio {
                             .min_h(px(0.))
                             .map(|frame| match &shown.compare {
                                 Some(rows) => frame.h(rows.height()),
-                                None if effect::preview_kind(&form.kind) => frame
+                                None if compact_table => frame
                                     .h(preview
                                         .rows()
                                         .map_or(px(0.), |rows| rows.preview_height(cx)))

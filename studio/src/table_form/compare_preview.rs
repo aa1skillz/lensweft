@@ -178,7 +178,10 @@ impl TableDelegate for CompareGrid {
             .id(("compare-preview-heading", column))
             .w_full()
             .min_w_0()
-            .tooltip(commands::tip(self.theme, &label))
+            .tooltip(commands::tip(
+                crate::ui::shown_theme(cx).unwrap_or(self.theme),
+                &label,
+            ))
             .child(clipped_content(
                 px(HEADER_HEIGHT - 2. * HEADER_PADDING),
                 move |_, _| Some(lines.into_any_element()),
@@ -197,7 +200,7 @@ impl TableDelegate for CompareGrid {
         let id = format!("compare-preview-cell-{row}-{column}");
         let raw = self.raw(row, column);
         let empty = raw.is_empty();
-        let theme = self.theme;
+        let theme = crate::ui::shown_theme(cx).unwrap_or(self.theme);
         let decorate = move |cell: Div| {
             cell.when(changed, |cell| {
                 cell.bg(rgb(theme.warning).opacity(0.13))
