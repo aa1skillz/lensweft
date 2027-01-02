@@ -158,10 +158,10 @@ mod log_and_wait {
             let row = cx.debug_bounds(selector).unwrap();
             let at = if selector == "data-port-kind-0" {
                 let toggle = cx.debug_bounds("data-port-default-set").unwrap();
-                let overlap = row.intersect(&checkbox);
+                let overlap = row.intersect(&toggle);
                 assert!(
                     overlap.size.width > px(0.) && overlap.size.height > px(0.),
-                    "the Text option at {row:?} should cover the checkbox at {checkbox:?}"
+                    "the Text option at {row:?} should cover the toggle at {toggle:?}"
                 );
                 overlap.center()
             } else {

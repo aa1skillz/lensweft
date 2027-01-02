@@ -1036,6 +1036,7 @@ impl Studio {
         .flatten();
         let writes = self.data_rename(page, &variable.id, theme, cx);
         let rows = page.kept.then(|| {
+            let masked = page.look.names.iter().any(|name| sensitive(name));
             let id = variable.id.clone();
             let words = say(locale, "See rows", "Xem các hàng");
             let rows = parts
@@ -1043,7 +1044,13 @@ impl Studio {
                 .debug_selector(|| "data-rows".into())
                 .flex_none()
                 .track_focus(&page.see_rows);
-            in_memory_run::pressed(rows, cx, move |s, w, c| s.open_rows_of_data(&id, w, c))
+            in_memory_run::pressed(rows, cx, move |s, w, c| {
+                if masked {
+                    s.open_data_overview(w, c)
+                } else {
+                    s.open_rows_of_data(&id, w, c)
+                }
+            })
         });
         div()
             .id("data-detail")
@@ -1446,7 +1453,10 @@ impl Studio {
             if self.hidden_data(id) {
                 return Some(hidden(self.locale));
             }
-            return Some(run_results::excerpt(answer, false));
+            return Some(results::shown_text(
+                &Value::Text(run_results::excerpt(answer, false)),
+                self.locale,
+            ));
         }
         let (report, _) = self.last_run()?;
         let (_, value) = report.outputs.iter().find(|(output, _)| output == id)?;

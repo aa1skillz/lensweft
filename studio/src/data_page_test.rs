@@ -2252,7 +2252,7 @@ fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
         cx,
         vec![(
             "orders",
-            table("Password,Mật khẩu,City\ncanary,private,Paris\n"),
+            table("Password,Mật khẩu,City\ncanary-Z198,private-V561,Paris\n"),
         )],
     );
     click(cx, "data-tab");
@@ -2265,7 +2265,22 @@ fn data_secret_cells_never_become_samples(app: &mut TestAppContext) {
     });
     assert_eq!(cells, ["Hidden", "Hidden", "Paris"]);
     click(cx, "data-explore");
-    assert!(!says(cx, "canary") && !says(cx, "private"));
+    let spoken = cx.update(|w, _| crate::ui::spoken(w.debug_a11y_tree_json()));
+    for marker in ["canary-Z198", "private-V561"] {
+        if let Some((prefix, _)) = spoken.split_once(marker) {
+            panic!(
+                "secret in accessibility tree after {:?}",
+                prefix
+                    .chars()
+                    .rev()
+                    .take(180)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -2347,4 +2362,17 @@ fn data_enter_inspects_without_edit(app: &mut TestAppContext) {
         0
     );
     assert!(cx.debug_bounds("data-detail").is_some());
+    keys(cx, "ctrl-enter");
+    assert!(cx.debug_bounds("data-use").is_some());
+    assert!(says(cx, "MenuItem"));
+    keys(cx, "enter");
+    assert_eq!(
+        studio.read_with(cx, |s, _| s
+            .document
+            .editable()
+            .unwrap()
+            .editor()
+            .undo_depth()),
+        1
+    );
 }
