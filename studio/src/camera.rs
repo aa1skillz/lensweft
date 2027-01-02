@@ -916,6 +916,8 @@ impl Studio {
         };
         Some(
             button(theme, "compact-flow-continuation")
+                // A scrolled card can sit directly behind this floating button.
+                .occlude()
                 .debug_selector(|| "compact-flow-continuation".into())
                 .track_focus(self.navigation.compact_continuation.get().unwrap())
                 .key_context("ActivateChoice")
