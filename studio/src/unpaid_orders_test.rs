@@ -175,7 +175,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     let number: &'static str = Box::leak(format!("flowchart-number-{first}-1").into_boxed_str());
     let elapsed = format!("flowchart-time-{first}");
     assert!(cx.debug_bounds(Box::leak(elapsed.into_boxed_str())).is_some());
-    assert!(cx.debug_bounds(number).is_none());
+    assert!(cx.debug_bounds(number).is_some());
     assert!(cx.debug_bounds("step-rows-table").is_some());
     assert!(says(cx, "6 rows") && says(cx, "Phạm Dung"));
 

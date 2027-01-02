@@ -1617,17 +1617,17 @@ impl Studio {
     }
 }
 
-/// Opens the Layout menu and says where its preview choice is.
+/// Find the preview in the command palette, including in a narrow window.
 #[cfg(test)]
 pub(super) fn preview_row(test: &mut gpui::VisualTestContext) -> Point<Pixels> {
-    let trigger = test.debug_bounds("zoom-reset").expect("Layout button");
-    test.simulate_click(trigger.center(), Default::default());
-    test.run_until_parked();
-    test.simulate_keystrokes("end up up up up");
+    test.simulate_keystrokes("ctrl-k");
     test.run_until_parked();
     test.update(|w, c| w.draw(c).clear(c));
-    test.debug_bounds("view.layout-preview")
-        .expect("the Layout menu holds the preview")
+    test.simulate_input("view.layout-preview");
+    test.run_until_parked();
+    test.update(|w, c| w.draw(c).clear(c));
+    test.debug_bounds("command-active")
+        .expect("the palette holds the preview")
         .center()
 }
 
@@ -2807,7 +2807,7 @@ mod tests {
         let disabled = preview_row(visual);
         visual.simulate_click(disabled, Default::default());
         draw(visual);
-        visual.simulate_keystrokes("end up up up up enter");
+        visual.simulate_keystrokes("enter");
         draw(visual);
         studio.update_in(visual, |s, _, _| {
             assert!(s.smart_layout_preview.is_none());
@@ -2815,7 +2815,7 @@ mod tests {
                 s.reason(palette::Command::LayoutPreview),
                 Some("Add a step to preview layout.")
             );
-            assert!(s.menu == Some(Menu::Zoom));
+            assert!(s.palette.is_some());
         });
         assert!(visual.debug_bounds("smart-layout-preview-view").is_none());
     }
